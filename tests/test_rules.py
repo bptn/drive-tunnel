@@ -514,7 +514,13 @@ class MyDrive(Base):
         browser = self.browser("n")
         browser.stack = [dict(self.d.MY_DRIVE)]
         browser.confirm([self.big])
-        self.assertTrue(any("belong to your account" in line for line in self.frames[-1]))
+        shown = " ".join(self.frames[-1])  # the notice wraps in a narrow window
+        self.assertIn("belong to your account", " ".join(shown.split()))
+
+    def test_a_shared_drive_called_my_drive_is_told_apart(self):
+        browser = self.browser()
+        self.d.list_drives = lambda auth: [{"id": "s2", "name": "my drive"}]
+        self.assertEqual([row["name"] for row in browser.rows()], ["My Drive", "my drive (shared drive)"])
 
 
 class Input(Base):

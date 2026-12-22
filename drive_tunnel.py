@@ -512,7 +512,11 @@ MY_DRIVE = {"id": "root", "name": "My Drive"}
 
 def places(auth: Auth) -> list:
     """Everywhere you can upload to: your own My Drive first, then the shared drives."""
-    return [dict(MY_DRIVE), *list_drives(auth)]
+    shared = list_drives(auth)
+    for drive in shared:  # a team can give a shared drive the same name
+        if drive["name"].strip().casefold() == MY_DRIVE["name"].casefold():
+            drive["name"] += " (shared drive)"
+    return [dict(MY_DRIVE), *shared]
 
 
 def list_folders(auth: Auth, parent_id: str) -> list:
@@ -2512,7 +2516,8 @@ class Browser:
             lines.append(f"Into: \033[1;36m{into[0]}\033[0m")
             lines += [f"      \033[1;36m{part}\033[0m" for part in into[1:]]
             if self.stack and self.stack[0]["id"] == MY_DRIVE["id"]:
-                lines += wrap("My Drive: these will belong to your account, not to a team.", width)
+                lines += wrap("My Drive: new files belong to your account, not to a team. "
+                              "A replaced file keeps its owner.", width)
             if sent_last_day() + sum(size for _count, size in sizes) > DAILY_LIMIT:
                 lines.append("This passes today's 750 GB limit. Some items will wait.")
             lines.append("")
