@@ -2705,7 +2705,7 @@ class Browser:
                 self.queue_key(value)
             return not self.signed_out
         if value in ("/", "'") and not self.searching:
-            if value == "/" and self.keyboard.idle(0.3):  # typed on its own: a search
+            if value == "/" and self.keyboard.idle(0.05):  # a drop follows at once; typing does not
                 self.searching = True
                 return True
             if self.stack:  # more is on its way: a file dropped on the folder list
