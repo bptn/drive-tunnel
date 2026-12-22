@@ -974,7 +974,8 @@ def check_session(session_uri: str, total: int):
 
 def file_state(stat) -> tuple:
     """Which file this is and what it holds, as far as the disk can tell without reading it."""
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+    # st_ctime also moves when a program rewrites a file and then puts its old date back.
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
 def copy_name(auth: Auth, path: Path, parent_id: str, total: int, local_md5: str) -> tuple[str, bool]:
@@ -2255,6 +2256,8 @@ class Uploads:
                 why = f'"{folder}" already has a file with this name.'
             state = f"needs attention | {why} {VIEW_OPTIONS}"
         elif item["detail"]:
+            if state == "done" and "not checked" in item["detail"]:
+                state = "done (not checked)"  # said first, so a narrow window cannot cut it off
             state = f"{state}: {item['detail']}"
         return f"{name}  ({human(item['size'])})  {state}"
 
@@ -2766,6 +2769,11 @@ class Browser:
         if kind == "click":
             self.note = ""
             self.click(value)
+            return True
+        # Typed quickly, "'s" arrives in one read like a dropped path. While searching it is one
+        # only if a path follows the quote.
+        if kind == "piece" and self.searching and value[0] in "'\"~" and not re.match(r"[/~]|[A-Za-z]:", value[1:]):
+            self.note, self.search, self.index = "", self.search + "".join(filter(str.isprintable, value)), 0
             return True
         if kind in ("drop", "piece"):
             whole = kind == "drop" and value  # a marked paste arrives complete

@@ -566,7 +566,35 @@ class SecondLook(Base):
         item = self.queued(self.file("\u6f22" * 40 + ".bin", b"1"), status="done", detail="contents not checked")
         row = uploads.rows_for(item, 60)[0]
         self.assertLessEqual(d.columns(row), 60)
-        self.assertIn("contents not checked", row)
+        self.assertIn("(not checked)", row)
+
+    def test_an_apostrophe_and_a_letter_in_one_read_stay_in_the_search(self):
+        browser = self.searching()
+        for kind, value in self.d.split_input(b"'s")[0]:
+            browser.handle(kind, value, [])
+        self.assertEqual((browser.ready, browser.searching, browser.search), (False, True, "'s"))
+
+    def test_a_rewrite_that_restores_the_date_is_not_called_a_match(self):
+        d = self.d
+        match = self.drive_copy(self.big.read_bytes())
+        real = d.md5_file
+
+        def rewritten(path):
+            digest, old = real(path), path.stat()
+            with path.open("r+b") as handle:
+                handle.write(b"z")
+            os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
+            return digest
+
+        d.md5_file = rewritten
+        with self.assertRaises(SystemExit):
+            self.upload([match])
+
+    def test_a_narrow_window_still_says_not_checked(self):
+        os.environ["NO_COLOR"] = "1"
+        self.addCleanup(os.environ.pop, "NO_COLOR", None)
+        item = self.queued(self.file("clip.mov", b"1"), status="done", detail="already in Drive, contents not checked")
+        self.assertIn("(not checked)", self.d.Uploads(None).rows_for(item, 50)[0])
 
 
 class Searching(Base):
