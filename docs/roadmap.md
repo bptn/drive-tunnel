@@ -47,10 +47,7 @@ Sign in from inside the full-screen view (drop the client JSON in), so a new use
 
 ### Upload queue
 
-- Drop several items. They upload one at a time, and the next starts when the previous one is verified.
-- Show the queue, with add and remove.
-- Keep the queue on disk, so it survives closing the window.
-- Track bytes sent in the last 24 hours against the 750 GB limit, and pause before passing it. Drive does not report this figure, so it counts only uploads made by this tool on this computer. Google's refusal still has to be handled.
+Built. Items upload one at a time, the queue is saved, and it holds before 750 GB in 24 hours. Drive does not report that figure, so it counts only uploads made by this tool on this computer.
 
 ### Prepare a folder before upload
 

@@ -42,6 +42,14 @@ On a Mac that is already signed in ([setup](docs/setup.md), once), double-click 
 2. Press `u` in the folder you want, then drag a file or folder from Finder into the window.
 3. Check the list and destination, then press `y`.
 
+To select several at once, press `o` on the upload screen and pick them in the Finder window.
+
+Items go into a queue and upload one at a time while you keep adding more. The upload screen shows the queue and lists its keys: `Space` pause or resume the selected item, `p` pause or resume all, `u`/`d` or `Shift`+arrows change the order, `x` remove, `r` retry a failed item, `c` clear finished, `s` switch account or sign out, `Tab` or `Esc` back to the folders. While one item is paused, the next one uploads.
+
+- The queue is saved. After closing the window, open it again, press `Tab` then `Space` (one item) or `p` (all) to carry on.
+- It counts what it sent in the last 24 hours and holds the next item before 750 GB. It cannot see uploads made any other way.
+- Only one window can be open at a time.
+
 A dragged folder arrives in Drive as a folder of the same name. The view reopens in the last folder you uploaded to.
 
 The commands below do the same jobs by hand. Unlike dragging, `sync` uploads what is inside a folder, not the folder itself.
@@ -51,10 +59,11 @@ python3 drive_tunnel.py auth --client ~/Downloads/client_secret.json
 python3 drive_tunnel.py dest
 python3 drive_tunnel.py put "/Volumes/SSD/event.zip"
 python3 drive_tunnel.py sync "/Volumes/SSD/Event_Folder"
+python3 drive_tunnel.py auth      # switch account (the client file is only needed the first time)
 python3 drive_tunnel.py logout
 ```
 
-`put` and `sync` print the destination and ask before sending. Add `--yes` only when you have already read that line. The MD5 is computed while the file uploads, so the check does not read the disk a second time (a resumed file re-reads only the part already sent). `--no-verify` turns it off.
+`put` and `sync` print the destination and ask before sending. They do not run while the full-screen view is open. Add `--yes` only when you have already read that line. The MD5 is computed while the file uploads, so the check does not read the disk a second time (a resumed file re-reads only the part already sent). `--no-verify` turns it off.
 
 ## Speed
 
