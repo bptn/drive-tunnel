@@ -9,7 +9,7 @@ Built a Python CLI that streams multi-gigabyte files from external disks into a 
 ## Bullets
 
 - Built an OAuth 2.0 desktop client with PKCE, locked-down local token storage, and host checks so a long-lived Drive credential never lands in logs or a second copy of the file.
-- Streamed uploads in 32 MB resumable chunks directly from external SSD paths, skipping same-size files and resuming after a dropped connection instead of staging a full copy on a nearly full internal disk.
+- Streamed uploads as resumable streams directly from external SSD paths, several files at once, skipping same-size files and resuming after a dropped connection instead of staging a full copy on a nearly full internal disk.
 - Added a keyboard destination browser (arrows, Enter, Escape, search) so each upload is pinned to an explicit shared-drive folder, then verified the finished object against Google's MD5.
 
 ## Short paragraph

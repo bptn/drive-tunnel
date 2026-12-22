@@ -10,8 +10,8 @@ Drive Tunnel is a local program with a long-lived key to one Google account's Dr
 - Every Google URL has to be `https` and a `googleapis.com` or `accounts.google.com` host. An upload session URL from Google is checked the same way before any bytes are sent.
 - Tokens, authorization codes, and upload session URLs are not printed. Error text has `upload_id` redacted.
 - An upload refuses to start until a destination folder has been saved with `dest`. The path is printed before the send.
-- `sync` and `put` never delete Drive files. A same-size file is skipped. A different-size file is replaced in place rather than duplicated.
-- After a complete upload, the tool reads the local file again, computes MD5, and compares it to the checksum Google stored. A mismatch is a failed upload. The local file is never deleted by this tool.
+- `sync` and `put` never delete Drive files. A same-size file is skipped without comparing contents. A different-size file is replaced in place rather than duplicated.
+- While a file uploads, the tool computes the MD5 of the bytes it sends, and afterwards compares it to the checksum Google stored. A mismatch is a failed upload. The local file is never deleted by this tool.
 - `.DS_Store`, AppleDouble `._` files, and unfinished `.zip.partial` files are not uploaded.
 
 ## What you have to do

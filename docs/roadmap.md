@@ -1,0 +1,75 @@
+# History and roadmap
+
+## Where it started
+
+The first version was a single Python script, drafted with Grok and committed without a code review. It could sign in, pick a shared-drive folder with the keyboard, and upload a file (`put`) or a folder (`sync`) in 32 MB chunks.
+
+## What changed after that
+
+Speed:
+
+- Each file is streamed in one request, resumed if it drops, instead of a new connection every 32 MB.
+- The MD5 is computed during the upload, so the disk is read once.
+- A folder uploads four files at a time, with one listing per Drive folder instead of one query per file.
+
+Fixes:
+
+- A folder with no subfolders could not be selected.
+- Arrow keys could register as Escape.
+- Empty files never finished.
+- A partial reply with no `Range` header skipped data.
+- Folder listings stopped silently at 1,000 entries.
+- Rate limits and several kinds of dropped connection were not retried.
+
+Ease of use:
+
+- A full-screen view: browse with the arrow keys, press `u`, drag a file or folder in, press `y`.
+- The current location stays visible in the folder picker.
+- **Drive Tunnel.command** opens the view with a double-click on a Mac.
+
+## How it can be used by the rest of the organization
+
+One Google Cloud project serves everyone. Nobody else creates a project or enables an API.
+
+1. The project owner gives the user the Desktop client JSON through a private channel, such as a password manager. Never commit it here.
+2. The user runs `python3 drive_tunnel.py auth --client <that file>` and signs in with their own work account.
+3. Their token stays on their computer. They can reach only what their account can already reach, and uploads count against their own 750 GB a day.
+
+The consent screen is Internal, so accounts outside the organization cannot sign in. A Workspace administrator can also block the app, so confirm it is allowed before rolling it out. The project should belong to the organization, not depend on one person's account.
+
+## Planned
+
+None of this is built yet. Navigation stays simple and keyboard-first, and will be refined with use.
+
+### Easier first run
+
+Sign in from inside the full-screen view (drop the client JSON in), so a new user needs no commands.
+
+### Upload queue
+
+- Drop several items. They upload one at a time, and the next starts when the previous one is verified.
+- Show the queue, with add and remove.
+- Keep the queue on disk, so it survives closing the window.
+- Track bytes sent in the last 24 hours against the 750 GB limit, and pause before passing it. Drive does not report this figure, so it counts only uploads made by this tool on this computer. Google's refusal still has to be handled.
+
+### Prepare a folder before upload
+
+1. **Reorganize.** Offer to rearrange folders and subfolders by rules written into the code. Show the planned changes first and change nothing until approved. Keep a record so it can be undone.
+2. **Compress** the approved folder to a zip. Video barely shrinks, so storing without compression is likely the right default. The zip needs free space on the source drive.
+3. **Compare** every file inside the zip, byte for byte, with the original.
+4. **Upload** the zip and check its MD5 against Drive.
+5. **Offer to remove the original** to free space: `y/N`, default No, only after steps 3 and 4 pass. Deletion cannot be undone.
+
+Open questions:
+
+- What are the reorganizing rules? Examples of a folder before and after are needed.
+- Should every folder be zipped? A single zip uploads as one stream, while separate files upload several at once.
+- Should the zip be kept on the source drive after upload?
+
+### Engineering
+
+- Automated tests for folder upload, resume and the full-screen view. The built-in `selftest` covers only single-file streaming.
+
+## What "tunnel" means
+
+The connection to Google is HTTPS. It is not a VPN and adds no encryption of its own beyond that.
