@@ -1278,6 +1278,10 @@ def dropped_paths(text: str) -> list:
     text = text.strip()
     if not text:
         return []
+    if text.startswith("file://"):
+        text = " ".join(
+            shlex.quote(urllib.parse.unquote(urllib.parse.urlsplit(part).path)) for part in text.split()
+        )
     whole = Path(text).expanduser()
     if whole.exists():
         return [whole.resolve()]
@@ -1328,6 +1332,10 @@ class Keyboard:
         self.pending: list = []
         self.tail = b""
 
+    def idle(self, seconds: float) -> bool:
+        """True when nothing more is on its way."""
+        return not self.pending and not select.select([self.fd], [], [], seconds)[0]
+
     def discard_keys(self) -> None:
         """Forget keys typed before now. Dropped files are kept."""
         self.pending = [event for event in self.pending if event[0] == "drop"]
@@ -1344,6 +1352,14 @@ class Keyboard:
             if not data:
                 return "key", "QUIT"
             data = self.tail + data
+            # A drop without paste markers can arrive in pieces. A piece may name a
+            # parent folder, so wait until it goes quiet before looking at it.
+            if len(data) > 1 and data.lstrip()[:1] in (b"/", b"~", b"'", b'"'):
+                while select.select([self.fd], [], [], 0.4)[0]:
+                    more = os.read(self.fd, 65536)
+                    if not more:
+                        break
+                    data += more
             # Give the rest of an escape sequence a moment to arrive.
             while data.rfind(b"\x1b") >= len(data) - 5 and b"\x1b" in data and select.select([self.fd], [], [], 0.05)[0]:
                 data += os.read(self.fd, 65536)
@@ -1369,6 +1385,7 @@ class Browser:
             if dest["folder_id"] != dest["drive_id"]:
                 self.stack.append({"id": dest["folder_id"], "name": dest.get("folder_path") or "folder"})
         self.ready = False  # True shows only the drop screen
+        self.typed = ""  # a dropped path that is arriving in pieces
         self.index = 0
         self.search = ""
         self.note = ""
@@ -1392,7 +1409,13 @@ class Browser:
         if self.ready:
             lines = [f"\033[1mDRIVE TUNNEL\033[0m  {self.account}", ""]
             lines += ["Uploading to:", f"  \033[1;36m{self.location()}\033[0m", ""]
-            lines += ["\033[1;7m  DRAG A FILE OR FOLDER INTO THIS WINDOW  \033[0m", ""]
+            lines += ["\033[1;7m  DRAG A FILE OR FOLDER FROM FINDER ONTO THIS WINDOW  \033[0m", ""]
+            lines.append("Nothing is sent until you press y.")
+            if os.environ.get("TERM_PROGRAM") == "vscode":
+                lines.append("Dragging from the VS Code file list? Hold Shift as you drop.")
+            lines.append("")
+            if self.typed:
+                lines += [f"Received: {self.typed[-2 * shutil.get_terminal_size().columns:]}", "Press Enter to use it, Esc to clear.", ""]
             if self.note:
                 lines += [self.note, ""]
             lines.append("Esc change folder    q quit")
@@ -1444,7 +1467,7 @@ class Browser:
             kind, value = self.keyboard.next()
             if kind == "drop":
                 paths += [path for path in dropped_paths(value) if path not in paths]
-            elif value in ("y", "Y"):
+            elif value in ("y", "Y") and self.keyboard.idle(0.1):
                 return True
             elif value in ("n", "N", "ESC", "q", "QUIT"):
                 return False
@@ -1482,10 +1505,15 @@ class Browser:
     def handle(self, kind: str, value: str, rows: list, cooked, raw) -> bool:
         """Act on one event. False means quit."""
         if kind == "drop":
-            paths = dropped_paths(value)
+            paths = dropped_paths(self.typed + value)
             if not paths:
-                self.note = "Could not find that file. Drag it in from Finder."
-            elif not self.stack:
+                # Possibly only the first piece. Keep it and show it.
+                self.typed += value
+                self.ready = bool(self.stack)
+                self.note = "" if self.stack else "Open a shared drive first, then drop the file."
+                return True
+            self.typed = ""
+            if not self.stack:
                 self.note = "Open a shared drive first, then drop the file."
             elif self.confirm(paths):
                 self.upload(paths, cooked)
@@ -1494,10 +1522,17 @@ class Browser:
                 self.note = ""
             return True
         self.note = ""
+        if self.ready and self.typed:
+            return self.collect(value, cooked, raw)
         if self.ready:
             if value in ("ESC", "LEFT"):
                 self.ready = False
+            elif value in ("/", "'", '"', "~", "f", " "):  # a path arriving key by key
+                return self.collect(value, cooked, raw)
             return value not in ("q", "QUIT")
+        if value in ("/", "'") and not self.search and self.stack:  # dropped on the folder list
+            self.ready = True
+            return self.collect(value, cooked, raw)
         if value == "u" and not self.search and self.stack:
             self.ready = True
             return True
@@ -1523,6 +1558,27 @@ class Browser:
             self.search, self.index = self.search[:-1], 0
         elif len(value) == 1 and value.isprintable():
             self.search, self.index = self.search + value, 0
+        return True
+
+    def collect(self, value: str, cooked, raw) -> bool:
+        """Build up a path from single keys, and use it once it names something real."""
+        finished = value in ("\n", "\r")
+        if value == "QUIT":
+            return False
+        if value == "ESC":
+            self.typed = ""
+        elif value in ("\x7f", "\b"):
+            self.typed = self.typed[:-1]
+        elif len(value) == 1 and value.isprintable():
+            self.typed += value
+        if not self.typed or not (finished or self.keyboard.idle(0.4)):
+            return True
+        paths = dropped_paths(self.typed)
+        # Without Enter, ignore short matches such as "/" while someone is still typing.
+        if paths and (finished or all(len(path.parts) > 2 for path in paths)):
+            return self.handle("drop", "", [], cooked, raw)
+        if finished:
+            self.note = "Could not find that file. Press Esc and drag it again."
         return True
 
     def run(self, cooked, raw) -> None:
