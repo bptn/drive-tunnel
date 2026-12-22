@@ -86,7 +86,9 @@ orig = d.google_url
 d.google_url = lambda u: u if u.startswith(base) else orig(u)
 d.API, d.UPLOAD = base + "/drive/v3", base + "/upload/drive/v3/files"
 d.backoff = lambda a: time.sleep(0.05)
-tmp = Path(tempfile.mkdtemp(prefix="drive-tunnel-test-")).resolve()
+_scratch = tempfile.TemporaryDirectory(prefix="drive-tunnel-test-")  # removed on exit, pass or fail
+tmp = Path(_scratch.name).resolve()
+os.environ.pop("NO_COLOR", None)  # the colors are checked below
 d.APP_DIR = tmp / "app"; d.CONFIG_PATH, d.TOKEN_PATH, d.SESSION_PATH = (d.APP_DIR / x for x in ("config.json", "token.json", "sessions.json"))
 d.save_json(d.CONFIG_PATH, {"client_id": "x", "client_secret": "y"})
 d.save_json(d.TOKEN_PATH, {"refresh_token": "r", "access_token": "a", "expiry": time.time() + 9999})
@@ -113,7 +115,7 @@ d.sync_tree(auth, root, list(d.iter_local_files(root)), "root", 4, True); check(
 big = root / "a/b/big.bin"; big.write_bytes(os.urandom(31_000_000))
 parent = next(i for i, f in files.items() if f["name"] == "b")
 old = next(i for i, f in files.items() if f["name"] == "big.bin")
-uri = d.start_session(auth, big, parent, old); d.save_session(d.session_key(big, parent) + f"|{old}", uri)
+uri = d.start_session(auth, big, parent, old); d.save_session(d.session_key(big, parent, old), uri)
 sessions[uri.rsplit("/", 1)[-1]]["data"] += big.read_bytes()[:12_345_678]
 try: d.upload_one(auth, big, parent, False, True); raise AssertionError("replaced without asking")
 except d.Clash: pass
@@ -375,9 +377,11 @@ out = session([b"u", b"\x1b[200~" + " ".join(q(p) for p in many).encode() + b"\x
 assert all(p.name in names(b_id) for p in many); print("MULTI drop OK")
 picked = [mk("picked1.bin", 201), mk("picked2.bin", 202)]
 d.choose_in_finder = lambda: picked
+d.sys.platform, real_platform = "darwin", d.sys.platform  # the Finder window is replaced anyway
 d.save_json(d.APP_DIR / "queue.json", [])
 out = session([b"u", b"o", b"y", b"", b"q"])
 assert all(p.name in names(b_id) for p in picked); print("MULTI Finder pick OK (window itself replaced)")
+d.sys.platform = real_platform
 def item(i, st): return {"id": i, "path": str(many[0]), "folder_id": b_id, "location": "x", "size": 1, "status": st, "detail": ""}
 for key in (b"x", b"\x7f", b"\x1b[3~"):
     d.save_json(d.APP_DIR / "queue.json", [item("1", "failed"), item("2", "done")])

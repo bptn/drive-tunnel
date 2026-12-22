@@ -93,6 +93,29 @@ class NothingIsReplacedWithoutAsking(Base):
         self.upload([self.drive_copy(b"other")], conflict="replace")
         self.assertEqual(sent, [("big.bin", "there")])
 
+    def test_approval_covers_only_the_file_that_was_shown(self):
+        sent = self.intercept_upload()
+        newcomer = dict(self.drive_copy(b"other"), id="someone-new")
+        with self.assertRaises(self.d.Clash) as caught:
+            self.upload([newcomer], conflict="replace", approved=frozenset({"there"}))
+        self.assertEqual((sent, caught.exception.targets), ([], ["someone-new"]))
+        self.upload([newcomer, self.drive_copy(b"other")], conflict="replace", approved=frozenset({"there"}))
+        self.assertEqual(sent, [("big.bin", "there")])
+
+    def test_a_session_saved_by_an_older_version_is_not_resumed(self):
+        d = self.d
+        sent = self.intercept_upload()
+        d.save_session(d.session_key(self.big, "f").rsplit("|", 1)[0], "https://www.googleapis.com/old")
+        self.upload([])
+        self.assertEqual(sent, [("big.bin", None)])
+
+    def test_a_numbered_name_with_the_same_size_but_other_content_is_passed_over(self):
+        sent = self.intercept_upload()
+        taken = {"big (2).bin": [self.drive_copy(b"y" * 1000)]}
+        self.d.find_child = lambda auth, parent, name: taken.get(name, [])
+        self.upload([self.drive_copy(b"other")], conflict="copy")
+        self.assertEqual(sent, [("big (3).bin", None)])
+
     def test_after_a_failed_check_replace_is_refused(self):
         sent = self.intercept_upload()
         for wrong in (self.drive_copy(b"y" * 1000), dict(self.drive_copy(self.big.read_bytes()), size="5")):
@@ -240,6 +263,36 @@ class Accounts(Base):
         d.account_of = lambda token: "a@x.test"
         d.keep_sign_in({"refresh_token": "new"}, "b@x.test")
         self.assertNotIn("destination", d.load_config())
+
+
+class Questions(Base):
+    def test_a_paste_does_not_approve_a_replace(self):
+        d = self.d
+        d.screen = lambda lines: None
+        uploads = d.Uploads(None)
+        uploads.items = [self.queued(self.big, status="failed", ask="differs", targets=["there"])]
+
+        class Keys:
+            events = []
+
+            def idle(self, seconds):
+                return True
+
+            def discard_keys(self):
+                pass
+
+            def next(self):
+                return self.events.pop(0)
+
+        d.load_config = lambda: {}
+        keys = Keys()
+        browser = d.Browser(None, "a", keys, uploads)
+        keys.events = [("drop", "r")]
+        browser.ask(uploads.items[0])
+        self.assertEqual(uploads.items[0]["status"], "failed")
+        keys.events = [("key", "r")]
+        browser.ask(uploads.items[0])
+        self.assertEqual((uploads.items[0]["status"], uploads.items[0]["approved"]), ("waiting", ["there"]))
 
 
 class Input(Base):
