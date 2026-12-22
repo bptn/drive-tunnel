@@ -288,5 +288,67 @@ class PlantedFiles(unittest.TestCase):
         self.assertEqual(paths, ["Northstar 2024"])
 
 
+class Recovery(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.disk = Path(tmp.name).resolve() / "disk"
+        self.old = self.disk / "Northstar 2024"
+        self.old.mkdir(parents=True)
+
+    def apply(self):
+        organize.apply_plan(self.disk, organize.build_plan(self.disk, RULES))
+        return next(p for p in self.disk.iterdir() if p.is_dir() and not p.is_symlink())
+
+    def test_the_disk_itself_is_never_renamed(self):
+        plan = {"root": str(self.disk), "counts": organize.count_media(self.disk),
+                "changes": [{"path": ".", "action": "rename", "new_name": "moved", "note": ""}]}
+        with self.assertRaises(SystemExit):
+            organize.apply_plan(self.disk, plan)
+        self.assertTrue(self.disk.is_dir())
+
+    def test_writing_does_not_empty_a_file_shared_by_another_name(self):
+        keep = self.disk / "keep.txt"
+        keep.write_text("keep me")
+        os.link(keep, self.disk / organize.PLAN_NAME)
+        organize.write_text_safely(self.disk / organize.PLAN_NAME, "new")
+        self.assertEqual(keep.read_text(), "keep me")
+
+    def test_an_interrupted_apply_is_put_back(self):
+        with mock.patch.object(organize.os, "symlink", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.apply()
+        self.assertTrue(self.old.is_dir() and not self.old.is_symlink())
+        self.assertFalse((self.disk / organize.UNDO_NAME).exists())
+
+    def test_a_replaced_note_survives_undo(self):
+        new = self.apply()
+        note = new / organize.folder_note_name(new.name)
+        note.write_text("my own notes")
+        self.assertEqual(organize.undo(self.disk), [])
+        self.assertEqual((self.old / note.name).read_text(), "my own notes")
+
+    def test_the_record_stays_while_something_is_in_the_way(self):
+        new = self.apply()
+        self.old.unlink()
+        self.old.mkdir()
+        self.assertEqual(len(organize.undo(self.disk)), 1)
+        self.assertTrue(new.is_dir() and (self.disk / organize.UNDO_NAME).is_file())
+        self.old.rmdir()
+        self.assertEqual(organize.undo(self.disk), [])
+        self.assertTrue(self.old.is_dir())
+
+    def test_a_taken_name_is_skipped_not_attempted(self):
+        (self.disk / "Northstar_2024_LocationUnconfirmed").write_text("a file")
+        changes = organize.build_plan(self.disk, RULES)["changes"]
+        self.assertEqual([item["action"] for item in changes], ["needs-decision"])
+
+    def test_rules_must_hold_only_words(self):
+        path = self.disk / "rules.json"
+        path.write_text(json.dumps(dict(RULES, events=[1])))
+        with self.assertRaises(SystemExit):
+            organize.load_rules(path)
+
+
 if __name__ == "__main__":
     unittest.main()

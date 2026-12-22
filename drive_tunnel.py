@@ -330,6 +330,10 @@ def forget_work() -> None:
         save_json(CONFIG_PATH, config)
 
 
+def printable(text: str) -> str:
+    return "".join(char if char.isprintable() else "?" for char in text)
+
+
 def connected_disks() -> list:
     """External volumes. The internal disk is not offered as a click."""
     volumes = Path("/Volumes")
@@ -957,6 +961,8 @@ def verify_remote(auth: Auth, file_id: str, path: Path, total: int, local_md5: s
 
 
 def skipped_name(name: str) -> bool:
+    if name in (organize.PLAN_NAME, organize.UNDO_NAME):  # the organizer's own notes stay on the disk
+        return True
     return name == ".DS_Store" or name.startswith("._") or name.endswith(".zip.partial")
 
 
@@ -2391,7 +2397,7 @@ class Browser:
             lines.append("Word list is saved on this computer.")
         lines.append("Drop a drive or a folder, or click one.")
         for path in connected_disks():
-            label = path.name[: max(1, width - 4)]
+            label = printable(path.name)[: max(1, width - 4)]
             self.clicks[len(lines) + 1] = ("organize", ("disk", path))
             if self.disk and Path(self.disk) == path:
                 lines.append(f" \033[7m {label} \033[0m")
@@ -2412,7 +2418,7 @@ class Browser:
                     text = f"rename  {item['path']}  ->  {item['new_name']}"
                 else:
                     text = f"skip    {item['path']}"
-                lines.append(("  " + text)[:width])
+                lines.append(("  " + printable(text))[:width])
             if not changes:
                 lines.append("  Nothing to rename.")
         if self.typed:
@@ -2522,11 +2528,15 @@ class Browser:
         if not self.yes_no(f"Rename {ready} folders on {Path(self.disk).name}? Files are not deleted."):
             self.note = "Cancelled. No folders were renamed."
             return
+        if not self.hold_uploads():
+            return
         try:
             organize.apply_plan(Path(self.disk), self.plan)
         except (SystemExit, OSError) as exc:
             self.note = str(exc)[:180]
             return
+        finally:
+            self.release_uploads()
         self.note = "Renamed. The old names are hidden shortcuts. Open Queue and drop a folder to upload."
         self.use_disk(self.disk, keep_note=True)
 
@@ -2540,20 +2550,31 @@ class Browser:
         if not self.yes_no(f"Put the renamed folders on {Path(self.disk).name} back?"):
             self.note = "Cancelled. Names were left as they are."
             return
+        if not self.hold_uploads():
+            return
         try:
-            record = organize.read_undo(Path(self.disk))
-            organize.undo_actions(Path(self.disk), record["actions"])
-            root_note = record.get("root_readme") or ""
-            if root_note:
-                note = Path(self.disk) / root_note
-                if note.is_file() and not note.is_symlink():
-                    note.unlink()
-            undo_path.unlink()
-        except (SystemExit, OSError, json.JSONDecodeError, KeyError) as exc:
+            blocked = organize.undo(Path(self.disk))
+        except (SystemExit, OSError) as exc:
             self.note = str(exc)[:180]
             return
-        self.note = "Folders restored."
+        finally:
+            self.release_uploads()
+        note = organize.blocked_message(blocked) if blocked else "Folders restored."
         self.use_disk(self.disk, keep_note=True)
+        self.note = note
+
+    def hold_uploads(self) -> bool:
+        """Folders must not move while one of them is being read for an upload."""
+        with self.uploads.lock:
+            if self.uploads.current:
+                self.note = "An upload is running. Pause it in Queue first."
+                return False
+            self.uploads.frozen = True
+        return True
+
+    def release_uploads(self) -> None:
+        self.uploads.frozen = False
+        self.uploads.wake.set()
 
     def organize_click(self, item: tuple) -> None:
         kind = item[0]

@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 MEDIA = {".mov", ".mxf", ".mp4"}
@@ -44,6 +45,10 @@ def load_rules(path: Path) -> dict:
     if missing:
         raise SystemExit(f"Rules file is missing a list for: {', '.join(missing)}")
     raw.setdefault("shared_words", ["logo", "logos", "music", "sound effect", "sound effects"])
+    for key in (*required, "shared_words"):
+        words = raw[key]
+        if not isinstance(words, list) or not all(isinstance(word, str) and word.strip() for word in words):
+            raise SystemExit(f"The rules file list for {key} must hold only words.")
     return raw
 
 
@@ -330,6 +335,14 @@ def build_plan(root: Path, rules: dict) -> dict:
         else:
             inherited_by[path.relative_to(root)] = inherited
     settle_targets(changes)
+    for item in changes:
+        if item["action"] != "rename":
+            continue
+        source = root / item["path"]
+        target = source.parent / item["new_name"]
+        if (target.exists() or target.is_symlink()) and not (target.exists() and target.samefile(source)):
+            item["action"], item["new_name"] = "needs-decision", ""
+            item["note"] = "Something here already has the new name. Nothing was guessed."
     return {"root": str(root.resolve()), "counts": counts, "changes": changes}
 
 
@@ -402,12 +415,17 @@ def inside(root: Path, relative) -> bool:
 
 
 def write_text_safely(path: Path, text: str) -> None:
-    """Never write through a shortcut: a disk could point one at a file elsewhere."""
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-    if path.is_symlink():
-        raise SystemExit(f"{path.name} on this disk is a shortcut, so it was not written.")
-    with os.fdopen(os.open(path, flags, 0o644), "w", encoding="utf-8") as handle:
-        handle.write(text)
+    """Write beside, then swap in. Nothing already on the disk is emptied or written through."""
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise SystemExit(f"Something unexpected is at {path.name} on this disk, so it was not written.")
+    handle, temporary = tempfile.mkstemp(prefix=".organize-", dir=path.parent)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as out:
+            out.write(text)
+        os.replace(temporary, path)
+    finally:
+        if os.path.lexists(temporary):
+            os.unlink(temporary)
 
 
 def read_undo(root: Path) -> dict:
@@ -440,6 +458,8 @@ def preflight(root: Path, renames: list) -> None:
             raise SystemExit("The plan names something outside this disk. Nothing was changed.")
         source = root / item["path"]
         new_name = item["new_name"]
+        if root.resolve() not in source.resolve().parents:
+            raise SystemExit("The plan names the disk itself. Nothing was changed.")
         if source.is_symlink() or not source.is_dir():
             raise SystemExit(f"Missing folder, nothing was changed: {item['path']}")
         if not new_name or new_name in {".", ".."} or "/" in new_name or "\\" in new_name:
@@ -457,14 +477,7 @@ def preflight(root: Path, renames: list) -> None:
 
 
 def rollback(root: Path, done: list, root_readme: str) -> None:
-    undo_actions(root, list(reversed(done)))
-    if root_readme:
-        note = root / root_readme
-        if note.is_file() and not note.is_symlink():
-            note.unlink()
-    undo_path = root / UNDO_NAME
-    if undo_path.is_file() or undo_path.is_symlink():
-        undo_path.unlink()
+    finish_undo(root, list(reversed(done)), root_readme)
 
 
 def apply_plan(root: Path, plan: dict) -> list:
@@ -489,7 +502,6 @@ def apply_plan(root: Path, plan: dict) -> list:
             source = root / item["path"]
             old_name = source.name
             target = source.parent / item["new_name"]
-            source.rename(target)
             entry = {
                 "parent": target.parent.relative_to(root).as_posix(),
                 "old": old_name,
@@ -497,7 +509,8 @@ def apply_plan(root: Path, plan: dict) -> list:
                 "readme": "",
             }
             done.append(entry)
-            save_undo(root, done, "")
+            save_undo(root, done, "")  # written down before anything moves
+            source.rename(target)
             os.symlink(item["new_name"], target.parent / old_name)
             hide(target.parent / old_name)
             note_name = folder_note_name(item["new_name"])
@@ -512,7 +525,7 @@ def apply_plan(root: Path, plan: dict) -> list:
             rollback(root, done, root_readme)
             raise SystemExit("Media counts changed. The renames were undone.")
         save_undo(root, done, root_readme)
-    except Exception:
+    except BaseException:  # Ctrl-C too
         rollback(root, done, root_readme)
         raise
     return done
@@ -542,23 +555,62 @@ def save_undo(root: Path, done: list, root_readme: str) -> None:
     hide(path)
 
 
-def undo_actions(root: Path, actions: list) -> None:
+def ours(path: Path, first_lines: str) -> bool:
+    """A note this tool wrote and nobody has replaced."""
+    try:
+        return path.is_file() and not path.is_symlink() and path.read_text(encoding="utf-8").startswith(first_lines)
+    except (OSError, UnicodeError):
+        return False
+
+
+def undo_actions(root: Path, actions: list) -> list:
+    """Put folders back. Returns the entries that could not be restored."""
+    blocked = []
     for action in actions:
         if "removed_partial" in action or "parent" not in action:
             continue
         parent = root / action["parent"] if action["parent"] != "." else root
         new_path = parent / action["new"]
         old_path = parent / action["old"]
-        if old_path.is_symlink():
+        moved = new_path.is_dir() and not new_path.is_symlink()
+        if old_path.is_symlink() and os.readlink(old_path) == action["new"]:
             old_path.unlink()
-        restoring = new_path.is_dir() and not new_path.is_symlink() and not old_path.exists()
+        if os.path.lexists(old_path):
+            if moved:
+                blocked.append(action)  # something else has taken the old name
+            continue
+        if not moved:
+            blocked.append(action)
+            continue
         note_name = action.get("readme") or ""
-        if restoring and note_name:
-            readme = new_path / note_name
-            if readme.is_file() and not readme.is_symlink():
-                readme.unlink()
-        if restoring:
-            new_path.rename(old_path)
+        if note_name == folder_note_name(action["new"]) and ours(new_path / note_name, f"{action['new']}\nRenamed from "):
+            (new_path / note_name).unlink()
+        new_path.rename(old_path)
+    return blocked
+
+
+def finish_undo(root: Path, actions: list, root_readme: str) -> list:
+    """Undo these entries. The record is removed only once every one of them is back."""
+    blocked = undo_actions(root, actions)
+    record = root / UNDO_NAME
+    if blocked:
+        write_text_safely(record, json.dumps({"actions": blocked, "root_readme": root_readme}, indent=2) + "\n")
+        return blocked
+    if root_readme == drive_note_name(root) and ours(root / root_readme, f"{root.name or 'Drive'}\nEvent folders on this drive."):
+        (root / root_readme).unlink()
+    if record.is_file() and not record.is_symlink():
+        record.unlink()
+    return []
+
+
+def undo(root: Path) -> list:
+    record = read_undo(root)
+    return finish_undo(root, record["actions"], record.get("root_readme") or "")
+
+
+def blocked_message(blocked: list) -> str:
+    names = ", ".join(action["new"] for action in blocked[:3])
+    return f"{len(blocked)} could not be put back ({names}). Move what is in the way, then undo again."
 
 
 def confirm(prompt: str, assume_yes: bool) -> None:
@@ -611,16 +663,13 @@ def command_apply(args) -> None:
 
 def command_undo(args) -> None:
     root = Path(args.path).expanduser().resolve()
-    undo_path = root / UNDO_NAME
-    if not undo_path.is_file():
+    if not (root / UNDO_NAME).is_file():
         raise SystemExit("This disk has no organizer undo record.")
-    record = read_undo(root)
+    read_undo(root)  # refuse a bad record before asking
     confirm("Put the renamed folders back? [y/N] ", args.yes)
-    undo_actions(root, record["actions"])
-    root_note = record.get("root_readme") or ""
-    if root_note:
-        (root / root_note).unlink(missing_ok=True)
-    undo_path.unlink()
+    blocked = undo(root)
+    if blocked:
+        raise SystemExit(blocked_message(blocked))
     print("Folders restored. Shortcuts created by the organizer were removed.")
 
 
