@@ -14,6 +14,10 @@ Drive Tunnel is a local program with a long-lived key to one Google account's Dr
 - While a file uploads, the tool computes the MD5 of the bytes it sends, and afterwards compares it to the checksum Google stored. A mismatch is a failed upload. The local file is never deleted by this tool.
 - `.DS_Store`, AppleDouble `._` files, and unfinished `.zip.partial` files are not uploaded.
 
+## Sharing a computer
+
+Use a separate login for each person. `logout`, or signing in as a different account, removes the queue, the saved folder and half-finished uploads, so the next account does not see or resume them. Only the daily byte count is kept, separately for each account.
+
 ## What you have to do
 
 - Sign in with a work account that can write to the marketing shared drive and as little else as possible. The scope is `https://www.googleapis.com/auth/drive` because the folders already exist and were created by other people. The narrower `drive.file` scope cannot see those folders, so it cannot do this job. The wide scope is the dangerous part. The dedicated account is how you contain it.

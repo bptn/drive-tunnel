@@ -46,6 +46,7 @@ DEFAULT_JOBS = 4  # files uploaded at once by sync
 MAX_JOBS = 16
 MAX_ATTEMPTS = 8
 FOLDER_MIME = "application/vnd.google-apps.folder"
+DAILY_LIMIT = 750 * 10**9  # Google's upload cap per user per 24 hours
 ALLOWED_HOSTS = {"accounts.google.com", "oauth2.googleapis.com", "www.googleapis.com"}
 
 if sys.platform == "darwin":
@@ -68,9 +69,68 @@ def eprint(message: str = "", end: str = "\n") -> None:
         print(message, file=sys.stderr, end=end, flush=True)
 
 
+SINK = None  # the queue, while the full-screen view is open
+SENT: dict = {"pending": 0, "saved": 0.0}
+
+
 def say(message: str) -> None:
     """A whole line that does not collide with the progress line."""
+    if SINK:
+        SINK.message = message
+        return
     eprint(("\r\033[K" if sys.stderr.isatty() else "") + message)
+
+
+def show_progress(text: str) -> None:
+    if SINK:
+        SINK.progress = text
+        return
+    eprint(f"\r\033[K{text}", end="")
+
+
+def usage_path() -> Path:
+    """Google's daily limit is per user, so each account has its own count."""
+    account = load_json(APP_DIR / "config.json", {}).get("account")
+    name = f"usage-{hashlib.sha256(account.encode()).hexdigest()[:12]}.json" if account else "usage.json"
+    return APP_DIR / name
+
+
+def usage_buckets() -> dict:
+    """Bytes this tool sent in the last 24 hours, by minute."""
+    cutoff = time.time() - 86400
+    saved = load_json(usage_path(), {})
+    return {minute: sent for minute, sent in saved.items() if int(minute) * 60 > cutoff}
+
+
+def record_sent(count: int, flush: bool = False) -> None:
+    with STATE_LOCK:
+        SENT["pending"] += count
+        if not SENT["pending"] or not (flush or time.time() - SENT["saved"] > 5):
+            return
+        buckets = usage_buckets()
+        minute = str(int(time.time() // 60))
+        buckets[minute] = buckets.get(minute, 0) + SENT["pending"]
+        save_json(usage_path(), buckets)
+        SENT["pending"], SENT["saved"] = 0, time.time()
+
+
+def sent_last_day() -> int:
+    with STATE_LOCK:
+        return sum(usage_buckets().values()) + SENT["pending"]
+
+
+def room_at(size: int) -> float:
+    """When a file of this size fits under the daily limit. 0 means now."""
+    buckets = usage_buckets()
+    used = sum(buckets.values()) + SENT["pending"]
+    freed_at = 0.0
+    # Google lets one oversized file through when nothing else has been sent.
+    for minute in sorted(buckets, key=int):
+        if used + size <= DAILY_LIMIT or used == 0:
+            break
+        used -= buckets[minute]
+        freed_at = int(minute) * 60 + 86400
+    return freed_at
 
 
 def connection(url: str, timeout: int) -> tuple[http.client.HTTPConnection, str]:
@@ -246,6 +306,40 @@ def remember_destination(dest: dict) -> None:
     config["destination"] = dest
     # client_id and client_secret stay in the same file. Keep them.
     save_json(CONFIG_PATH, config)
+
+
+def forget_work() -> None:
+    """Remove the queue, saved folder and half-finished uploads. The daily count stays."""
+    for path in (APP_DIR / "queue.json", SESSION_PATH):
+        path.unlink(missing_ok=True)
+    config = load_config()
+    if config.pop("destination", None) is not None:
+        save_json(CONFIG_PATH, config)
+
+
+def use_account(email: str) -> None:
+    """Note who is signed in. A different person starts with nothing from the last one."""
+    before = load_config().get("account")
+    if before == email:
+        return
+    carried = usage_path()
+    if before:
+        forget_work()
+    config = load_config()
+    config["account"] = email
+    save_json(CONFIG_PATH, config)
+    if not before and carried.exists():  # counted before accounts were tracked
+        carried.replace(usage_path())
+
+
+def signed_in_email(auth) -> str:
+    status, _headers, payload = auth.call(f"{API}/about?fields=user")
+    if status != 200:
+        raise SystemExit(explain_google_error(status, payload))
+    email = json.loads(payload.decode()).get("user", {}).get("emailAddress")
+    if not email:
+        raise SystemExit("Google did not say which account is signed in.")
+    return email
 
 
 class Auth:
@@ -544,7 +638,9 @@ class Hasher:
             return
         with self.path.open("rb") as handle:
             handle.seek(self.upto)
-            while self.upto < offset and not STOP.is_set():
+            while self.upto < offset:
+                if STOP.is_set():
+                    raise KeyboardInterrupt
                 block = handle.read(min(BLOCK, offset - self.upto))
                 if not block:
                     raise SystemExit(f"{self.path.name} shrank while it was being uploaded.")
@@ -609,12 +705,14 @@ class Progress:
         self.total = total
         self.positions: dict = {}
         self.moved = 0
-        self.started = time.time()
+        self.recent = [(time.time(), 0)]  # (when, bytes moved) over the last half minute
         self.drawn = 0.0
         self.lock = threading.Lock()
 
     def set(self, path: Path, position: int, sent: int = 0) -> None:
         """position: bytes of this file done. sent: bytes that just crossed the network."""
+        if sent:
+            record_sent(sent)
         with self.lock:
             self.positions[path] = position
             self.moved += sent
@@ -623,13 +721,16 @@ class Progress:
                 return
             self.drawn = now
             done = sum(self.positions.values())
-            rate = self.moved / max(now - self.started, 0.001)
+            # Speed now, not since the start: one long stall would hide the recovery.
+            self.recent.append((now, self.moved))
+            while len(self.recent) > 2 and now - self.recent[1][0] > 30:
+                self.recent.pop(0)
+            since, moved = self.recent[0]
+            rate = (self.moved - moved) / max(now - since, 0.001)
             remaining = (self.total - done) / rate if rate else float("inf")
             percent = 100 * done / self.total if self.total else 100
-            eprint(
-                f"\r\033[K{human(done)} / {human(self.total)}  {percent:.0f}%  "
-                f"{human(rate)}/s  ETA {eta(remaining)}",
-                end="",
+            show_progress(
+                f"{human(done)} / {human(self.total)}  {percent:.0f}%  {human(rate)}/s  ETA {eta(remaining)}"
             )
 
 
@@ -1061,6 +1162,7 @@ def pkce_pair() -> tuple[str, str]:
 
 def command_auth(args) -> None:
     secure_dir()
+    lock = only_window()  # not while a queue is running as someone else
     client = client_from_file(Path(args.client).expanduser())
     config = load_config()
     config["client_id"] = client["client_id"]
@@ -1142,12 +1244,16 @@ def command_auth(args) -> None:
             "expiry": time.time() + int(data.get("expires_in", 3600)),
         },
     )
-    eprint("Signed in. The refresh token stays on this computer, readable only by your user.")
+    email = signed_in_email(Auth())
+    use_account(email)
+    lock.close()
+    eprint(f"Signed in as {email}. The refresh token stays on this computer, readable only by your user.")
     eprint("Next: python3 drive_tunnel.py whoami")
     eprint("Then: python3 drive_tunnel.py dest")
 
 
 def command_logout(_args) -> None:
+    lock = only_window()  # an open window would write the queue back
     token = load_json(TOKEN_PATH, {})
     refresh = token.get("refresh_token")
     if refresh:
@@ -1155,10 +1261,10 @@ def command_logout(_args) -> None:
             post_form(REVOKE_URL, {"token": refresh})
         except SystemExit as exc:
             eprint(f"Google revoke did not complete ({exc}). The local token will still be deleted.")
-    for path in (TOKEN_PATH, SESSION_PATH):
-        if path.exists():
-            path.unlink()
-    eprint("Local sign-in deleted. Also remove Drive Tunnel at https://myaccount.google.com/permissions if this computer is being handed on.")
+    TOKEN_PATH.unlink(missing_ok=True)
+    forget_work()
+    lock.close()
+    eprint("Local sign-in, queue and saved folder deleted. Also remove Drive Tunnel at https://myaccount.google.com/permissions if this computer is being handed on.")
 
 
 def command_drives(_args) -> None:
@@ -1196,7 +1302,7 @@ def command_put(args) -> None:
     upload_one(auth, path, dest["folder_id"], args.dry_run, verify=not args.no_verify)
 
 
-def sync_tree(auth: Auth, root: Path, files: list, parent_id: str, jobs: int, verify: bool) -> None:
+def sync_tree(auth: Auth, root: Path, files: list, parent_id: str, jobs: int, verify: bool) -> dict:
     # Folders first, one at a time, so two workers never create the same one.
     folder_ids = {Path("."): parent_id}
     listings = {parent_id: index_children(auth, parent_id)}
@@ -1225,7 +1331,6 @@ def sync_tree(auth: Auth, root: Path, files: list, parent_id: str, jobs: int, ve
             auth, path, target, False, verify, existing=listings[target].get(path.name, []), progress=progress
         )
 
-    STOP.clear()
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=jobs)
     try:
         pending = {pool.submit(work, path): path for path in files}
@@ -1245,7 +1350,8 @@ def sync_tree(auth: Auth, root: Path, files: list, parent_id: str, jobs: int, ve
         "Files already on Drive were left in place."
     )
     if failures:
-        raise SystemExit("Some files did not upload. Run the same command again.")
+        raise SystemExit(f"{len(failures)} files did not upload.")
+    return counts
 
 
 def command_sync(args) -> None:
@@ -1285,6 +1391,10 @@ def dropped_paths(text: str) -> list:
     whole = Path(text).expanduser()
     if whole.exists():
         return [whole.resolve()]
+    # "Copy as Pathname" on several files gives one plain path per line.
+    lines = [Path(line.strip()).expanduser() for line in text.splitlines() if line.strip()]
+    if len(lines) > 1 and all(path.is_absolute() and path.exists() for path in lines):
+        return [path.resolve() for path in lines]
     try:
         # Terminal escapes or quotes spaces, and several files arrive on one line.
         parts = shlex.split(text)
@@ -1308,7 +1418,9 @@ def split_input(data: bytes) -> tuple[list, bytes]:
         elif data.startswith(b"\x1b"):
             match = re.match(rb"\x1b[\[O][0-9;]*[A-Za-z~]", data)
             if match:
-                events.append(("key", keys.get(match.group()[-1:], "")))
+                shifted = {b"\x1b[1;2A": "MOVE_UP", b"\x1b[1;2B": "MOVE_DOWN"}.get(match.group())
+                key = "DELETE" if match.group() == b"\x1b[3~" else shifted or keys.get(match.group()[-1:], "")
+                events.append(("key", key))
                 data = data[match.end() :]
             else:
                 events.append(("key", "ESC"))
@@ -1331,6 +1443,10 @@ class Keyboard:
         self.fd = fd
         self.pending: list = []
         self.tail = b""
+
+    def wait(self, seconds: float) -> bool:
+        """True when there is something to read."""
+        return bool(self.pending) or bool(select.select([self.fd], [], [], seconds)[0])
 
     def idle(self, seconds: float) -> bool:
         """True when nothing more is on its way."""
@@ -1367,15 +1483,264 @@ class Keyboard:
         return self.pending.pop(0)
 
 
+PICKER = """
+ObjC.import('AppKit');
+var app = $.NSApplication.sharedApplication;
+app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+var panel = $.NSOpenPanel.openPanel;
+panel.canChooseFiles = true;
+panel.canChooseDirectories = true;
+panel.allowsMultipleSelection = true;
+panel.message = 'Choose files and folders to upload. Cmd-click or Shift-click selects several.';
+panel.prompt = 'Choose';
+panel.directoryURL = $.NSURL.fileURLWithPath('/Volumes');
+app.activateIgnoringOtherApps(true);
+var chosen = [];
+if (panel.runModal == $.NSModalResponseOK) {
+  for (var i = 0; i < panel.URLs.count; i++) chosen.push(ObjC.unwrap(panel.URLs.objectAtIndex(i).path));
+}
+chosen.join('\\n');
+"""
+
+
+def choose_in_finder() -> list:
+    """Open the Mac file window. Returns the files and folders picked, or [] on cancel."""
+    result = subprocess.run(["osascript", "-l", "JavaScript", "-e", PICKER], capture_output=True, text=True)
+    if result.returncode != 0:
+        raise OSError("The Finder window could not be opened. Drag the files in instead.")
+    return [Path(line) for line in result.stdout.splitlines() if line and Path(line).exists()]
+
+
 def screen(lines: list) -> None:
-    eprint("\033[H\033[2J" + "\n".join(lines), end="")
+    frame = "\033[H" + "\033[K\n".join(lines) + "\033[K\033[J"
+    if frame != getattr(LOCAL, "frame", None):
+        LOCAL.frame = frame
+        eprint(frame, end="")
+
+
+class Uploads:
+    """Files waiting to go up. One item at a time, on its own thread, saved between runs."""
+
+    def __init__(self, auth: Auth):
+        self.auth = auth
+        self.path = APP_DIR / "queue.json"
+        self.items = load_json(self.path, [])
+        # Anything left from last time waits for a key press.
+        for item in self.items:
+            if item["status"] in ("waiting", "uploading"):
+                item["status"] = "paused"
+        self.lock = threading.RLock()
+        self.wake = threading.Event()
+        self.current = None
+        self.closing = False
+        self.progress = self.message = self.holding = ""
+        self.changed: list = []  # Drive folders that gained files
+        self.thread = threading.Thread(target=self.work, daemon=True)
+
+    def save(self) -> None:
+        with STATE_LOCK:
+            save_json(self.path, self.items)
+
+    def add(self, paths: list, folder_id: str, location: str) -> int:
+        added = 0
+        with self.lock:
+            for path in paths:
+                queued = any(
+                    item["path"] == str(path) and item["folder_id"] == folder_id
+                    and item["status"] in ("waiting", "uploading", "paused")
+                    for item in self.items
+                )
+                if queued:
+                    continue
+                size = tree_size(path)[1]
+                self.items.append(
+                    {"id": secrets.token_hex(6), "path": str(path), "folder_id": folder_id,
+                     "location": location, "size": size, "status": "waiting", "detail": ""}
+                )
+                added += 1
+            self.save()
+        self.wake.set()
+        return added
+
+    def take(self):
+        with self.lock:
+            self.holding = ""
+            if self.closing:
+                return None
+            item = next((item for item in self.items if item["status"] == "waiting"), None)
+            if not item:
+                return None
+            later = room_at(item["size"])
+            if later > time.time():
+                clock = time.strftime("%a %H:%M", time.localtime(later))
+                self.holding = f"Daily 750 GB limit: the next item starts about {clock}."
+                return None
+            STOP.clear()
+            self.current = item
+            self.progress = self.message = ""
+            item["status"], item["detail"] = "uploading", ""
+            self.save()
+            return item
+
+    def work(self) -> None:
+        while not self.closing:
+            item = self.take()
+            if not item:
+                self.wake.wait(1)
+                self.wake.clear()
+                continue
+            status, detail = "done", ""
+            try:
+                path = Path(item["path"])
+                if not path.exists():
+                    raise SystemExit("Not found. Plug the drive in, then retry.")
+                item["size"] = tree_size(path)[1]
+                if upload_dropped(self.auth, item["folder_id"], path) == "skipped":
+                    detail = "already in Drive, not re-checked"
+            except KeyboardInterrupt:
+                status = "waiting"
+                detail = " ".join(self.progress.split("  ")[:2])  # how far it got
+            except (SystemExit, Exception) as exc:
+                status, detail = "failed", scrub(str(exc) or type(exc).__name__)
+                if path.is_dir() and self.message:
+                    detail = f"{detail} {self.message}"
+                if "750 GB" in detail:
+                    status = "paused"
+                    self.hold_all()
+            record_sent(0, flush=True)
+            with self.lock:
+                if status == "waiting" and item["status"] == "paused":
+                    status = "paused"  # interrupted because the user paused it
+                item["status"], item["detail"] = status, detail
+                self.current = None
+                self.changed.append(item["folder_id"])
+                STOP.clear()
+                self.save()
+
+    @property
+    def paused(self) -> bool:
+        """True when everything left is paused."""
+        statuses = {item["status"] for item in self.items}
+        return "paused" in statuses and not statuses & {"waiting", "uploading"}
+
+    def toggle(self, item: dict) -> None:
+        """Pause or resume one item. The next one takes over while it is paused."""
+        with self.lock:
+            if item["status"] == "paused":
+                item["status"] = "waiting"
+            elif item["status"] in ("waiting", "uploading"):
+                item["status"] = "paused"
+                if item is self.current:
+                    STOP.set()  # it keeps its place and continues later
+            self.save()
+        self.wake.set()
+
+    def hold_all(self) -> None:
+        with self.lock:
+            for item in self.items:
+                if item["status"] == "waiting":
+                    item["status"] = "paused"
+
+    def toggle_all(self) -> None:
+        with self.lock:
+            if self.paused:
+                for item in self.items:
+                    if item["status"] == "paused":
+                        item["status"] = "waiting"
+            else:
+                self.hold_all()
+                if self.current:
+                    self.current["status"] = "paused"
+                    STOP.set()
+            self.save()
+        self.wake.set()
+
+    def move(self, item: dict, step: int) -> int:
+        """Change the order. Returns where the item ends up."""
+        with self.lock:
+            here = self.items.index(item)
+            there = max(0, min(len(self.items) - 1, here + step))
+            self.items[here], self.items[there] = self.items[there], self.items[here]
+            self.save()
+            return there
+
+    def remove(self, item: dict) -> None:
+        with self.lock:
+            if item is self.current:
+                STOP.set()
+            if item in self.items:
+                self.items.remove(item)
+            self.save()
+
+    def retry(self, item: dict) -> None:
+        with self.lock:
+            if item["status"] == "failed":
+                item["status"], item["detail"] = "waiting", ""
+                self.save()
+        self.wake.set()
+
+    def clear_done(self) -> None:
+        with self.lock:
+            self.items = [item for item in self.items if item["status"] != "done"]
+            self.save()
+
+    def close(self) -> None:
+        with self.lock:
+            self.closing = True
+            if self.current:
+                STOP.set()
+        self.wake.set()
+        if self.thread.is_alive():
+            self.thread.join(timeout=15)
+
+    def summary(self) -> str:
+        count = {status: sum(item["status"] == status for item in self.items)
+                 for status in ("uploading", "waiting", "paused", "done", "failed")}
+        text = ", ".join(f"{number} {status}" for status, number in count.items() if number) or "empty"
+        return f"Queue: {text}    Sent in 24h: {sent_last_day() / 1e9:.0f} of {DAILY_LIMIT / 1e9:.0f} GB"
+
+    def line(self, item: dict) -> str:
+        name = Path(item["path"]).name + ("/" if Path(item["path"]).is_dir() else "")
+        state = item["status"]
+        if item is self.current:
+            state = self.progress or self.message or "starting"
+        elif item["detail"]:
+            state = f"{state}: {item['detail']}"
+        return f"{name}  ({human(item['size'])})  {state}"
+
+
+def tree_size(path: Path) -> tuple[int, int]:
+    """(number of files, bytes) that would be sent for a file or folder."""
+    if not path.is_dir():
+        return 1, path.stat().st_size
+    sizes = [item.stat().st_size for item in iter_local_files(path)]
+    return len(sizes), sum(sizes)
+
+
+def only_window():
+    """Two windows working one queue would send everything twice."""
+    secure_dir()
+    handle = (APP_DIR / "view.lock").open("w")
+    try:
+        import fcntl
+    except ImportError:  # no full-screen view on this system either
+        return handle
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise SystemExit("Drive Tunnel is open in another window. Close it first.") from None
+    return handle
 
 
 class Browser:
     """One screen: move through the shared drives, drop files into the folder you are in."""
 
-    def __init__(self, auth: Auth, account: str, keyboard: Keyboard):
+    def __init__(self, auth: Auth, account: str, keyboard: Keyboard, uploads: Uploads):
         self.auth = auth
+        self.uploads = uploads
+        self.chosen = 0  # selected queue item on the upload screen
+        self.quit_asked = False
+        self.remove_asked = None
         self.account = account
         self.keyboard = keyboard
         dest = load_config().get("destination") or {}
@@ -1384,7 +1749,7 @@ class Browser:
             self.stack = [{"id": dest["drive_id"], "name": dest["drive_name"]}]
             if dest["folder_id"] != dest["drive_id"]:
                 self.stack.append({"id": dest["folder_id"], "name": dest.get("folder_path") or "folder"})
-        self.ready = False  # True shows only the drop screen
+        self.ready = False  # True shows the upload screen: drop area and queue
         self.typed = ""  # a dropped path that is arriving in pieces
         self.index = 0
         self.search = ""
@@ -1406,25 +1771,73 @@ class Browser:
         return [item for item in self.cache[key] if self.search.lower() in item["name"].lower()]
 
     def draw(self, rows: list) -> None:
-        if self.ready:
-            lines = [f"\033[1mDRIVE TUNNEL\033[0m  {self.account}", ""]
-            lines += ["Uploading to:", f"  \033[1;36m{self.location()}\033[0m", ""]
-            lines += ["\033[1;7m  DRAG A FILE OR FOLDER FROM FINDER ONTO THIS WINDOW  \033[0m", ""]
-            lines.append("Nothing is sent until you press y.")
-            if os.environ.get("TERM_PROGRAM") == "vscode":
-                lines.append("Dragging from the VS Code file list? Hold Shift as you drop.")
-            lines.append("")
-            if self.typed:
-                lines += [f"Received: {self.typed[-2 * shutil.get_terminal_size().columns:]}", "Press Enter to use it, Esc to clear.", ""]
-            if self.note:
-                lines += [self.note, ""]
-            lines.append("Esc change folder    q quit")
-            screen(lines)
-            return
         width, height = shutil.get_terminal_size()
-        window = max(3, height - 10)
+        head = [f"\033[1mDRIVE TUNNEL\033[0m  {self.account}"]
+        if self.ready:
+            self.draw_upload(head, width, height)
+        else:
+            self.draw_folders(head, rows, width, height)
+
+    def draw_upload(self, head: list, width: int, height: int) -> None:
+        uploads = self.uploads
+        lines = head + [""]
+        if self.stack:
+            lines += ["Uploading to:", f"  \033[1;36m{self.location()}\033[0m"]
+            lines += ["\033[1;7m  DRAG FILES OR FOLDERS HERE, OR PRESS o TO CHOOSE SEVERAL  \033[0m"[: width + 11]]
+            lines.append("Nothing is sent until you press y.")
+        else:
+            lines.append("Press Esc and open a shared drive to add files.")
+        if os.environ.get("TERM_PROGRAM") == "vscode":
+            lines.append("Dragging from the VS Code file list? Hold Shift as you drop.")
+        if self.typed:
+            lines += [f"Received: {self.typed[-width:]}", "Press Enter to use it, Esc to clear."]
+        lines += ["", uploads.summary()[:width]]
+        with uploads.lock:
+            items = list(uploads.items)
+            self.chosen = max(0, min(self.chosen, len(items) - 1))
+            window = max(3, height - len(lines) - 7)
+            start = max(0, min(self.chosen - window // 2, len(items) - window))
+            for number, item in enumerate(items[start : start + window], start=start):
+                label = uploads.line(item)[: width - 4]
+                lines.append(f" \033[7m {label} \033[0m" if number == self.chosen else f"  {label}")
+        if not items:
+            lines.append("  Nothing queued yet.")
+        lines.append("")
+        for message in (uploads.holding, items[self.chosen]["detail"] if items else "", self.note):
+            if message:
+                lines.append(message[:width])
+        one = "resume" if items and items[self.chosen]["status"] == "paused" else "pause"
+        every = "resume all" if uploads.paused else "pause all"
+        lines += legend(
+            [("\u2191\u2193", "select"), ("Space", f"{one} selected"), ("p", every), ("u/d", "move up/down"),
+             ("x", "remove"), ("r", "retry failed"), ("c", "clear finished"), ("o", "choose files"),
+             ("Esc", "folders"), ("q", "quit")],
+            width,
+        )
+        screen(lines)
+
+    def draw_folders(self, head: list, rows: list, width: int, height: int) -> None:
+        uploads = self.uploads
+        below = ["", uploads.summary()[:width]]
+        with uploads.lock:
+            busy = [item for item in uploads.items if item["status"] == "uploading"]
+            below += [f"  {uploads.line(item)}"[:width] for item in busy]
+        if uploads.holding:
+            below.append(uploads.holding[:width])
+        below.append("")
+        if self.note:
+            below.append(self.note[:width])
+        keys = [("\u2191\u2193", "move"), ("\u2192/Enter", "open"), ("\u2190/Esc", "back"), ("type", "search")]
+        if self.stack:
+            below.append("\033[1mPress u to upload here, or drag files in.\033[0m")
+            keys.append(("u", "upload here"))
+        else:
+            below.append("Open a shared drive, then drag files into it.")
+        below += legend(keys + [("Tab", "queue"), ("q", "quit")], width)
+
+        window = max(3, height - len(below) - 3)
         start = max(0, min(self.index - window // 2, len(rows) - window))
-        lines = [f"\033[1mDRIVE TUNNEL\033[0m  {self.account}", f"\033[1;36m{self.location()}\033[0m"]
+        lines = head + [f"\033[1;36m{self.location()}\033[0m"]
         lines.append(f"Search: {self.search}" if self.search else "")
         for number, item in enumerate(rows[start : start + window], start=start):
             folder = item.get("mimeType") == FOLDER_MIME
@@ -1438,30 +1851,70 @@ class Browser:
                 lines.append(f"  {label}" if folder else f"  \033[2m{label}\033[0m")
         if not rows:
             lines.append("  (empty)")
-        lines.append("")
-        if self.note:
-            lines.append(self.note[: width * 2])
-        if self.stack:
-            lines.append("\033[1mPress u to upload here, or drag a file in.\033[0m")
-        else:
-            lines.append("Open a shared drive, then drag files into it.")
-        lines.append("Up/Down move   Right/Enter open   Left/Esc back   type to search   q quit")
-        screen(lines)
+        screen(lines + below)
+
+    def queue_key(self, value: str) -> None:
+        """Keys that act on the queue, on the upload screen."""
+        uploads = self.uploads
+        with uploads.lock:
+            item = uploads.items[self.chosen] if self.chosen < len(uploads.items) else None
+        asked, self.remove_asked = self.remove_asked, None
+        if value == "UP":
+            self.chosen = max(0, self.chosen - 1)
+        elif value == "DOWN":
+            self.chosen += 1
+        elif not self.keyboard.idle(0.05):
+            return  # part of pasted text, not a key press
+        elif value == " " and item:
+            uploads.toggle(item)
+        elif value in ("MOVE_UP", "u") and item:
+            self.chosen = uploads.move(item, -1)
+        elif value in ("MOVE_DOWN", "d") and item:
+            self.chosen = uploads.move(item, 1)
+        elif value == "p":
+            uploads.toggle_all()
+        elif value == "r" and item:
+            uploads.retry(item)
+        elif value in ("x", "\x7f", "\b", "DELETE") and item:
+            if item is uploads.current and asked != item["id"]:
+                self.remove_asked = item["id"]
+                self.note = "This one is uploading. Press x again to stop and remove it."
+            else:
+                uploads.remove(item)
+        elif value == "c":
+            uploads.clear_done()
+        elif value == "o":
+            self.pick()
+
+    def pick(self) -> None:
+        if not self.stack:
+            self.note = "Press Esc and open a shared drive first."
+            return
+        if sys.platform != "darwin":
+            self.note = "The file window needs a Mac. Drag the files in instead."
+            return
+        screen(["Choose your files in the Finder window that just opened.", "", "Uploads keep going meanwhile."])
+        paths = choose_in_finder()
+        self.keyboard.discard_keys()
+        if paths and self.confirm(paths):
+            self.enqueue(paths)
 
     def confirm(self, paths: list) -> bool:
         """Show what will be sent. More drops add to the list."""
         while True:
-            lines = ["\033[1mUpload these?\033[0m", ""]
-            for path in paths[:12]:
+            lines = ["\033[1mAdd these to the queue?\033[0m", ""]
+            sizes = [tree_size(path) for path in paths]
+            for path, (count, size) in list(zip(paths, sizes))[:12]:
                 if path.is_dir():
-                    files = list(iter_local_files(path))
-                    size = sum(item.stat().st_size for item in files)
-                    lines.append(f"  {path.name}/  ({len(files)} files, {human(size)})")
+                    lines.append(f"  {path.name}/  ({count} files, {human(size)})")
                 else:
-                    lines.append(f"  {path.name}  ({human(path.stat().st_size)})")
+                    lines.append(f"  {path.name}  ({human(size)})")
             if len(paths) > 12:
                 lines.append(f"  and {len(paths) - 12} more")
-            lines += ["", f"Into: \033[1;36m{self.location()}\033[0m", "", "y upload    n cancel"]
+            lines += ["", f"Into: \033[1;36m{self.location()}\033[0m"]
+            if sent_last_day() + sum(size for _count, size in sizes) > DAILY_LIMIT:
+                lines.append("This passes today's 750 GB limit. Some items will wait.")
+            lines += ["", "y upload    n cancel"]
             screen(lines)
             self.keyboard.discard_keys()
             kind, value = self.keyboard.next()
@@ -1472,7 +1925,7 @@ class Browser:
             elif value in ("n", "N", "ESC", "q", "QUIT"):
                 return False
 
-    def upload(self, paths: list, cooked) -> None:
+    def enqueue(self, paths: list) -> None:
         folder = self.stack[-1]
         # Saved so put and sync use the same folder, and the next launch opens here.
         remember_destination(
@@ -1484,25 +1937,10 @@ class Browser:
                 "stack": self.stack,
             }
         )
-        screen([f"Uploading into {self.location()}", "Ctrl+C stops and returns here.", "", ""])
-        STOP.clear()
-        cooked()
-        failed = 0
-        try:
-            for path in paths:
-                try:
-                    upload_dropped(self.auth, folder["id"], path)
-                except (SystemExit, OSError) as exc:
-                    failed += 1
-                    say(f"FAILED {path.name}: {scrub(str(exc))}")
-            self.note = f"{failed} of {len(paths)} failed." if failed else "Upload finished."
-        except KeyboardInterrupt:
-            STOP.set()
-            self.note = "Stopped. Drop the same file here again to continue it."
-        self.cache.pop(folder["id"], None)
-        say("\nPress any key to go back.")
+        added = self.uploads.add(paths, folder["id"], self.location())
+        self.note = f"Added {added}. You can keep adding." if added else "Already in the queue."
 
-    def handle(self, kind: str, value: str, rows: list, cooked, raw) -> bool:
+    def handle(self, kind: str, value: str, rows: list) -> bool:
         """Act on one event. False means quit."""
         if kind == "drop":
             paths = dropped_paths(self.typed + value)
@@ -1516,28 +1954,35 @@ class Browser:
             if not self.stack:
                 self.note = "Open a shared drive first, then drop the file."
             elif self.confirm(paths):
-                self.upload(paths, cooked)
-                raw()
-                self.keyboard.next()
-                self.note = ""
+                self.enqueue(paths)
             return True
         self.note = ""
+        if value == "QUIT" or (value == "q" and not self.typed and (self.ready or not self.search)):
+            if self.uploads.current and not self.quit_asked and value == "q":
+                self.quit_asked = True
+                self.note = "An upload is running. Press q again to quit. It continues next time."
+                return True
+            return False
+        self.quit_asked = False
+        if value == "\t":
+            self.ready, self.typed = not self.ready, ""
+            return True
         if self.ready and self.typed:
-            return self.collect(value, cooked, raw)
+            return self.collect(value, rows)
         if self.ready:
             if value in ("ESC", "LEFT"):
                 self.ready = False
-            elif value in ("/", "'", '"', "~", "f", " "):  # a path arriving key by key
-                return self.collect(value, cooked, raw)
-            return value not in ("q", "QUIT")
+            elif value in ("/", "'", '"', "~", "f"):  # a path arriving key by key
+                return self.collect(value, rows)
+            else:
+                self.queue_key(value)
+            return True
         if value in ("/", "'") and not self.search and self.stack:  # dropped on the folder list
             self.ready = True
-            return self.collect(value, cooked, raw)
+            return self.collect(value, rows)
         if value == "u" and not self.search and self.stack:
             self.ready = True
             return True
-        if value == "QUIT" or (value == "q" and not self.search):
-            return False
         if value == "UP":
             self.index = max(0, self.index - 1)
         elif value == "DOWN":
@@ -1560,11 +2005,9 @@ class Browser:
             self.search, self.index = self.search + value, 0
         return True
 
-    def collect(self, value: str, cooked, raw) -> bool:
+    def collect(self, value: str, rows: list) -> bool:
         """Build up a path from single keys, and use it once it names something real."""
         finished = value in ("\n", "\r")
-        if value == "QUIT":
-            return False
         if value == "ESC":
             self.typed = ""
         elif value in ("\x7f", "\b"):
@@ -1576,18 +2019,22 @@ class Browser:
         paths = dropped_paths(self.typed)
         # Without Enter, ignore short matches such as "/" while someone is still typing.
         if paths and (finished or all(len(path.parts) > 2 for path in paths)):
-            return self.handle("drop", "", [], cooked, raw)
+            return self.handle("drop", "", rows)
         if finished:
             self.note = "Could not find that file. Press Esc and drag it again."
         return True
 
-    def run(self, cooked, raw) -> None:
+    def run(self) -> None:
         while True:
             try:
+                while self.uploads.changed:  # show what has just arrived in Drive
+                    self.cache.pop(self.uploads.changed.pop(), None)
                 rows = self.rows()
                 self.index = min(self.index, max(0, len(rows) - 1))
                 self.draw(rows)
-                if not self.handle(*self.keyboard.next(), rows, cooked, raw):
+                if not self.keyboard.wait(0.5):
+                    continue
+                if not self.handle(*self.keyboard.next(), rows):
                     return
             except (SystemExit, OSError) as exc:
                 if isinstance(exc, GoogleError) and exc.status == 404 and self.stack:
@@ -1603,18 +2050,31 @@ class Browser:
                     self.index, self.ready = 0, False
 
 
-def upload_dropped(auth: Auth, parent_id: str, path: Path) -> None:
+def legend(keys: list, width: int) -> list:
+    """The key list at the bottom, wrapped so none of it is cut off."""
+    lines, used = [""], 0
+    for key, action in keys:
+        length = len(key) + len(action) + 4
+        if used and used + length > width:
+            lines.append("")
+            used = 0
+        lines[-1] += f"\033[1m{key}\033[0m {action}   "
+        used += length
+    return lines
+
+
+def upload_dropped(auth: Auth, parent_id: str, path: Path) -> str:
     """A file goes into the folder. A folder arrives as a folder of the same name."""
     if path.is_file():
-        upload_one(auth, path, parent_id, False, verify=True)
-        return
+        return upload_one(auth, path, parent_id, False, verify=True)
     files = list(iter_local_files(path))
     if not files:
         say(f"Nothing to upload in {path.name}.")
-        return
+        return "skipped"
     found = [item for item in find_child(auth, parent_id, path.name) if item.get("mimeType") == FOLDER_MIME]
     target = found[0]["id"] if found else create_folder(auth, parent_id, path.name)
-    sync_tree(auth, path, files, target, DEFAULT_JOBS, verify=True)
+    counts = sync_tree(auth, path, files, target, DEFAULT_JOBS, verify=True)
+    return "uploaded" if counts["uploaded"] else "skipped"
 
 
 def command_start(_args, ready: bool = False) -> None:
@@ -1629,31 +2089,33 @@ def command_start(_args, ready: bool = False) -> None:
     if not load_json(TOKEN_PATH, {}).get("refresh_token"):
         raise SystemExit("This computer is not signed in yet. Follow docs/setup.md once, then open this again.")
     auth = Auth()
-    status, _headers, payload = auth.call(f"{API}/about?fields=user")
-    if status != 200:
-        raise SystemExit(explain_google_error(status, payload))
-    account = json.loads(payload.decode()).get("user", {}).get("emailAddress", "unknown account")
+    account = signed_in_email(auth)
+    lock = only_window()
+    use_account(account)
     keep_awake()
 
     fd = sys.stdin.fileno()
     saved = termios.tcgetattr(fd)
 
-    def cooked() -> None:
-        termios.tcsetattr(fd, termios.TCSADRAIN, saved)
-
-    def raw() -> None:
-        termios.tcflush(fd, termios.TCIFLUSH)  # ignore keys pressed during an upload
-        tty.setcbreak(fd)
-
-    browser = Browser(auth, account, Keyboard(fd))
+    global SINK
+    uploads = Uploads(auth)
+    browser = Browser(auth, account, Keyboard(fd), uploads)
     browser.ready = ready
+    if uploads.paused:
+        browser.note = "Paused from last time. Press Tab, then Space for one file or p for all."
     eprint("\033[?1049h\033[?2004h\033[?25l", end="")  # own screen, bracketed paste, no cursor
     try:
         tty.setcbreak(fd)
-        browser.run(cooked, raw)
+        SINK = uploads
+        uploads.thread.start()
+        browser.run()
     finally:
-        cooked()
+        STOP.set()
+        uploads.close()
+        SINK = None
+        termios.tcsetattr(fd, termios.TCSADRAIN, saved)
         eprint("\033[?25h\033[?2004l\033[?1049l", end="")
+        lock.close()
 
 
 def command_selftest(_args) -> None:
@@ -1722,8 +2184,10 @@ def command_selftest(_args) -> None:
         return url if url.startswith("http://127.0.0.1:") else original(url)
 
     globals()["google_url"] = allow_local
+    real_dir = APP_DIR
     try:
         with tempfile.TemporaryDirectory() as folder:
+            globals()["APP_DIR"] = Path(folder) / "app"
             sample = Path(folder) / "sample.bin"
             for body in (data, b""):
                 sample.write_bytes(body)
@@ -1735,6 +2199,8 @@ def command_selftest(_args) -> None:
                 if hasher.digest.hexdigest() != hashlib.md5(body).hexdigest():
                     raise SystemExit("selftest failed: checksum did not match")
     finally:
+        SENT["pending"] = 0
+        globals()["APP_DIR"] = real_dir
         globals()["google_url"] = original
         drop_connections()
         server.shutdown()
