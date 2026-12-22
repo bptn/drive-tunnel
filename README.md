@@ -63,7 +63,7 @@ python3 drive_tunnel.py auth      # switch account (the client file is only need
 python3 drive_tunnel.py logout
 ```
 
-`put` and `sync` print the destination and ask before sending. Add `--yes` only when you have already read that line. The MD5 is computed while the file uploads, so the check does not read the disk a second time (a resumed file re-reads only the part already sent). `--no-verify` turns it off.
+`put` and `sync` print the destination and ask before sending. They do not run while the full-screen view is open. Add `--yes` only when you have already read that line. The MD5 is computed while the file uploads, so the check does not read the disk a second time (a resumed file re-reads only the part already sent). `--no-verify` turns it off.
 
 ## Speed
 
