@@ -17,7 +17,7 @@ The user owns the product and makes the calls. Grok drafted the first version. C
 - This repository is public. No company names, emails, drive or folder names, or file names from real uploads.
 - Never commit client JSON or tokens. Coding and `selftest` need no sign-in. Do not ask the user to sign in on a personal computer.
 - Python standard library only.
-- Keep it simple for a non-developer: few keys, plain words, a `y` before anything is sent.
+- Keep it simple for a non-developer: few keys, plain words, a `Y` before anything is sent.
 - Never delete a user's files or Drive files without an explicit yes, defaulting to No.
 - Every Google URL goes through `google_url()`.
 
@@ -29,16 +29,18 @@ Everything is in `drive_tunnel.py`.
 - `Hasher` computes the MD5 from the bytes being sent. On resume it re-reads the part already sent.
 - `sync_tree` creates folders first, then uploads files in parallel. `STOP` ends the workers.
 - `Uploads` is the queue: one worker thread, saved to `queue.json`. While it runs, `SINK` sends messages and progress to the screen instead of printing.
-- `sign_in`, `keep_sign_in` and `sign_out` handle accounts, from the command line and from `s` in the view. `Uploads.frozen` holds the queue while the account changes.
+- `sign_in`, `keep_sign_in` and `sign_out` handle accounts, from the command line and from `S` in the view. `Uploads.frozen` holds the queue while the account changes.
 - The view reports mouse clicks. `Browser.clicks` maps screen rows to actions, so lines must not wrap.
 - `Browser` is the full-screen view. `run_picker` is the older `dest` picker, which leads into it.
 - A folder dropped into the view arrives as a folder. `sync` uploads only its contents.
 
 ## Behavior to know about
 
-- A file with the same name and size on Drive is skipped without comparing contents.
-- A same-named file with a different size is never touched without asking (`Clash`): copy, replace or leave. After a failed check, replace is not offered.
-- `u`, `q`, `Tab`, search and drag-and-drop share one keyboard handler, so test them together.
+- A file already on Drive is skipped only after its MD5 matches. If it cannot be compared (no checksum, or `--no-verify`), a same-size file is skipped and the screen says it was not checked. Different contents are a `Clash`, even at the same size.
+- Replacing from the view takes `R` on the queue row, `2` on the choice screen, then `Y` on a second screen. No other key confirms. Keys are shown as capitals and work in either case. The answers have a row of their own, so a file name can never move what a click confirms.
+- A same-named file with different contents is never touched without asking (`Clash`): copy, replace or leave. After a failed check, replace is not offered.
+- Search starts with `/`; a `/` followed at once by more text is a dropped path.
+- `U`, `Q`, `Tab`, search and drag-and-drop share one keyboard handler, so test them together.
 
 ## Testing
 

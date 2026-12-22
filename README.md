@@ -2,19 +2,19 @@
 
 A command-line tool that signs in to Google Drive once, then streams files from any disk straight into one chosen folder in My Drive or a shared drive.
 
-Large uploads never get copied onto the computer's internal drive first. A half-finished upload can be continued by running the same command again. The destination folder is chosen with the keyboard and saved until you change it.
+Large uploads never get copied onto the computer's internal drive first. A half-finished upload can be continued by running the same command again. The upload folder is chosen with the keyboard and saved until you change it.
 
 This is the tool for a repeated job: a contractor drive comes back, the files are named and checked, and the copies that marketing needs have to land in a specific Google Drive shared-drive folder without a browser tab dying at hour three.
 
 ## What it does
 
 - Signs in with OAuth 2.0 and keeps that sign-in on the computer.
-- Opens a keyboard browser for My Drive and your shared drives: up and down to move, Enter to open, Escape to go back, type to search, `u` to use the folder you are in.
+- Opens a keyboard browser for My Drive and your shared drives: up and down to move, Enter to open, Escape to go back, `/` to search, `U` to use the folder you are in.
 - Remembers that folder. Changing it is the same command again.
 - Uploads one file, or a whole folder tree, by reading the source disk and streaming it to Google. A folder upload sends four files at once.
-- Skips a file that is already on Drive at the same size.
+- Skips a file that is already on Drive with the same contents.
 - Continues a file if the network drops.
-- Checks the size and MD5 after a file finishes.
+- Checks that the copy in Drive matches your original after a file finishes.
 - Does not delete anything on Drive.
 
 ## What it does not do
@@ -38,17 +38,17 @@ OAuth 2.0 for desktop apps, with PKCE. `auth` takes the Desktop client JSON from
 
 On a Mac that is already signed in ([setup](docs/setup.md), once), double-click **Drive Tunnel.command**, or run `python3 drive_tunnel.py`. It opens a full-screen view:
 
-1. Move with the arrow keys. Right or Enter opens a folder, Left or Esc goes back, typing searches.
-2. Press `u` in the folder you want, then drag a file or folder from Finder into the window.
-3. Check the list and destination, then press `y`.
+1. Move with the arrow keys. Right or Enter opens a folder, Left or Esc goes back, `/` searches.
+2. Press `U` in the folder you want, then drag a file or folder from Finder into the window.
+3. Check the list and the upload folder, then press `Y`.
 
-Click **ORGANIZE** to rename folders on a plugged-in drive. Drop the naming-steps text file once, click the drive or drop it, then click **Rename these folders** and **Yes**. Nothing is deleted. Open **Queue** and drop a folder when you want it in Drive. If this Mac is not signed in, the window opens on Organize and uploads stay closed. Details are in [docs/organize.md](docs/organize.md).
+Click **ORGANIZE** to rename folders on a plugged-in drive. Drop the naming-steps text file once, click the drive or drop it, then click **Rename these folders** and **Yes**. Nothing is deleted. Open **Uploads** and drop a folder when you want it in Drive. If this Mac is not signed in, the window opens on Organize and uploads stay closed. Details are in [docs/organize.md](docs/organize.md).
 
-To select several at once, press `o` on the upload screen and pick them in the Finder window.
+To select several at once, press `O` on the upload screen and pick them in the Finder window.
 
-Items go into a queue and upload one at a time while you keep adding more. The upload screen shows the queue and lists its keys: `Space` pause or resume the selected item, `p` pause or resume all, `u`/`d` or `Shift`+arrows change the order, `x` remove, `r` retry a failed item (it asks first if the name is taken in Drive), failed items show in red and finished ones in green (the folder screen shows the latest results too), `c` clear finished, `s` switch account or sign out, `Tab` or `Esc` back to the folders. While one item is paused, the next one uploads. You can click the tabs, a red line to see your choices, and a choice; to select text with the mouse, hold `Option` or `Shift` (depends on the terminal).
+Items join your uploads list and upload one at a time while you keep adding more. The UPLOADS tab shows the list and its keys: `Space` pause or resume the selected item, `P` pause or resume all, `U`/`D` or `Shift`+arrows change the order, `X` remove, `R` fix or retry (if the name is taken in Drive, it asks first: press `1`, `2` or `3` to choose, and replacing needs a `Y` after that), failed items show in red, ones that need you in yellow and finished ones in green (the folder screen shows the latest results too), `C` clear finished, `S` account or sign out, `Tab` or `Esc` back to the folders. While one item is paused, the next one uploads. You can click the tabs, a yellow line to see your choices, and a choice; to select text with the mouse, hold `Option` or `Shift` (depends on the terminal).
 
-- The queue is saved. After closing the window, open it again, press `Tab` then `Space` (one item) or `p` (all) to carry on.
+- Your uploads list is saved. After closing the window, open it again, press `Tab` then `Space` (one item) or `P` (all) to carry on.
 - It counts what it sent in the last 24 hours and holds the next item before 750 GB. It cannot see uploads made any other way.
 - Only one window can be open at a time.
 
@@ -65,7 +65,7 @@ python3 drive_tunnel.py auth      # switch account (the client file is only need
 python3 drive_tunnel.py logout
 ```
 
-`put` and `sync` print the destination and ask before sending. They do not run while the full-screen view is open. A same-name, same-size file is skipped. A same-name file of a different size is never replaced without asking; with `--yes`, add `--different copy` or `--different replace`. Add `--yes` only when you have already read that line. The MD5 is computed while the file uploads, so the check does not read the disk a second time (a resumed file re-reads only the part already sent). `--no-verify` turns it off.
+`put` and `sync` print the upload folder and ask before sending. They do not run while the full-screen view is open. A same-name file with the same contents is skipped. A same-name file with different contents is never replaced without asking; with `--yes`, add `--different copy` or `--different replace`. Add `--yes` only when you have already read that line. The MD5 is computed while the file uploads, so the check does not read the disk a second time (a resumed file re-reads only the part already sent). `--no-verify` turns it off.
 
 ## Speed
 

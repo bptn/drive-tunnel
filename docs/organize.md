@@ -17,7 +17,7 @@ Open Drive Tunnel. Click the **ORGANIZE** tab.
 3. Read the plan. `skip` means that folder is left alone.
 4. Click **Rename these folders**, then click **Yes**.
 
-Old names stay as hidden shortcuts. Click **Put the old names back**, then **Yes**, to undo. To upload, open **Queue** and drop the folder. Zip is not a button yet.
+Old names stay as hidden shortcuts. Click **Put the old names back**, then **Yes**, to undo. The undo record is kept on the computer that did the renaming, not on the disk, so undo on that computer. Undo only moves a folder that is the same one the organizer renamed. To upload, open **UPLOADS** and drop the folder. Zip is not a button yet.
 
 If this computer has no Google sign-in, Drive Tunnel opens on Organize. Uploads stay closed until you sign in.
 

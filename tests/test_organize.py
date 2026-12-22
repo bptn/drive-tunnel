@@ -21,6 +21,20 @@ RULES = {
 }
 
 
+def setUpModule():
+    """Undo records go to a throwaway folder, never to the real app folder."""
+    tmp = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(tmp.cleanup)
+    patch = mock.patch.object(organize, "UNDO_DIR", Path(tmp.name) / "undo")
+    patch.start()
+    unittest.addModuleCleanup(patch.stop)
+
+
+def plant(record: dict) -> None:
+    organize.UNDO_DIR.mkdir(parents=True, exist_ok=True)
+    (organize.UNDO_DIR / "planted.json").write_text(json.dumps(record))
+
+
 class Plan(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -184,7 +198,7 @@ class Apply(unittest.TestCase):
             self.assertTrue(drive_note.is_file())
             self.assertTrue(drive_note.read_text().startswith(f"{root.name}\n"))
             self.assertEqual(organize.count_media(root)["mov"], 1)
-            record = json.loads((root / organize.UNDO_NAME).read_text())
+            record = organize.find_undo(root)[1]
             if sys.platform == "darwin":
                 hidden = getattr(os, "UF_HIDDEN", 0x8000)
                 self.assertTrue(os.lstat(shortcut).st_flags & hidden)
@@ -218,7 +232,7 @@ class Apply(unittest.TestCase):
                     organize.apply_plan(root, plan)
             self.assertTrue(folder.is_dir())
             self.assertTrue((folder / "clip.MOV").is_file())
-            self.assertFalse((root / organize.UNDO_NAME).exists())
+            self.assertIsNone(organize.find_undo(root)[1])
             self.assertFalse((root / "Northstar_2024_Baycity_Video_RawFootage").exists())
 
     def test_apply_refuses_when_an_undo_record_is_already_there(self):
@@ -227,8 +241,9 @@ class Apply(unittest.TestCase):
             folder = root / "Northstar 2024 Baycity footage"
             folder.mkdir()
             (folder / "clip.MOV").write_bytes(b"frame")
+            organize.apply_plan(root, organize.build_plan(root, RULES))
+            folder = next(p for p in root.iterdir() if p.is_dir() and not p.is_symlink())
             plan = organize.build_plan(root, RULES)
-            (root / organize.UNDO_NAME).write_text("{}\n")
             with self.assertRaises(SystemExit):
                 organize.apply_plan(root, plan)
             self.assertTrue(folder.is_dir())
@@ -250,18 +265,40 @@ class PlantedFiles(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.outside.iterdir()), ["precious.txt", "victim"])
         self.assertEqual((self.outside / "precious.txt").read_text(), "keep me")
 
+    def entry(self, **changes):
+        folder = self.disk / "Northstar 2024"
+        entry = {"parent": ".", "old": "was", "new": folder.name, "readme": "", "identity": organize.identity(folder)}
+        return dict(entry, **changes)
+
     def test_an_undo_record_cannot_leave_the_disk(self):
-        good = {"parent": ".", "old": "a", "new": "b", "readme": ""}
-        for bad in (dict(good, parent=str(self.outside), new="victim"), dict(good, parent="../outside", new="victim"),
-                    dict(good, old="../outside/x"), dict(good, readme="../outside/precious.txt")):
-            (self.disk / organize.UNDO_NAME).write_text(json.dumps({"actions": [bad], "root_readme": ""}))
+        for bad in (self.entry(parent=str(self.outside)), self.entry(parent="../outside"),
+                    self.entry(old="../outside/x"), self.entry(readme="../outside/precious.txt")):
+            plant({"actions": [self.entry(), bad], "root_readme": ""})
             with self.assertRaises(SystemExit):
                 organize.read_undo(self.disk)
-        (self.disk / organize.UNDO_NAME).write_text(
-            json.dumps({"actions": [], "root_readme": "../outside/precious.txt"}))
+        plant({"actions": [self.entry()], "root_readme": "../outside/precious.txt"})
         with self.assertRaises(SystemExit):
             organize.read_undo(self.disk)
+        (organize.UNDO_DIR / "planted.json").unlink()
         self.untouched()
+
+    def test_an_undo_record_on_the_disk_is_ignored(self):
+        (self.disk / organize.UNDO_NAME).write_text(json.dumps({"actions": [self.entry()], "root_readme": ""}))
+        with self.assertRaises(SystemExit):
+            organize.undo(self.disk)
+        self.assertTrue((self.disk / "Northstar 2024").is_dir())
+
+    def test_a_restored_parent_cannot_lead_off_the_disk(self):
+        folder = self.disk / "Northstar 2024"
+        (folder / "link").symlink_to(self.outside)
+        (self.outside / "moved").mkdir()
+        inner = {"parent": "was/link", "old": "victim2", "new": "moved", "readme": "",
+                 "identity": organize.identity(self.outside / "moved")}
+        record = self.disk.parent / "record.json"
+        blocked = organize.finish_undo(self.disk, record, [self.entry(), inner], "")
+        self.assertEqual(blocked, [inner])
+        self.assertTrue((self.outside / "moved").is_dir())
+        self.assertFalse((self.outside / "victim2").exists())
 
     def test_a_plan_cannot_rename_outside_the_disk(self):
         for path in (str(self.outside / "victim"), "../outside/victim"):
@@ -272,14 +309,9 @@ class PlantedFiles(unittest.TestCase):
         self.untouched()
 
     def test_a_planted_shortcut_is_not_written_through(self):
-        for name in (organize.PLAN_NAME, organize.UNDO_NAME):
-            (self.disk / name).symlink_to(self.outside / "precious.txt")
-            with self.assertRaises(SystemExit):
-                organize.write_text_safely(self.disk / name, "gone")
-        plan = organize.build_plan(self.disk, RULES)
+        (self.disk / organize.PLAN_NAME).symlink_to(self.outside / "precious.txt")
         with self.assertRaises(SystemExit):
-            organize.apply_plan(self.disk, plan)
-        self.assertTrue((self.disk / "Northstar 2024").is_dir())
+            organize.write_text_safely(self.disk / organize.PLAN_NAME, "gone")
         self.untouched()
 
     def test_system_folders_are_left_alone(self):
@@ -333,7 +365,7 @@ class Recovery(unittest.TestCase):
         self.old.unlink()
         self.old.mkdir()
         self.assertEqual(len(organize.undo(self.disk)), 1)
-        self.assertTrue(new.is_dir() and (self.disk / organize.UNDO_NAME).is_file())
+        self.assertTrue(new.is_dir() and organize.find_undo(self.disk)[1])
         self.old.rmdir()
         self.assertEqual(organize.undo(self.disk), [])
         self.assertTrue(self.old.is_dir())
@@ -367,6 +399,22 @@ class Recovery(unittest.TestCase):
         note.write_text(note.read_text() + "call the editor\n")
         organize.undo(self.disk)
         self.assertIn("call the editor", (self.old / note.name).read_text())
+
+    def test_undo_does_not_move_another_folder_with_the_new_name(self):
+        (self.disk / "Harbor 2025").mkdir()
+        organize.apply_plan(self.disk, organize.build_plan(self.disk, RULES))
+        new = self.disk / "Northstar_2024_LocationUnconfirmed"
+        new.rename(self.disk.parent / "aside")
+        new.mkdir()
+        self.assertEqual(len(organize.undo(self.disk)), 1)
+        self.assertTrue(new.is_dir() and self.old.is_symlink())
+
+    def test_the_record_is_found_after_the_disk_is_renamed(self):
+        self.apply()
+        moved = self.disk.parent / "other name"
+        self.disk.rename(moved)
+        self.assertEqual(organize.undo(moved), [])
+        self.assertTrue((moved / "Northstar 2024").is_dir())
 
     def test_rules_must_hold_only_words(self):
         path = self.disk / "rules.json"

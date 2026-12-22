@@ -60,3 +60,12 @@ parent again just before moving anything. Nothing read from the disk should deci
   (`comma_words` skips anything with a space). The owner's rules say to keep search words.
 - Shortcuts do work on a macOS exFAT test image, so the exFAT finding only applies where they fail.
 - The new organizer screen's wording has not been through the wording review.
+
+## Update: both P1s fixed (Claude Code)
+
+The undo record is now kept on the computer (`organize-undo/` in the app folder), holds each folder's
+inode and creation time, and a record on the disk is ignored. Undo moves only a matching folder and
+re-checks each parent, without following shortcuts, right before the move. Also fixed: a folder that
+appears at a new name after the preview, a rollback that could not finish now says so, and the plan
+heading is made safe for one row. Inode and creation time were checked to survive a rename and
+remount on a macOS exFAT test image. The other findings above are still open.

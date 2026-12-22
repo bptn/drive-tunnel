@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import sys
 import tempfile
 from pathlib import Path
@@ -28,6 +29,13 @@ EDITED_WORDS = ("exported", "edited", "recap", "outro", "sizzle", "edit")
 PLAN_NAME = ".drive-tunnel-organize-plan.json"
 UNDO_NAME = ".drive-tunnel-organize-undo.json"
 SYSTEM_DIRS = {"$recycle.bin", "system volume information", "found.000"}
+
+
+# Undo records live on this computer. A contractor disk must not be able to say what gets moved.
+if sys.platform == "darwin":
+    UNDO_DIR = Path.home() / "Library" / "Application Support" / "drive-tunnel" / "organize-undo"
+else:
+    UNDO_DIR = Path.home() / ".config" / "drive-tunnel" / "organize-undo"
 
 
 def eprint(message: str) -> None:
@@ -450,27 +458,61 @@ def write_text_safely(path: Path, text: str) -> None:
             os.unlink(temporary)
 
 
-def read_undo(root: Path) -> dict:
-    """The undo record, only if every entry stays on this disk."""
-    path = root / UNDO_NAME
-    refused = "The undo record on this disk is not one this tool can trust. Nothing was changed."
+def is_folder(path: Path, known: list) -> bool:
+    """True if this is the very folder the organizer renamed, not another with its name."""
     try:
-        if path.is_symlink():
-            raise ValueError("shortcut")
-        record = json.loads(path.read_text(encoding="utf-8"))
+        return not path.is_symlink() and path.is_dir() and identity(path) == known
+    except OSError:
+        return False
+
+
+def settled(root: Path, relative: str) -> Path | None:
+    """The folder at this path on the disk, only if no shortcut is followed to reach it."""
+    current = root.resolve()
+    for part in Path(relative).parts:
+        current = current / part
+        if part == ".." or current.is_symlink() or not current.is_dir():
+            return None
+    return current
+
+
+def find_undo(root: Path) -> tuple:
+    """(file, record) for the renames made on this disk, or (None, None).
+
+    A record belongs here if a folder it renamed is here, whatever the disk is called today.
+    """
+    if not UNDO_DIR.is_dir():
+        return None, None
+    for path in sorted(UNDO_DIR.glob("*.json"), key=lambda each: each.stat().st_mtime, reverse=True):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+            for action in record["actions"]:
+                parent = settled(root, action["parent"])
+                if parent and any(is_folder(parent / action[key], action["identity"]) for key in ("new", "old")):
+                    return path, record
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return None, None
+
+
+def read_undo(root: Path) -> tuple:
+    """The record for this disk, only if every entry stays on it."""
+    path, record = find_undo(root)
+    if not record:
+        raise SystemExit("This computer has no organizer undo record for this disk.")
+    refused = "The undo record is not one this tool can trust. Nothing was changed."
+    try:
         note = record.get("root_readme") or ""
         good = not note or (plain_name(note) and note.endswith("_README.txt"))
         for action in record["actions"]:
-            if "removed_partial" in action or "parent" not in action:
-                continue
             readme = action.get("readme") or ""
             good = good and inside(root, action["parent"]) and plain_name(action["old"]) and plain_name(action["new"])
             good = good and (not readme or (plain_name(readme) and readme.endswith("_README.txt")))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (ValueError, KeyError, TypeError, AttributeError):
         raise SystemExit(refused) from None
     if not good:
         raise SystemExit(refused)
-    return record
+    return path, record
 
 
 def preflight(root: Path, renames: list) -> None:
@@ -498,16 +540,16 @@ def preflight(root: Path, renames: list) -> None:
             raise SystemExit(f"{new_name} already exists. Nothing was changed.")
 
 
-def rollback(root: Path, done: list, root_readme: str) -> None:
+def rollback(root: Path, record: Path, done: list, root_readme: str) -> list:
     note = root / root_readme if root_readme else None
     sha = digest(note.read_text(encoding="utf-8")) if note and note.is_file() else ""
-    finish_undo(root, list(reversed(done)), root_readme, sha)
+    return finish_undo(root, record, list(reversed(done)), root_readme, sha)
 
 
 def apply_plan(root: Path, plan: dict) -> list:
     if Path(plan["root"]).resolve() != root.resolve():
         raise SystemExit("This plan was written for a different disk. Run plan again.")
-    if (root / UNDO_NAME).exists() or (root / UNDO_NAME).is_symlink():
+    if find_undo(root)[1]:
         raise SystemExit("This disk already has an organizer undo record. Run undo before applying again.")
     before = count_media(root)
     if (before["mov"], before["mxf"], before["mp4"]) != (
@@ -527,6 +569,8 @@ def apply_plan(root: Path, plan: dict) -> list:
         raise SystemExit("These are not the folders that were previewed. Make a new plan.")
     done = []
     root_readme = ""
+    UNDO_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    record = UNDO_DIR / f"{secrets.token_hex(8)}.json"
     try:
         for item in renames:
             source = root / item["path"]
@@ -536,10 +580,13 @@ def apply_plan(root: Path, plan: dict) -> list:
                 "parent": target.parent.relative_to(root).as_posix(),
                 "old": old_name,
                 "new": item["new_name"],
+                "identity": item["identity"],
                 "readme": "",
             }
             done.append(entry)
-            save_undo(root, done, "")  # written down before anything moves
+            save_undo(root, record, done, "")  # written down before anything moves
+            if os.path.lexists(target) and not target.samefile(source):  # made since the check
+                raise SystemExit(f"{item['new_name']} already exists.")
             source.rename(target)
             os.symlink(item["new_name"], target.parent / old_name)
             hide(target.parent / old_name)
@@ -549,15 +596,18 @@ def apply_plan(root: Path, plan: dict) -> list:
                 text = readme_text(item["new_name"], old_name, item["note"])
                 write_text_safely(readme, text)
                 entry["readme"], entry["sha"] = note_name, digest(text)
-                save_undo(root, done, "")
+                save_undo(root, record, done, "")
         root_readme = write_root_readme(root, plan)
         after = count_media(root)
         if (before["mov"], before["mxf"], before["mp4"]) != (after["mov"], after["mxf"], after["mp4"]):
-            rollback(root, done, root_readme)
-            raise SystemExit("Media counts changed. The renames were undone.")
-        save_undo(root, done, root_readme)
-    except BaseException:  # Ctrl-C too
-        rollback(root, done, root_readme)
+            raise SystemExit("Media counts changed.")
+        save_undo(root, record, done, root_readme)
+    except BaseException as exc:  # Ctrl-C too
+        blocked = rollback(root, record, done, root_readme)
+        if blocked:
+            raise SystemExit(f"Renaming stopped part way. {blocked_message(blocked)}") from exc
+        if isinstance(exc, SystemExit):
+            raise SystemExit(f"{exc} The renames were undone.") from None
         raise
     return done
 
@@ -579,13 +629,11 @@ def write_root_readme(root: Path, plan: dict) -> str:
     return note_name
 
 
-def save_undo(root: Path, done: list, root_readme: str) -> None:
+def save_undo(root: Path, record: Path, done: list, root_readme: str) -> None:
     payload = {"actions": list(reversed(done)), "root_readme": root_readme}
     if root_readme:
         payload["root_sha"] = digest((root / root_readme).read_text(encoding="utf-8"))
-    path = root / UNDO_NAME
-    write_text_safely(path, json.dumps(payload, indent=2) + "\n")
-    hide(path)
+    write_text_safely(record, json.dumps(payload, indent=2) + "\n")
 
 
 def unchanged(path: Path, sha: str) -> bool:
@@ -601,24 +649,24 @@ def undo_actions(root: Path, actions: list) -> list:
     blocked: list = []
     stuck: list = []  # original paths of folders that are not back under their old names
     for action in actions:
-        if "removed_partial" in action or "parent" not in action:
-            continue
         here = Path(action["parent"]) / action["old"]
-        if any(folder in here.parents for folder in stuck):
-            blocked.append(action)  # the old path now leads somewhere else
+        # Looked at again for every entry: putting a parent back changes where a path leads.
+        parent = None if any(folder in here.parents for folder in stuck) else settled(root, action["parent"])
+        if not parent:
+            blocked.append(action)
+            stuck.append(here)
             continue
-        parent = root / action["parent"] if action["parent"] != "." else root
         new_path = parent / action["new"]
         old_path = parent / action["old"]
-        moved = new_path.is_dir() and not new_path.is_symlink()
+        if is_folder(old_path, action["identity"]):
+            continue  # never moved, or already back
+        if not is_folder(new_path, action["identity"]):  # gone, or another folder took its name
+            blocked.append(action)
+            stuck.append(here)
+            continue
         if old_path.is_symlink() and os.readlink(old_path) == action["new"]:
             old_path.unlink()
-        if os.path.lexists(old_path):
-            if moved:
-                blocked.append(action)  # something else has taken the old name
-                stuck.append(here)
-            continue
-        if not moved:
+        if os.path.lexists(old_path):  # something else has taken the old name
             blocked.append(action)
             stuck.append(here)
             continue
@@ -629,24 +677,23 @@ def undo_actions(root: Path, actions: list) -> list:
     return blocked
 
 
-def finish_undo(root: Path, actions: list, root_readme: str, root_sha: str = "") -> list:
+def finish_undo(root: Path, record: Path, actions: list, root_readme: str, root_sha: str = "") -> list:
     """Undo these entries. The record is removed only once every one of them is back."""
     blocked = undo_actions(root, actions)
-    record = root / UNDO_NAME
     if blocked:
         left = {"actions": blocked, "root_readme": root_readme, "root_sha": root_sha}
         write_text_safely(record, json.dumps(left, indent=2) + "\n")
         return blocked
     if root_readme == drive_note_name(root) and unchanged(root / root_readme, root_sha):
         (root / root_readme).unlink()
-    if record.is_file() and not record.is_symlink():
-        record.unlink()
+    record.unlink(missing_ok=True)
     return []
 
 
 def undo(root: Path) -> list:
-    record = read_undo(root)
-    return finish_undo(root, record["actions"], record.get("root_readme") or "", record.get("root_sha") or "")
+    path, record = read_undo(root)
+    return finish_undo(
+        root, path, record["actions"], record.get("root_readme") or "", record.get("root_sha") or "")
 
 
 def blocked_message(blocked: list) -> str:
@@ -704,8 +751,6 @@ def command_apply(args) -> None:
 
 def command_undo(args) -> None:
     root = Path(args.path).expanduser().resolve()
-    if not (root / UNDO_NAME).is_file():
-        raise SystemExit("This disk has no organizer undo record.")
     read_undo(root)  # refuse a bad record before asking
     confirm("Put the renamed folders back? [y/N] ", args.yes)
     blocked = undo(root)
