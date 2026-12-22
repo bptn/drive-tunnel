@@ -539,9 +539,10 @@ def create_folder(auth: Auth, parent_id: str, name: str) -> str:
     return json.loads(payload.decode())["id"]
 
 
-def session_key(path: Path, parent_id: str) -> str:
+def session_key(path: Path, parent_id: str, kind: str = "new") -> str:
+    """kind: "new", the name of a numbered copy, or the id of the Drive file being replaced."""
     stat = path.stat()
-    return f"{path.resolve()}|{stat.st_size}|{stat.st_mtime_ns}|{parent_id}"
+    return f"{path.resolve()}|{stat.st_size}|{stat.st_mtime_ns}|{parent_id}|{kind}"
 
 
 def load_sessions() -> dict:
@@ -564,17 +565,17 @@ def drop_session(key: str) -> None:
             save_json(SESSION_PATH, sessions)
 
 
-def start_session(auth: Auth, path: Path, parent_id: str, file_id: str | None) -> str:
+def start_session(auth: Auth, path: Path, parent_id: str, file_id: str | None, name: str = "") -> str:
     total = path.stat().st_size
     mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
     if file_id:
         url = f"{UPLOAD}/{urllib.parse.quote(file_id)}?uploadType=resumable&supportsAllDrives=true"
         method = "PATCH"
-        body = {"name": path.name}
+        body = {"name": name or path.name}
     else:
         url = f"{UPLOAD}?uploadType=resumable&supportsAllDrives=true"
         method = "POST"
-        body = {"name": path.name, "parents": [parent_id]}
+        body = {"name": name or path.name, "parents": [parent_id]}
     status, headers, payload = auth.call(
         url,
         method=method,
@@ -613,6 +614,24 @@ class NoRoom(SystemExit):
 
 class Mismatch(SystemExit):
     """The copy in Drive may not be the file on this computer."""
+
+
+class Clash(SystemExit):
+    """Drive has a different file with this name. Only the person can say what to do."""
+
+    def __init__(self, message: str, failed_check: bool = False, targets: tuple = ()):
+        super().__init__(message)
+        self.targets = list(targets)  # what "replace" would overwrite, as approval() writes it
+        self.failed_check = failed_check  # replacing is not offered after a failed check
+
+
+class FolderFailed(SystemExit):
+    """Some files in a folder failed. The message names one; it is not a limit refusal."""
+
+
+def approval(path: Path, parent_id: str, file_id: str) -> str:
+    """One yes to replacing: this local file, over that Drive file, in that folder. Nothing wider."""
+    return f"{path}|{parent_id}|{file_id}"
 
 
 class Refused(OSError):
@@ -901,6 +920,24 @@ def check_session(session_uri: str, total: int):
             backoff(attempt)
 
 
+def copy_name(auth: Auth, path: Path, parent_id: str, total: int, local_md5: str) -> tuple[str, bool]:
+    """'name (2).ext', or the next free number. True if that copy of this file is already there."""
+    number = 2
+    while True:
+        name = f"{path.stem} ({number}){path.suffix}"
+        number += 1
+        if (path.parent / name).exists():
+            continue  # a local file that has its own claim on the name
+        found = find_child(auth, parent_id, name)
+        if not found:
+            return name, False
+        for item in found:
+            if int(item.get("size", -1)) == total:
+                local_md5 = local_md5 or md5_file(path)
+                if item.get("md5Checksum") == local_md5:
+                    return name, True
+
+
 def upload_one(
     auth: Auth,
     path: Path,
@@ -911,6 +948,8 @@ def upload_one(
     progress: Progress | None = None,
     recheck: bool = False,
     reserve=None,
+    conflict: str = "",
+    approved: frozenset | None = None,
 ) -> str:
     if not path.is_file():
         raise SystemExit(f"Not a file: {path}")
@@ -927,32 +966,55 @@ def upload_one(
         item for item in existing if not item.get("mimeType", "").startswith("application/vnd.google-apps.")
     ]
     same = [item for item in existing if int(item.get("size", -1)) == total]
-    if existing and recheck:  # an earlier check failed: look only, never overwrite
-        local = md5_file(path)
-        if any(item.get("md5Checksum") == local for item in existing):
+    local_md5 = ""
+    if existing and recheck:  # an earlier check failed, so the size alone is not enough
+        local_md5 = md5_file(path)
+        if any(item.get("md5Checksum") == local_md5 for item in same):
             if SINK:
                 SINK.verified.add(str(path))
             say(f"Verified {path.name}: size and MD5 match.")
             progress.set(path, total)
             return "skipped"
-        raise doubted(
-            path,
-            f"{path.name} is in Drive but does not match. Rename or remove the Drive copy, then press r. "
-            "Do not delete the local file."
-        )
-    if same:
+    elif same:
         say(f"Already on Drive, same size, skipped: {path.name}")
         progress.set(path, total)
         return "skipped"
-    different = existing[0] if existing else None
     if dry_run:
-        action = "replace" if different else "upload"
+        action = "ask before touching" if existing else "upload"
         say(f"Would {action} {path} ({human(total)})")
         return "dry-run"
 
-    key = session_key(path, parent_id)
+    name, replaced = path.name, None
+    if existing:  # the name is taken by something that is not this file
+        if conflict == "copy":
+            name, there = copy_name(auth, path, parent_id, total, local_md5)
+            if there:
+                say(f"Already on Drive as {name}, skipped: {path.name}")
+                progress.set(path, total)
+                return "skipped"
+        elif conflict == "replace" and not recheck and (
+            # None: --different replace on the command line, which covers any file
+            allowed := [
+                item["id"] for item in existing
+                if approved is None or approval(path, parent_id, item["id"]) in approved
+            ]
+        ):
+            replaced = allowed[0]
+        elif conflict == "skip":
+            say(f"Left the one in Drive alone: {path.name}")
+            progress.set(path, total)
+            return "skipped"
+        else:
+            how = "Press r to choose." if SINK else "Run again with --different copy (or replace)."
+            said = (
+                f'The copy of "{path.name}" in Drive does not match yours. Keep your file.'
+                if recheck else f'Drive already has a different file named "{path.name}". It was left unchanged.'
+            )
+            raise Clash(f"{said} {how}", recheck, (approval(path, parent_id, existing[0]["id"]),))
+
+    key = session_key(path, parent_id, replaced or (name if name != path.name else "new"))
     session_uri = load_sessions().get(key)
-    file_id = different["id"] if different else None
+    file_id = replaced
     hasher = Hasher(path) if verify else None
     already = 0
     finished = None
@@ -970,7 +1032,7 @@ def upload_one(
             reserve(path, total, already)  # raises if the day's limit has no room for the rest
         for restart in (False, True):
             if session_uri is None:
-                session_uri = start_session(auth, path, parent_id, file_id)
+                session_uri = start_session(auth, path, parent_id, file_id, name)
                 save_session(key, session_uri)
                 already = 0
             try:
@@ -1425,11 +1487,23 @@ def put(args) -> None:
     if not path.is_file():
         raise SystemExit(f"Not a file: {path}")
     confirm_upload(dest, f"File: {path} ({human(path.stat().st_size)})", args.yes or args.dry_run)
-    upload_one(auth, path, dest["folder_id"], args.dry_run, verify=not args.no_verify)
+    conflict = args.different or ""
+    while True:
+        try:
+            upload_one(
+                auth, path, dest["folder_id"], args.dry_run, verify=not args.no_verify, conflict=conflict
+            )
+            return
+        except Clash:
+            if args.yes or conflict or not sys.stdin.isatty():
+                raise
+            answer = input(f'Drive has a different "{path.name}". [c]opy, [r]eplace, or Enter to leave it: ')
+            conflict = {"c": "copy", "r": "replace"}.get(answer.strip().lower(), "skip")
 
 
 def sync_tree(
-    auth: Auth, root: Path, files: list, parent_id: str, jobs: int, verify: bool, recheck: frozenset = frozenset()
+    auth: Auth, root: Path, files: list, parent_id: str, jobs: int, verify: bool,
+    recheck: frozenset = frozenset(), conflict: str = "", approved: frozenset | None = None,
 ) -> dict:
     # Folders first, one at a time, so two workers never create the same one.
     folder_ids = {Path("."): parent_id}
@@ -1458,7 +1532,8 @@ def sync_tree(
     claimed: dict = {}  # path: (size, where this run started)
     budget = threading.Lock()
     limit = None
-    broken = False  # something failed that waiting will not fix
+    broken = ""  # the first failure that waiting and answering will not fix
+    clashes: list = []
 
     def reserve(path: Path, size: int, start: int) -> None:
         with budget:
@@ -1477,7 +1552,8 @@ def sync_tree(
         try:
             return upload_one(
                 auth, path, target, False, verify, existing=listings[target].get(path.name, []),
-                progress=progress, recheck=str(path) in recheck, reserve=reserve if SINK else None,
+                progress=progress, recheck=str(path) in recheck, reserve=reserve if SINK else None, conflict=conflict,
+                approved=approved,
             )
         finally:
             with budget:
@@ -1493,14 +1569,16 @@ def sync_tree(
                 counts[future.result()] += 1
             except (SystemExit, Exception) as exc:
                 failures.append(pending[future])
-                if "750 GB" in str(exc):
+                if "750 GB" in str(exc) and not isinstance(exc, (Mismatch, Clash)):
                     ours = isinstance(exc, NoRoom)
                     if limit is None or (isinstance(limit, NoRoom) and (not ours or exc.needed < limit.needed)):
                         limit = exc  # a refusal from Google outranks our own estimate
                     for other in pending:
                         other.cancel()
+                elif isinstance(exc, Clash):
+                    clashes.append(exc)
                 else:
-                    broken = True
+                    broken = broken or f"{pending[future].relative_to(root)}: {scrub(str(exc))}"
                 say(f"FAILED {pending[future].relative_to(root)}: {scrub(str(exc))}")
     except BaseException:
         STOP.set()
@@ -1513,6 +1591,16 @@ def sync_tree(
     )
     if limit and not (broken and isinstance(limit, NoRoom)):
         raise limit
+    if broken:
+        raise FolderFailed(f"{len(failures)} files did not upload. First: {broken}")
+    if clashes:
+        failed_check = any(clash.failed_check for clash in clashes)
+        targets = [target for clash in clashes for target in clash.targets]
+        if len(clashes) == 1:
+            raise Clash(str(clashes[0]), failed_check, targets)
+        how = "Press r to choose." if SINK else "Run again with --different copy (or replace)."
+        said = f"Drive already has different files with {len(clashes)} of these names. Those files were left unchanged."
+        raise Clash(f"{said} {how}", failed_check, targets)
     if failures:
         raise SystemExit(f"{len(failures)} files did not upload.")
     return counts
@@ -1536,7 +1624,9 @@ def sync(args) -> None:
             say(f"Would upload {path.relative_to(root)} ({human(path.stat().st_size)})")
         say("Dry run only. Nothing was uploaded, and nothing on Drive was deleted.")
         return
-    sync_tree(auth, root, files, dest["folder_id"], args.jobs, verify=not args.no_verify)
+    sync_tree(
+        auth, root, files, dest["folder_id"], args.jobs, verify=not args.no_verify, conflict=args.different or ""
+    )
 
 
 def keep_awake() -> None:
@@ -1687,9 +1777,14 @@ def screen(lines: list) -> None:
         eprint(frame, end="")
 
 
-def drive_has(path: Path, folder_id: str, size: int) -> int:
-    """Bytes Drive confirms it holds for this exact file. 0 when unsure."""
-    uri = load_sessions().get(session_key(path, folder_id))
+def drive_has(path: Path, item: dict, size: int) -> int:
+    """Bytes Drive confirms it holds for this queued file. 0 when unsure.
+
+    A copy or a replacement picks its session only once it sees what is in Drive, so it counts as 0.
+    """
+    if item.get("conflict"):
+        return 0
+    uri = load_sessions().get(session_key(path, item["folder_id"]))
     if not uri:
         return 0
     try:
@@ -1779,7 +1874,7 @@ class Uploads:
         later = room_at(size)
         if later <= time.time():
             return later
-        return room_at(size - drive_has(path, item["folder_id"], size))
+        return room_at(size - drive_has(path, item, size))
 
     def take(self):
         with self.lock:
@@ -1835,7 +1930,9 @@ class Uploads:
                     raise SystemExit("Not found. Plug the drive in, then retry.")
                 item["size"] = tree_size(path)[1]
                 recheck = frozenset(item.get("recheck") or ())
-                if upload_dropped(self.auth, item["folder_id"], path, recheck) == "skipped":
+                conflict = item.get("conflict", "")
+                approved = frozenset(item.get("approved", ()))  # in the queue, only what was shown
+                if upload_dropped(self.auth, item["folder_id"], path, recheck, conflict, approved) == "skipped":
                     detail = "already in Drive, not re-checked"
                     if self.verified:
                         rest = ", the rest not re-checked" if path.is_dir() else ""
@@ -1844,6 +1941,10 @@ class Uploads:
             except KeyboardInterrupt:
                 status = "waiting"
                 detail = " ".join(self.progress.split("  ")[:2])  # how far it got
+            except Clash as exc:
+                status, detail = "failed", str(exc)
+                item["ask"] = "check" if exc.failed_check else "differs"
+                item["targets"] = exc.targets
             except NoRoom as exc:
                 status, detail = "waiting", str(exc)
                 item["need"], item["need_file"] = exc.needed, str(exc.path)
@@ -1851,7 +1952,7 @@ class Uploads:
                 status, detail = "failed", " ".join(scrub(str(exc) or type(exc).__name__).split())
                 if path.is_dir() and self.message:
                     detail = f"{detail} {self.message}"
-                if "750 GB" in detail:
+                if "750 GB" in detail and not isinstance(exc, (Mismatch, FolderFailed)):
                     status = "paused"
                     self.hold_all()
             try:
@@ -1931,9 +2032,14 @@ class Uploads:
                 self.items.remove(item)
             self.save()
 
-    def retry(self, item: dict) -> None:
+    def retry(self, item: dict, conflict: str = "") -> None:
         with self.lock:
             if item["status"] == "failed":
+                if conflict:
+                    item["conflict"] = conflict
+                if conflict == "replace":
+                    item["approved"] = sorted(set(item.get("approved", ())) | set(item.get("targets", ())))
+                item.pop("ask", None)
                 item["status"], item["detail"] = "waiting", ""
                 item.pop("need", None), item.pop("need_file", None)
                 self.save()
@@ -1959,13 +2065,21 @@ class Uploads:
         text = ", ".join(f"{number} {status}" for status, number in count.items() if number) or "empty"
         return f"Queue: {text}    Sent in 24h: {sent_last_day() / 1e9:.0f} of {DAILY_LIMIT / 1e9:.0f} GB"
 
-    def line(self, item: dict) -> str:
+    def line(self, item: dict, action: str = "") -> str:
         name = Path(item["path"]).name + ("/" if Path(item["path"]).is_dir() else "")
         state = item["status"]
         if item is self.current:
             state = self.progress or self.message or "starting"
         elif item["detail"]:
             state = f"{state}: {item['detail']}"
+        if action and item.get("ask") and item["status"] == "failed":
+            if item["ask"] == "check":
+                why = "The Drive copy does not match yours. Keep your file."
+            elif Path(item["path"]).is_dir():
+                why = "Some file names are already taken in Drive."
+            else:
+                why = "Drive has a different file with this name."
+            state = f"needs your answer. {action}. {why}"
         return f"{name}  ({human(item['size'])})  {state}"
 
 
@@ -2036,10 +2150,23 @@ class Browser:
         who = f"Signed in as {self.account}"[: max(0, width - 15)]
         gap = " " * max(2, width - 1 - len("DRIVE TUNNEL") - len(who))
         head = [f"\033[1mDRIVE TUNNEL\033[0m{gap}\033[36m{who}\033[0m"]
+        head.append(self.tab_bar())
         if self.ready:
             self.draw_upload(head, width, height)
         else:
             self.draw_folders(head, rows, width, height)
+
+    def tab_bar(self) -> str:
+        """The two screens by name, with the one you are on highlighted."""
+        with self.uploads.lock:
+            count = len(self.uploads.items)
+            failed = sum(item["status"] == "failed" for item in self.uploads.items)
+        queue_name = f"QUEUE ({count}, {failed} failed)" if failed else f"QUEUE ({count})"
+        tabs = [
+            f"\033[1;7m {name} \033[0m" if here else f"\033[2m {name} \033[0m"
+            for name, here in (("FOLDERS", not self.ready), (queue_name, self.ready))
+        ]
+        return "  ".join(tabs) + "   Tab switches"
 
     def draw_upload(self, head: list, width: int, height: int) -> None:
         uploads = self.uploads
@@ -2061,8 +2188,14 @@ class Browser:
             window = max(3, height - len(lines) - 11)
             start = max(0, min(self.chosen - window // 2, len(items) - window))
             for number, item in enumerate(items[start : start + window], start=start):
-                label = uploads.line(item)[: width - 4]
-                lines.append(f" \033[7m {label} \033[0m" if number == self.chosen else f"  {label}")
+                action = "Press r to choose" if number == self.chosen else "Select it and press r"
+                action = action if item.get("ask") and item["status"] == "failed" else ""
+                label = underline(uploads.line(item, action)[: width - 4], action)
+                color = status_color(item["status"])
+                if number == self.chosen:
+                    lines.append(f" \033[7{';' + color if color else ''}m {label} \033[0m")
+                else:
+                    lines.append(f"  \033[{color}m{label}\033[0m" if color else f"  {label}")
         if not items:
             lines.append("  Nothing queued yet.")
         lines.append("")
@@ -2084,9 +2217,14 @@ class Browser:
     def draw_folders(self, head: list, rows: list, width: int, height: int) -> None:
         uploads = self.uploads
         below = ["", uploads.summary()[:width]]
-        with uploads.lock:
-            busy = [item for item in uploads.items if item["status"] == "uploading"]
-            below += [f"  {uploads.line(item)}"[:width] for item in busy]
+        with uploads.lock:  # what is running and how the latest ones went, without leaving this screen
+            running = [item for item in uploads.items if item["status"] == "uploading"]
+            ended = [item for item in uploads.items if item["status"] in ("done", "failed")]
+            for item in running + ended[-4:]:
+                color = status_color(item["status"])
+                action = "Press Tab, select it, then r" if item.get("ask") and item["status"] == "failed" else ""
+                label = underline(uploads.line(item, action)[: width - 2], action)
+                below.append(f"  \033[{color}m{label}\033[0m" if color else f"  {label}")
         if uploads.holding:
             below.append(uploads.holding[:width])
         below.append("")
@@ -2100,7 +2238,7 @@ class Browser:
             below.append("Open a shared drive, then drag files into it.")
         below += legend(keys + [("Tab", "queue & account"), ("q", "quit")], width)
 
-        window = max(3, height - len(below) - 3)
+        window = max(3, height - len(below) - len(head) - 2)
         start = max(0, min(self.index - window // 2, len(rows) - window))
         lines = head + [f"\033[1;36m{self.location()}\033[0m"]
         lines.append(f"Search: {self.search}" if self.search else "")
@@ -2139,7 +2277,10 @@ class Browser:
         elif value == "p":
             uploads.toggle_all()
         elif value == "r" and item:
-            uploads.retry(item)
+            if item["status"] == "failed" and item.get("ask"):
+                self.ask(item)
+            else:
+                uploads.retry(item)
         elif value in ("x", "\x7f", "\b", "DELETE") and item:
             if item is uploads.current and asked != item["id"]:
                 self.remove_asked = item["id"]
@@ -2166,6 +2307,33 @@ class Browser:
         if paths and self.confirm(paths):
             self.enqueue(paths)
 
+    def ask(self, item: dict) -> None:
+        """A name is taken in Drive. Nothing there changes unless the person says so."""
+        uploads = self.uploads
+        differs = item["ask"] == "differs"
+        with uploads.lock:  # one answer covers every item with the same plain question
+            others = [
+                other for other in uploads.items
+                if differs and other is not item and other["status"] == "failed" and other.get("ask") == "differs"
+            ]
+        path = Path(item["path"])
+        copy = "new copies marked (2)" if path.is_dir() else f'"{path.stem} (2){path.suffix}"'
+        lines = [item["detail"].replace(" Press r to choose.", ""), "", "What do you want to do?", ""]
+        lines.append(f"y  Keep both. Upload yours as {copy}.")
+        if differs:
+            lines.append("r  Replace what is in Drive with yours.")
+        lines.append("n  Do nothing for now.")
+        if others:
+            lines += ["", f"Your answer also covers {len(others)} more like this."]
+        screen(lines)
+        while not self.keyboard.idle(0.3):  # a held or pasted key must not answer
+            self.keyboard.next()
+        kind, value = self.keyboard.next()
+        choice = {"y": "copy", "r": "replace" if differs else ""}.get(value, "") if kind == "key" else ""
+        if choice and self.keyboard.idle(0.1):
+            for each in [item, *others]:
+                uploads.retry(each, choice)
+
     def account_menu(self) -> None:
         """Switch to another account, or sign out. Anything but s or o changes nothing."""
         uploads = self.uploads
@@ -2184,8 +2352,8 @@ class Browser:
                  "Files already in Drive are not touched."]
             )
             self.keyboard.discard_keys()
-            _kind, value = self.keyboard.next()
-            if value not in ("s", "o") or not self.keyboard.idle(0.1):
+            kind, value = self.keyboard.next()
+            if kind != "key" or value not in ("s", "o") or not self.keyboard.idle(0.1):
                 return
             if value == "o":
                 sign_out()
@@ -2381,6 +2549,18 @@ class Browser:
                     self.index, self.ready = 0, False
 
 
+def underline(label: str, words: str) -> str:
+    """Mark what to do. Underlining works with or without color."""
+    return label.replace(words, f"\033[4m{words}\033[24m", 1) if words else label
+
+
+def status_color(status: str) -> str:
+    """Red for failed, green for done. The word is always there too."""
+    if os.environ.get("NO_COLOR"):
+        return ""
+    return {"failed": "31", "done": "32"}.get(status, "")
+
+
 def legend(keys: list, width: int) -> list:
     """The key list at the bottom, wrapped so none of it is cut off."""
     lines, used = [""], 0
@@ -2394,10 +2574,16 @@ def legend(keys: list, width: int) -> list:
     return lines
 
 
-def upload_dropped(auth: Auth, parent_id: str, path: Path, recheck: frozenset = frozenset()) -> str:
+def upload_dropped(
+    auth: Auth, parent_id: str, path: Path, recheck: frozenset = frozenset(), conflict: str = "",
+    approved: frozenset | None = None,
+) -> str:
     """A file goes into the folder. A folder arrives as a folder of the same name."""
     if path.is_file():
-        return upload_one(auth, path, parent_id, False, verify=True, recheck=str(path) in recheck)
+        return upload_one(
+            auth, path, parent_id, False, verify=True, recheck=str(path) in recheck, conflict=conflict,
+            approved=approved,
+        )
     files = list(iter_local_files(path))
     if not files:
         say(f"Nothing to upload in {path.name}.")
@@ -2406,7 +2592,10 @@ def upload_dropped(auth: Auth, parent_id: str, path: Path, recheck: frozenset = 
     if STOP.is_set():
         raise KeyboardInterrupt
     target = found[0]["id"] if found else create_folder(auth, parent_id, path.name)
-    counts = sync_tree(auth, path, files, target, DEFAULT_JOBS, verify=True, recheck=recheck)
+    counts = sync_tree(
+        auth, path, files, target, DEFAULT_JOBS, verify=True, recheck=recheck, conflict=conflict,
+        approved=approved,
+    )
     return "uploaded" if counts["uploaded"] else "skipped"
 
 
@@ -2582,6 +2771,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     put = sub.add_parser("put", help="Upload one file into the saved folder")
     put.add_argument("path")
+    put.add_argument(
+        "--different", choices=["skip", "copy", "replace"],
+        help="What to do when Drive has a different file with the same name",
+    )
     put.add_argument("--yes", action="store_true", help="Upload without the confirmation prompt")
     put.add_argument("--dry-run", action="store_true")
     put.add_argument("--no-verify", action="store_true", help="Skip the MD5 comparison after upload")
@@ -2589,6 +2782,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     sync = sub.add_parser("sync", help="Upload a folder tree into the saved folder. Deletes nothing.")
     sync.add_argument("path")
+    sync.add_argument(
+        "--different", choices=["skip", "copy", "replace"],
+        help="What to do when Drive has a different file with the same name",
+    )
     sync.add_argument("--yes", action="store_true")
     sync.add_argument("--dry-run", action="store_true")
     sync.add_argument("--no-verify", action="store_true")
