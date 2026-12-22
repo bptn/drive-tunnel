@@ -1,0 +1,258 @@
+"""Quick checks of the rules that protect files and accounts. No Google account or network.
+
+    python3 -m unittest discover tests
+"""
+
+import hashlib
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import importlib
+
+import drive_tunnel
+
+
+class Base(unittest.TestCase):
+    """A fresh copy of the program with its files in a temporary folder."""
+
+    def setUp(self):
+        self.d = d = importlib.reload(drive_tunnel)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.tmp = Path(folder.name).resolve()
+        d.APP_DIR = self.tmp / "app"
+        d.CONFIG_PATH, d.TOKEN_PATH, d.SESSION_PATH = (
+            d.APP_DIR / name for name in ("config.json", "token.json", "sessions.json")
+        )
+        d.say = lambda message: None
+        d.post_form = lambda *args: None  # nothing is ever sent to Google
+        self.big = self.file("big.bin", b"x" * 1000)
+
+    def file(self, name, data):
+        path = self.tmp / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+    def folder(self, *names):
+        for name in names:
+            self.file(f"fold/{name}", name.encode())
+        return self.tmp / "fold"
+
+    def queued(self, path, **extra):
+        item = {"id": "1", "path": str(path), "folder_id": "f", "location": "l", "size": 1,
+                "status": "waiting", "detail": ""}
+        return {**item, **extra}
+
+    def drive_copy(self, data):
+        return {"id": "there", "size": str(len(data)), "md5Checksum": hashlib.md5(data).hexdigest()}
+
+    def intercept_upload(self):
+        """Record what would be sent instead of sending it."""
+        d, sent = self.d, []
+
+        def start(auth, path, parent_id, file_id, name=""):
+            sent.append((name, file_id))
+            return "https://www.googleapis.com/u"
+
+        d.start_session, d.stream_file = start, lambda *args: {"id": "new"}
+        d.verify_remote = lambda *args: None
+        d.find_child = lambda auth, parent, name: []
+        return sent
+
+    def upload(self, existing, **choice):
+        return self.d.upload_one(None, self.big, "f", False, True, existing=existing, **choice)
+
+
+class NothingIsReplacedWithoutAsking(Base):
+    def test_a_different_file_with_the_name_raises(self):
+        sent = self.intercept_upload()
+        with self.assertRaises(self.d.Clash):
+            self.upload([self.drive_copy(b"other")])
+        self.assertEqual(sent, [])
+
+    def test_copy_uses_the_next_free_number(self):
+        sent = self.intercept_upload()
+        taken = {"big (2).bin": [self.drive_copy(b"else")]}
+        self.d.find_child = lambda auth, parent, name: taken.get(name, [])
+        self.upload([self.drive_copy(b"other")], conflict="copy")
+        self.assertEqual(sent, [("big (3).bin", None)])
+
+    def test_a_copy_already_there_is_not_sent_twice(self):
+        sent = self.intercept_upload()
+        self.d.find_child = lambda auth, parent, name: [self.drive_copy(self.big.read_bytes())]
+        self.assertEqual(self.upload([self.drive_copy(b"other")], conflict="copy"), "skipped")
+        self.assertEqual(sent, [])
+
+    def test_replace_only_when_chosen(self):
+        sent = self.intercept_upload()
+        self.upload([self.drive_copy(b"other")], conflict="replace")
+        self.assertEqual(sent, [("big.bin", "there")])
+
+    def test_after_a_failed_check_replace_is_refused(self):
+        sent = self.intercept_upload()
+        for wrong in (self.drive_copy(b"y" * 1000), dict(self.drive_copy(self.big.read_bytes()), size="5")):
+            with self.assertRaises(self.d.Clash) as caught:
+                self.upload([wrong], recheck=True, conflict="replace")
+            self.assertTrue(caught.exception.failed_check)
+        self.assertEqual(sent, [])
+        self.assertEqual(self.upload([self.drive_copy(self.big.read_bytes())], recheck=True), "skipped")
+
+    def test_an_upload_that_could_not_be_checked_is_remembered(self):
+        d = self.d
+        self.intercept_upload()
+        d.SINK = d.Uploads(None)
+
+        def lost(*args):
+            raise SystemExit("network")
+
+        d.verify_remote = lost
+        with self.assertRaises(SystemExit):
+            self.upload([])
+        self.assertIn(str(self.big), d.SINK.doubted)
+
+
+class DailyLimit(Base):
+    def test_a_resume_counts_only_what_drive_has_not_got(self):
+        d = self.d
+        d.DAILY_LIMIT = 1000
+        d.record_sent(300, flush=True)
+        d.save_session(d.session_key(self.big, "f"), "https://www.googleapis.com/u")
+        d.query_session = lambda *args, **kwargs: (300, None)
+        uploads = d.Uploads(None)
+        uploads.items = [self.queued(self.big)]
+        self.assertTrue(uploads.take())
+        uploads.current, uploads.items[0]["status"] = None, "waiting"
+        d.query_session = lambda *args, **kwargs: (0, None)
+        self.assertFalse(uploads.take())
+        self.assertTrue(uploads.holding)
+
+    def sync(self, outcome, jobs=1):
+        d = self.d
+        d.index_children = lambda *args: {}
+        d.upload_one = outcome
+        root = self.folder("a", "b", "c")
+        d.sync_tree(None, root, list(d.iter_local_files(root)), "p", jobs, True)
+
+    def test_a_folder_stops_before_the_limit(self):
+        d = self.d
+        d.DAILY_LIMIT, d.SINK = 1000, d.Uploads(None)
+
+        def send(auth, path, *args, reserve=None, **kwargs):
+            reserve(path, 400, 0)
+            d.record_sent(400, flush=True)
+            return "uploaded"
+
+        with self.assertRaises(d.NoRoom):
+            self.sync(send)
+
+    def test_the_smallest_refusal_decides_the_wait(self):
+        d = self.d
+
+        def refuse(auth, path, *args, **kwargs):
+            raise d.NoRoom({"a": 7, "b": 900, "c": 50}[path.name], path)
+
+        with self.assertRaises(d.NoRoom) as caught:
+            self.sync(refuse, jobs=3)
+        self.assertEqual(caught.exception.needed, 7)
+
+    def test_a_real_failure_is_named_not_waited_out(self):
+        d = self.d
+
+        def mixed(auth, path, *args, **kwargs):
+            raise SystemExit("disk read failed") if path.name == "a" else d.NoRoom(5, path)
+
+        with self.assertRaises(SystemExit) as caught:
+            self.sync(mixed)
+        self.assertNotIsInstance(caught.exception, d.NoRoom)
+        self.assertIn("a: disk read failed", str(caught.exception))
+
+    def test_750_in_a_file_name_is_not_a_limit(self):
+        d = self.d
+
+        def clash(auth, path, *args, **kwargs):
+            raise d.Clash('"750 GB.zip" differs')
+
+        with self.assertRaises(d.Clash):
+            self.sync(clash)
+
+
+class Accounts(Base):
+    def keys(self, *values):
+        class Keys:
+            pending = list(values)
+
+            def idle(self, seconds):
+                return True
+
+            def wait(self, seconds):
+                return False
+
+            def discard_keys(self):
+                pass
+
+            def next(self):
+                return "key", self.pending.pop(0)
+
+        return Keys()
+
+    def view(self, *keys):
+        d = self.d
+        d.save_json(d.CONFIG_PATH, {"client_id": "c", "client_secret": "s", "account": "a@x.test"})
+        d.save_json(d.TOKEN_PATH, {"refresh_token": "old", "access_token": "a", "expiry": 9e12})
+        d.save_json(d.APP_DIR / "queue.json", [self.queued(self.big, status="paused")])
+        d.screen = lambda lines: None
+        auth = d.Auth()
+        browser = d.Browser(auth, "a@x.test", self.keys(*keys), d.Uploads(auth))
+        browser.ready, browser.stack = True, [{"id": "f", "name": "Drive"}]
+        return browser
+
+    def test_saying_no_keeps_everything(self):
+        browser = self.view("n")
+        browser.handle("key", "s", [])
+        self.assertTrue(browser.uploads.items)
+        self.assertEqual(browser.account, "a@x.test")
+
+    def test_another_account_inherits_nothing(self):
+        d = self.d
+        browser = self.view("s")
+        d.sign_in = lambda *args: {"refresh_token": "new", "access_token": "n", "expiry": 9e12}
+        d.account_of = lambda token: "b@x.test"
+        browser.handle("key", "s", [])
+        self.assertEqual((browser.account, browser.uploads.items, browser.stack), ("b@x.test", [], []))
+        self.assertFalse((d.APP_DIR / "queue.json").exists())
+
+    def test_sign_out_removes_the_token_and_queue(self):
+        d = self.d
+        browser = self.view("o")
+        self.assertFalse(browser.handle("key", "s", []))
+        self.assertFalse(d.TOKEN_PATH.exists())
+        self.assertFalse((d.APP_DIR / "queue.json").exists())
+
+    def test_saved_work_from_an_unknown_owner_is_not_inherited(self):
+        d = self.d
+        d.save_json(d.CONFIG_PATH, {"client_id": "c", "destination": {"folder_id": "f"}})
+        d.save_json(d.TOKEN_PATH, {"refresh_token": "old"})
+        d.account_of = lambda token: "a@x.test"
+        d.keep_sign_in({"refresh_token": "new"}, "b@x.test")
+        self.assertNotIn("destination", d.load_config())
+
+
+class Input(Base):
+    def test_a_bad_paste_does_not_stick_to_the_next_drop(self):
+        d = self.d
+        d.load_config = lambda: {}
+        browser = d.Browser(None, "a", None, None)
+        browser.stack, got = [{"id": "f", "name": "D"}], []
+        browser.confirm = lambda paths: got.extend(paths) or False
+        browser.handle("drop", "/no/such/thing", [])
+        browser.handle("drop", str(self.big), [])
+        self.assertEqual(got, [self.big])
+
+
+if __name__ == "__main__":
+    unittest.main()

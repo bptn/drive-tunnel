@@ -8,9 +8,9 @@ The user owns the product and makes the calls. Grok drafted the first version. C
 
 ## State on 2026-12-22
 
-- Work is on `speed-and-full-screen-view`, not yet reviewed or merged. Branch from it until it is merged into `main`.
-- Next: Codex review, fix the real findings, open the pull request.
-- The roadmap features are not built. The reorganizing rules are still needed from the user; do not invent them.
+- `main` has the full-screen view, the upload queue and account switching, reviewed by Codex (notes in `docs/reviews/`).
+- Branch from `main`.
+- The folder organizer in the roadmap is not built. Its rules are still needed from the user; do not invent them.
 
 ## Rules
 
@@ -36,20 +36,26 @@ Everything is in `drive_tunnel.py`.
 ## Behavior to know about
 
 - A file with the same name and size on Drive is skipped without comparing contents.
-- A same-named file with a different size is overwritten.
+- A same-named file with a different size is never touched without asking (`Clash`): copy, replace or leave. After a failed check, replace is not offered.
 - `u`, `q`, `Tab`, search and drag-and-drop share one keyboard handler, so test them together.
 
 ## Testing
 
-- `python3 drive_tunnel.py selftest` covers single-file streaming only, including one dropped connection.
-- Folder upload, resume and the full-screen view were tested against a local fake Drive that is **not** in the repo. Adding such tests is a good first task.
-- In such a test on macOS, a forked process crashed on the system proxy lookup. Setting `no_proxy='*'` avoided it.
+Run all three before asking for a review. None needs a Google account.
+
+- `python3 drive_tunnel.py selftest`: streaming one file, including a dropped connection.
+- `python3 -m unittest discover tests`: the rules that protect files and accounts. Seconds.
+- `no_proxy='*' python3 tests/end_to_end.py`: the whole program against a fake Drive, driven through a terminal. A few minutes. `no_proxy` avoids a macOS crash in forked processes.
+- Add a test with every behavior change.
 - Tested on macOS with Python 3.14 only. Python 3.9, Linux and Windows are untested.
 
 ## Working together
 
 - One branch per feature, small pull requests.
 - Nothing is merged without a code review of the latest commit. Commits pushed after a review need review too.
+- One model writes, a different one reviews. Post the findings on the pull request.
+- Fix serious findings and have them reviewed again. Note minor ones for later.
+- Tell the user before running an outside review tool from the terminal.
 - Nearly all code is in one file, so pull before you start and avoid two agents editing it at once.
 - Update this file and the docs when behavior changes.
 
