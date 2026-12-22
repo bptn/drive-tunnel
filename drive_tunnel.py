@@ -365,7 +365,7 @@ class Auth:
         if self.token.get("access_token") and time.time() < expiry - 60:
             return self.token["access_token"]
         if not self.token.get("refresh_token"):
-            raise SystemExit("Not signed in. Run: python3 drive_tunnel.py auth --client client_secret.json")
+            raise SystemExit("Not signed in. Run: python3 drive_tunnel.py auth")
         status, _headers, payload = post_form(
             TOKEN_URL,
             {
@@ -377,7 +377,7 @@ class Auth:
         )
         data = json.loads(payload.decode() or "{}")
         if status != 200:
-            raise SystemExit("Google refused to refresh the sign-in. Run auth again. " + scrub(str(data)))
+            raise SystemExit("Google refused to refresh the sign-in. Run: python3 drive_tunnel.py auth " + scrub(str(data)))
         self.token["access_token"] = data["access_token"]
         self.token["expiry"] = time.time() + int(data.get("expires_in", 3600))
         save_json(TOKEN_PATH, self.token)
@@ -1178,14 +1178,8 @@ def pkce_pair() -> tuple[str, str]:
     return verifier, challenge
 
 
-def command_auth(args) -> None:
-    secure_dir()
-    lock = only_window()  # not while a queue is running as someone else
-    client = client_from_file(Path(args.client).expanduser())
-    config = load_config()
-    config["client_id"] = client["client_id"]
-    config["client_secret"] = client["client_secret"]
-    save_json(CONFIG_PATH, config)
+def sign_in(client: dict, cancelled=lambda: False):
+    """Sign in through the browser. Returns the new token, or None if cancelled. Saves nothing."""
     verifier, challenge = pkce_pair()
     state = secrets.token_urlsafe(24)
 
@@ -1218,25 +1212,29 @@ def command_auth(args) -> None:
         "response_type": "code",
         "scope": DRIVE_SCOPE,
         "access_type": "offline",
-        "prompt": "consent",
+        "prompt": "select_account consent",  # always ask which account
         "code_challenge": challenge,
         "code_challenge_method": "S256",
         "state": state,
     }
     url = f"{AUTH_URL}?{urllib.parse.urlencode(params)}"
-    eprint("Opening the browser. Sign in with the work account that can write to the shared drive.")
+    if not SINK:
+        eprint("Opening the browser. Sign in with the work account that can write to the shared drive.")
     webbrowser.open(url)
     server.oauth_code = server.oauth_error = None
     server.timeout = 1
     deadline = time.time() + 300
     # Browsers also ask for things like /favicon.ico. Wait for the sign-in reply.
     while not (server.oauth_code or server.oauth_error) and time.time() < deadline:
+        if cancelled():
+            server.server_close()
+            return None
         server.handle_request()
     server.server_close()
     if getattr(server, "oauth_error", None):
         raise SystemExit("Google sign-in was cancelled.")
     if getattr(server, "oauth_state", None) != state:
-        raise SystemExit("Sign-in state did not match. Nothing was saved. Run auth again.")
+        raise SystemExit("Sign-in state did not match. Nothing was saved. Sign in again.")
     code = getattr(server, "oauth_code", None)
     if not code:
         raise SystemExit("Google did not return a sign-in code.")
@@ -1254,35 +1252,67 @@ def command_auth(args) -> None:
     data = json.loads(payload.decode() or "{}")
     if status != 200 or "refresh_token" not in data:
         raise SystemExit("Google refused the sign-in. Check that the client is a Desktop client and the consent screen is Internal.")
-    save_json(
-        TOKEN_PATH,
-        {
-            "refresh_token": data["refresh_token"],
-            "access_token": data["access_token"],
-            "expiry": time.time() + int(data.get("expires_in", 3600)),
-        },
-    )
-    email = signed_in_email(Auth())
+    return {
+        "refresh_token": data["refresh_token"],
+        "access_token": data["access_token"],
+        "expiry": time.time() + int(data.get("expires_in", 3600)),
+    }
+
+
+def revoke(refresh: str) -> None:
+    try:
+        post_form(REVOKE_URL, {"token": refresh})
+    except SystemExit as exc:
+        say(f"Google revoke did not complete ({exc}). The local token will still be removed.")
+
+
+def account_of(token: dict) -> str:
+    auth = Auth()
+    auth.token = token
+    return signed_in_email(auth)
+
+
+def keep_sign_in(token: dict, email: str) -> None:
+    """Make this the signed-in account. Another person's sign-in and work are removed."""
+    before = load_config().get("account")
+    old = load_json(TOKEN_PATH, {}).get("refresh_token")
+    if old and before and before != email:
+        revoke(old)
+    record_sent(0, flush=True)  # anything not yet counted belongs to the last account
     use_account(email)
+    save_json(TOKEN_PATH, token)
+
+
+def sign_out() -> None:
+    refresh = load_json(TOKEN_PATH, {}).get("refresh_token")
+    if refresh:
+        revoke(refresh)
+    TOKEN_PATH.unlink(missing_ok=True)
+    forget_work()
+
+
+def command_auth(args) -> None:
+    secure_dir()
+    lock = only_window()  # not while a queue is running as someone else
+    if args.client:
+        client = client_from_file(Path(args.client).expanduser())
+        config = load_config()
+        config["client_id"] = client["client_id"]
+        config["client_secret"] = client["client_secret"]
+        save_json(CONFIG_PATH, config)
+    token = sign_in(load_client())
+    email = account_of(token)
+    keep_sign_in(token, email)
     lock.close()
     eprint(f"Signed in as {email}. The refresh token stays on this computer, readable only by your user.")
-    eprint("Next: python3 drive_tunnel.py whoami")
-    eprint("Then: python3 drive_tunnel.py dest")
+    eprint("Next: python3 drive_tunnel.py")
 
 
 def command_logout(_args) -> None:
     lock = only_window()  # an open window would write the queue back
-    token = load_json(TOKEN_PATH, {})
-    refresh = token.get("refresh_token")
-    if refresh:
-        try:
-            post_form(REVOKE_URL, {"token": refresh})
-        except SystemExit as exc:
-            eprint(f"Google revoke did not complete ({exc}). The local token will still be deleted.")
-    TOKEN_PATH.unlink(missing_ok=True)
-    forget_work()
+    sign_out()
     lock.close()
-    eprint("Local sign-in, queue and saved folder deleted. Also remove Drive Tunnel at https://myaccount.google.com/permissions if this computer is being handed on.")
+    eprint("Signed out. The queue and saved folder are removed. Also remove Drive Tunnel at https://myaccount.google.com/permissions if this computer is being handed on.")
 
 
 def command_drives(_args) -> None:
@@ -1551,6 +1581,7 @@ class Uploads:
         self.wake = threading.Event()
         self.current = None
         self.closing = False
+        self.frozen = False  # nothing new starts while the account is changing
         self.progress = self.message = self.holding = ""
         self.changed: list = []  # Drive folders that gained files
         self.thread = threading.Thread(target=self.work, daemon=True)
@@ -1583,7 +1614,7 @@ class Uploads:
     def take(self):
         with self.lock:
             self.holding = ""
-            if self.closing:
+            if self.closing or self.frozen:
                 return None
             item = next((item for item in self.items if item["status"] == "waiting"), None)
             if not item:
@@ -1758,6 +1789,7 @@ class Browser:
         self.uploads = uploads
         self.chosen = 0  # selected queue item on the upload screen
         self.quit_asked = False
+        self.signed_out = False
         self.remove_asked = None
         self.account = account
         self.keyboard = keyboard
@@ -1790,7 +1822,9 @@ class Browser:
 
     def draw(self, rows: list) -> None:
         width, height = shutil.get_terminal_size()
-        head = [f"\033[1mDRIVE TUNNEL\033[0m  {self.account}"]
+        who = f"Signed in as {self.account}"[: max(0, width - 15)]
+        gap = " " * max(2, width - 1 - len("DRIVE TUNNEL") - len(who))
+        head = [f"\033[1mDRIVE TUNNEL\033[0m{gap}\033[36m{who}\033[0m"]
         if self.ready:
             self.draw_upload(head, width, height)
         else:
@@ -1829,7 +1863,7 @@ class Browser:
         lines += legend(
             [("\u2191\u2193", "select"), ("Space", f"{one} selected"), ("p", every), ("u/d", "move up/down"),
              ("x", "remove"), ("r", "retry failed"), ("c", "clear finished"), ("o", "choose files"),
-             ("Esc", "folders"), ("q", "quit")],
+             ("s", "switch account / sign out"), ("Esc", "folders"), ("q", "quit")],
             width,
         )
         screen(lines)
@@ -1851,7 +1885,7 @@ class Browser:
             keys.append(("u", "upload here"))
         else:
             below.append("Open a shared drive, then drag files into it.")
-        below += legend(keys + [("Tab", "queue"), ("q", "quit")], width)
+        below += legend(keys + [("Tab", "queue & account"), ("q", "quit")], width)
 
         window = max(3, height - len(below) - 3)
         start = max(0, min(self.index - window // 2, len(rows) - window))
@@ -1903,6 +1937,8 @@ class Browser:
             uploads.clear_done()
         elif value == "o":
             self.pick()
+        elif value == "s":
+            self.account_menu()
 
     def pick(self) -> None:
         if not self.stack:
@@ -1916,6 +1952,64 @@ class Browser:
         self.keyboard.discard_keys()
         if paths and self.confirm(paths):
             self.enqueue(paths)
+
+    def account_menu(self) -> None:
+        """Switch to another account, or sign out. Anything but s or o changes nothing."""
+        uploads = self.uploads
+        with uploads.lock:
+            if uploads.current:
+                self.note = "An upload is running. Press p to pause, then s."
+                return
+            uploads.frozen = True
+            unfinished = sum(item["status"] != "done" for item in uploads.items)
+        try:
+            screen(
+                [f"Signed in as \033[1;36m{self.account}\033[0m", "",
+                 "s  switch to another account", "o  sign out and close", "n  stay as you are", "",
+                 f"Signing out, or switching to someone else, removes the queue ({unfinished} unfinished),",
+                 "the saved folder and half-finished uploads from this computer.",
+                 "Files already in Drive are not touched."]
+            )
+            self.keyboard.discard_keys()
+            _kind, value = self.keyboard.next()
+            if value not in ("s", "o") or not self.keyboard.idle(0.1):
+                return
+            if value == "o":
+                sign_out()
+                uploads.items = []
+                self.signed_out = True
+                return
+            self.switch_account()
+        finally:
+            uploads.frozen = False
+            uploads.wake.set()
+
+    def switch_account(self) -> None:
+        screen(["Choose the account in your browser.", "", "Esc cancels."])
+        self.keyboard.discard_keys()
+
+        def cancelled() -> bool:
+            return self.keyboard.wait(0) and self.keyboard.next()[1] in ("ESC", "q", "QUIT")
+
+        try:
+            token = sign_in(load_client(), cancelled)
+            if not token:
+                self.note = f"Cancelled. Still signed in as {self.account}."
+                return
+            email = account_of(token)
+        except SystemExit as exc:
+            self.note = f"{exc} Still signed in as {self.account}."
+            return
+        with self.uploads.lock:
+            keep_sign_in(token, email)
+            self.auth.token = token  # the queue uses the same sign-in
+            if email == self.account:
+                self.note = f"Still {email}. Nothing was removed."
+                return
+            self.uploads.items, self.uploads.holding, self.uploads.changed = [], "", []
+        self.account, self.stack, self.cache = email, [], {}
+        self.index, self.search, self.typed, self.ready = 0, "", "", False
+        self.note = f"Signed in as {email}. Open a shared drive."
 
     def confirm(self, paths: list) -> bool:
         """Show what will be sent. More drops add to the list."""
@@ -1994,7 +2088,7 @@ class Browser:
                 return self.collect(value, rows)
             else:
                 self.queue_key(value)
-            return True
+            return not self.signed_out
         if value in ("/", "'") and not self.search and self.stack:  # dropped on the folder list
             self.ready = True
             return self.collect(value, rows)
@@ -2104,11 +2198,15 @@ def command_start(_args, ready: bool = False) -> None:
         raise SystemExit("The full-screen view needs macOS or Linux. Use put or sync instead.") from None
     if not sys.stdin.isatty():
         raise SystemExit("The full-screen view needs a terminal. Use put or sync instead.")
+    lock = only_window()
     if not load_json(TOKEN_PATH, {}).get("refresh_token"):
-        raise SystemExit("This computer is not signed in yet. Follow docs/setup.md once, then open this again.")
+        if "client_id" not in load_config():
+            raise SystemExit("This computer is not set up yet. Follow docs/setup.md once, then open this again.")
+        input("You are signed out. Press Enter to sign in with your browser, or Ctrl-C to leave. ")
+        token = sign_in(load_client())
+        keep_sign_in(token, account_of(token))
     auth = Auth()
     account = signed_in_email(auth)
-    lock = only_window()
     use_account(account)
     keep_awake()
 
@@ -2134,6 +2232,8 @@ def command_start(_args, ready: bool = False) -> None:
         termios.tcsetattr(fd, termios.TCSADRAIN, saved)
         eprint("\033[?25h\033[?2004l\033[?1049l", end="")
         lock.close()
+    if browser.signed_out:
+        eprint("Signed out. Open Drive Tunnel again to sign in.")
 
 
 def command_selftest(_args) -> None:
@@ -2240,8 +2340,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.set_defaults(func=command_start)
     sub = parser.add_subparsers(dest="command")
 
-    auth = sub.add_parser("auth", help="Sign in once with a Desktop OAuth client JSON file")
-    auth.add_argument("--client", required=True, help="Path to the client_secret JSON from Google Cloud")
+    auth = sub.add_parser("auth", help="Sign in, or switch account, through the browser")
+    auth.add_argument("--client", help="client_secret JSON from Google Cloud (first time only)")
     auth.set_defaults(func=command_auth)
 
     logout = sub.add_parser("logout", help="Revoke the sign-in and delete the local token")

@@ -64,6 +64,8 @@ python3 drive_tunnel.py auth --client ~/Downloads/client_secret_XXXX.json
 python3 drive_tunnel.py whoami
 ```
 
+Later, to change account, press `s` on the queue screen, or run `auth` without `--client`.
+
 `whoami` must print the work account. If it prints a personal Gmail address, run `logout` and sign in again with the work account.
 
 Use an account whose only Drive job is this shared drive, if you have one. The token can do what that user can do in Drive. A dedicated uploader account limits the damage if the computer is lost.

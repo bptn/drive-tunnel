@@ -16,7 +16,7 @@ Drive Tunnel is a local program with a long-lived key to one Google account's Dr
 
 ## Sharing a computer
 
-Use a separate login for each person. `logout`, or signing in as a different account, removes the queue, the saved folder and half-finished uploads, so the next account does not see or resume them. Only the daily byte count is kept, separately for each account.
+Use a separate login for each person. The top right of the screen shows who is signed in, and `s` on the queue screen switches account or signs out. `logout`, or signing in as a different account, removes the queue, the saved folder and half-finished uploads, so the next account does not see or resume them. Only the daily byte count is kept, separately for each account.
 
 ## What you have to do
 
