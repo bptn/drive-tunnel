@@ -1,6 +1,6 @@
 # Drive Tunnel
 
-A command-line tool that signs in to Google Drive once, then streams files from any disk straight into one chosen shared-drive folder.
+A command-line tool that signs in to Google Drive once, then streams files from any disk straight into one chosen folder in My Drive or a shared drive.
 
 Large uploads never get copied onto the computer's internal drive first. A half-finished upload can be continued by running the same command again. The destination folder is chosen with the keyboard and saved until you change it.
 
@@ -9,7 +9,7 @@ This is the tool for a repeated job: a contractor drive comes back, the files ar
 ## What it does
 
 - Signs in with OAuth 2.0 and keeps that sign-in on the computer.
-- Opens a keyboard browser for the shared drive: up and down to move, Enter to open, Escape to go back, type to search, `u` to use the folder you are in.
+- Opens a keyboard browser for My Drive and your shared drives: up and down to move, Enter to open, Escape to go back, type to search, `u` to use the folder you are in.
 - Remembers that folder. Changing it is the same command again.
 - Uploads one file, or a whole folder tree, by reading the source disk and streaming it to Google. A folder upload sends four files at once.
 - Skips a file that is already on Drive at the same size.

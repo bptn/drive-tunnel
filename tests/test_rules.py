@@ -489,6 +489,34 @@ class Latest(Base):
         self.assertEqual(len(shown), 4)
 
 
+class MyDrive(Base):
+    def browser(self, *answers):
+        d = self.d
+        self.frames = []
+        d.load_config, d.screen = lambda: {}, lambda lines: self.frames.append(lines)
+        d.list_drives = lambda auth: [{"id": "s1", "name": "Team drive"}]
+
+        class Keys:
+            def discard_keys(self):
+                pass
+
+            def next(self):
+                return "key", answers[0]
+
+        return d.Browser(None, "a", Keys(), d.Uploads(None))
+
+    def test_my_drive_is_listed_first_above_the_shared_drives(self):
+        browser = self.browser()
+        self.assertEqual([row["name"] for row in browser.rows()], ["My Drive", "Team drive"])
+        self.assertEqual(browser.rows()[0]["id"], "root")
+
+    def test_the_confirmation_says_the_files_will_be_yours(self):
+        browser = self.browser("n")
+        browser.stack = [dict(self.d.MY_DRIVE)]
+        browser.confirm([self.big])
+        self.assertTrue(any("belong to your account" in line for line in self.frames[-1]))
+
+
 class Input(Base):
     def test_a_bad_paste_does_not_stick_to_the_next_drop(self):
         d = self.d
