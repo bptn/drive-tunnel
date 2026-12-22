@@ -980,16 +980,25 @@ def upload_one(
     ]
     same = [item for item in existing if int(item.get("size", -1)) == total]
     local_md5 = ""
-    if existing and recheck:  # an earlier check failed, so the size alone is not enough
+    # The size alone never proves two files are the same. After a failed check, nothing
+    # short of a matching fingerprint will do.
+    comparable = [item for item in same if item.get("md5Checksum")] if verify or recheck else []
+    if comparable:
+        if SINK:
+            SINK.progress = "checking"
         local_md5 = md5_file(path)
-        if any(item.get("md5Checksum") == local_md5 for item in same):
+        if SINK:
+            SINK.progress = ""
+        if any(item["md5Checksum"] == local_md5 for item in comparable):
             if SINK:
                 SINK.verified.add(str(path))
             say(f"Verified {path.name}: size and MD5 match.")
             progress.set(path, total)
             return "skipped"
-    elif same:
-        say(f"Already on Drive, same size, skipped: {path.name}")
+    if same and not recheck and (not verify or len(comparable) < len(same)):
+        if SINK:
+            SINK.unchecked.add(str(path))
+        say(f"Already in Drive, same size, contents not checked, skipped: {path.name}")
         progress.set(path, total)
         return "skipped"
     if dry_run:
@@ -1078,8 +1087,7 @@ def upload_one(
             raise doubted(
                 path,
                 f"{path.name} may have changed while it was being uploaded, so the Drive copy may not match. "
-                "Uploading again would skip it because the size is the same. "
-                "Rename or remove the copy in Drive first. Do not delete the local file."
+                "Upload it again to compare them. Do not delete the local file."
             )
     if hasher:
         try:
@@ -1876,13 +1884,22 @@ class Uploads:
         self.frozen = False  # nothing new starts while the account is changing
         self.progress = self.message = self.holding = self.trouble = ""
         self.doubted: set = set()  # files of the current item that failed their check
-        self.verified: set = set()  # files of the current item that passed a second check
+        self.verified: set = set()  # files of the current item found in Drive with the same contents
+        self.unchecked: set = set()  # files of the current item skipped without comparing
         self.copied: list = []  # names used in Drive for numbered copies
         self.replaced: list = []  # files of the current item that replaced one in Drive
         self.warning = ""
         self.held = None  # (item id, when to look again) while the daily limit is full
         self.changed: list = []  # Drive folders that gained files
         self.thread = threading.Thread(target=self.work, daemon=True)
+
+    def clear(self) -> None:
+        """Forget everything that belonged to the account that just left."""
+        with self.lock:
+            self.items, self.changed, self.held, self.current = [], [], None, None
+            self.progress = self.message = self.holding = self.trouble = self.warning = ""
+            self.doubted, self.verified, self.unchecked = set(), set(), set()
+            self.copied, self.replaced = [], []
 
     def save(self) -> None:
         with STATE_LOCK:
@@ -1962,7 +1979,7 @@ class Uploads:
             STOP.clear()
             self.current = item
             self.progress = self.message = ""
-            self.doubted, self.verified, self.warning = set(), set(), ""
+            self.doubted, self.verified, self.unchecked, self.warning = set(), set(), set(), ""
             self.copied, self.replaced = [], []
             item["status"], item["detail"] = "uploading", ""
             self.save()
@@ -1999,10 +2016,9 @@ class Uploads:
                 conflict = item.get("conflict", "")
                 approved = frozenset(item.get("approved", ()))  # in the queue, only what was shown
                 if upload_dropped(self.auth, item["folder_id"], path, recheck, conflict, approved) == "skipped":
-                    detail = "already in Drive, not re-checked"
-                    if self.verified:
-                        rest = ", the rest not re-checked" if path.is_dir() else ""
-                        detail = f"already in Drive, {len(self.verified)} checked by MD5{rest}"
+                    detail = self.already_there(path.is_dir())
+                elif self.unchecked:
+                    detail = f"{plural(len(self.unchecked), 'file')} already in Drive, contents not checked"
                 item.pop("recheck", None)
                 detail = self.outcome() or detail  # what it ended up as in Drive
             except KeyboardInterrupt:
@@ -2042,6 +2058,19 @@ class Uploads:
                     self.save()
                 except OSError as exc:
                     self.trouble = f"Could not save the queue: {exc}"
+
+    def already_there(self, folder: bool) -> str:
+        """What can honestly be said when nothing needed sending."""
+        if self.unchecked:
+            if self.verified:
+                return (f"already in Drive, {len(self.verified)} checked and matching, "
+                        f"{len(self.unchecked)} not checked")
+            return "already in Drive, contents not checked"
+        if self.verified:
+            if folder:
+                return f"already in Drive, {plural(len(self.verified), 'file')} checked and matching"
+            return "already in Drive, checked and matching"
+        return "already in Drive"
 
     def outcome(self) -> str:
         """What happened in Drive beyond a plain upload, in the words shown on the line."""
@@ -2142,7 +2171,10 @@ class Uploads:
     def summary(self) -> str:
         count = {status: sum(item["status"] == status for item in self.items)
                  for status in ("uploading", "waiting", "paused", "done", "failed")}
-        text = ", ".join(f"{number} {status}" for status, number in count.items() if number) or "empty"
+        review = sum(needs_choice(item) for item in self.items)
+        count["failed"] -= review
+        count["to review"] = review
+        text = ", ".join(f"{number} {status}" for status, number in count.items() if number) or "none yet"
         return f"Queue: {text}    Sent in 24h: {sent_last_day() / 1e9:.0f} of {DAILY_LIMIT / 1e9:.0f} GB"
 
     def line(self, item: dict) -> str:
@@ -2171,6 +2203,15 @@ class Uploads:
         # Non-breaking spaces keep the words to click together on one row.
         whole = text.replace(VIEW_OPTIONS, VIEW_OPTIONS.replace(" ", "\xa0"))
         return [underline(part.replace("\xa0", " "), VIEW_OPTIONS) for part in wrap(whole, max(24, width))]
+
+
+def needs_choice(item: dict) -> bool:
+    """Stopped on a question for the person, which is not the same as having failed."""
+    return bool(item["status"] == "failed" and item.get("ask"))
+
+
+def plural(number: int, word: str) -> str:
+    return f"{number} {word}" if number == 1 else f"{number} {word}s"
 
 
 def tree_size(path: Path) -> tuple[int, int]:
@@ -2206,6 +2247,8 @@ class Browser:
         self.quit_asked = False
         self.signed_out = False
         self.clicks: dict = {}  # screen row -> what a click there does
+        self.searching = False  # True: every letter typed goes to the search
+        self.keyboard_closed = False
         self.remove_asked = None
         self.account = account
         self.keyboard = keyboard
@@ -2252,8 +2295,10 @@ class Browser:
         """The two screens by name, with the one you are on highlighted."""
         with self.uploads.lock:
             count = len(self.uploads.items)
-            failed = sum(item["status"] == "failed" for item in self.uploads.items)
-        queue_name = f"QUEUE ({count}, {failed} failed)" if failed else f"QUEUE ({count})"
+            review = sum(needs_choice(item) for item in self.uploads.items)
+            failed = sum(item["status"] == "failed" for item in self.uploads.items) - review
+        extra = f", {failed} failed" if failed else f", {review} to review" if review else ""
+        queue_name = f"QUEUE ({count}{extra})"
         tabs = [
             f"\033[1;7m {name} \033[0m" if here else f"\033[2m {name} \033[0m"
             for name, here in (("FOLDERS", not self.ready), (queue_name, self.ready))
@@ -2329,7 +2374,7 @@ class Browser:
         below.append("")
         if self.note:
             below.append(self.note[:width])
-        keys = [("\u2191\u2193", "move"), ("\u2192/Enter", "open"), ("\u2190/Esc", "back"), ("type", "search")]
+        keys = [("\u2191\u2193", "move"), ("\u2192/Enter", "open"), ("\u2190/Esc", "back"), ("/", "search")]
         if self.stack:
             below.append("\033[1mPress u to upload here, or drag files in.\033[0m")
             keys.append(("u", "upload here"))
@@ -2340,7 +2385,7 @@ class Browser:
         window = max(3, height - len(below) - len(head) - 2)
         start = max(0, min(self.index - window // 2, len(rows) - window))
         lines = head + [f"\033[1;36m{self.location()}\033[0m"]
-        lines.append(f"Search: {self.search}" if self.search else "")
+        lines.append(f"Search: {self.search}" if self.searching else "")
         for number, item in enumerate(rows[start : start + window], start=start):
             folder = item.get("mimeType") == FOLDER_MIME
             label = item["name"] + ("/" if folder else "")
@@ -2352,7 +2397,7 @@ class Browser:
             else:
                 lines.append(f"  {label}" if folder else f"  \033[2m{label}\033[0m")
         if not rows:
-            lines.append("  (empty)")
+            lines.append("  No matches. Press Esc to clear the search." if self.search else "  (empty)")
         for offset, item in asking_rows.items():
             self.clicks[len(lines) + offset + 1] = ("ask", item)
         screen(lines + below)
@@ -2433,17 +2478,54 @@ class Browser:
         lines.append("")
         lines += wrap(item["detail"].replace(" Press r to choose.", ""), width)
         lines += wrap(f"A copy would be named {copy}.", width)
+        while True:
+            kind, value, clicked = self.answer(lines, rows)
+            choice = {"y": "copy", "r": "replace" if differs else ""}.get(value, "") if kind == "key" else ""
+            if not choice or not (clicked or self.keyboard.idle(0.1)):
+                return
+            if choice == "copy" or self.sure_to_replace([item, *others]):
+                break
+            if self.keyboard_closed:
+                return
+        for each in [item, *others]:
+            uploads.retry(each, choice)
+
+    def answer(self, lines: list, rows: dict) -> tuple:
+        """Show a question and wait for one fresh key or click."""
         screen(lines)
         while not self.keyboard.idle(0.3):  # a held or pasted key must not answer
-            self.keyboard.next()
+            if self.keyboard.next()[1] == "QUIT":
+                return "key", "QUIT", False
         kind, value = self.keyboard.next_action()
-        clicked = kind == "click"
-        if clicked:
-            kind, value = "key", rows.get(int(value.split(";")[1]), "n")
-        choice = {"y": "copy", "r": "replace" if differs else ""}.get(value, "") if kind == "key" else ""
-        if choice and (clicked or self.keyboard.idle(0.1)):
-            for each in [item, *others]:
-                uploads.retry(each, choice)
+        if kind == "click":
+            return "key", rows.get(int(value.split(";")[1]), ""), True
+        return kind, value, False
+
+    def sure_to_replace(self, items: list) -> bool:
+        """Only y replaces. n or Esc goes back. Every other key, r included, does nothing."""
+        targets = [target for each in items for target in each.get("targets") or ()]
+        if len(targets) == 1:
+            name = Path(targets[0].split("|")[0]).name
+            question = f'Replace "{name}" in Drive with your version?'
+        else:
+            question = f"Replace {plural(len(targets), 'file')} in Drive with your versions?"
+        width = max(20, shutil.get_terminal_size().columns - 1)
+        # "No" sits where "Replace" was, so a double click goes back.
+        lines = wrap(question, width)
+        lines += [""] * max(0, 3 - len(lines))
+        rows = {len(lines) + 1: "n", len(lines) + 3: "y"}
+        lines += ["n  \033[4mNo, go back.\033[24m", "", "y  \033[4mYes, replace.\033[24m"]
+        while True:
+            kind, value, clicked = self.answer(lines, rows)
+            if value == "QUIT":
+                self.keyboard_closed = True
+                return False
+            if kind != "key" or not (clicked or self.keyboard.idle(0.1)):
+                continue
+            if value == "y":
+                return True
+            if value in ("n", "ESC"):
+                return False
 
     def account_menu(self) -> None:
         """Switch to another account, or sign out. Anything but s or o changes nothing."""
@@ -2471,7 +2553,7 @@ class Browser:
                 return
             if value == "o":
                 sign_out()
-                uploads.items = []
+                uploads.clear()
                 self.signed_out = True
                 return
             self.switch_account()
@@ -2501,9 +2583,13 @@ class Browser:
             if email == self.account:
                 self.note = f"Still {email}. Nothing was removed."
                 return
-            self.uploads.items, self.uploads.holding, self.uploads.changed = [], "", []
+            self.uploads.clear()
         self.account, self.stack, self.cache = email, [], {}
         self.index, self.search, self.typed, self.ready = 0, "", "", False
+        self.searching = self.quit_asked = False
+        self.chosen, self.clicks, self.remove_asked = 0, {}, None
+        self.keyboard.discard_keys()
+        self.keyboard.pending = []  # a file dropped while switching must be dropped again
         self.note = f"Signed in as {email}. Open a drive."
 
     def confirm(self, paths: list) -> bool:
@@ -2598,7 +2684,7 @@ class Browser:
                 self.enqueue(paths)
             return True
         self.note = ""
-        if value == "QUIT" or (value == "q" and not self.typed and (self.ready or not self.search)):
+        if value == "QUIT" or (value == "q" and not self.typed and (self.ready or not self.searching)):
             if self.uploads.current and not self.quit_asked and value == "q":
                 self.quit_asked = True
                 self.note = "An upload is running. Press q again to quit. It continues next time."
@@ -2618,10 +2704,15 @@ class Browser:
             else:
                 self.queue_key(value)
             return not self.signed_out
-        if value in ("/", "'") and not self.search and self.stack:  # dropped on the folder list
-            self.ready = True
-            return self.collect(value, rows)
-        if value == "u" and not self.search and self.stack:
+        if value in ("/", "'") and not self.searching:
+            if value == "/" and self.keyboard.idle(0.3):  # typed on its own: a search
+                self.searching = True
+                return True
+            if self.stack:  # more is on its way: a file dropped on the folder list
+                self.ready = True
+                return self.collect(value, rows)
+            return True
+        if value == "u" and not self.searching and self.stack:
             self.ready = True
             return True
         if value == "UP":
@@ -2632,17 +2723,17 @@ class Browser:
             if rows and rows[self.index].get("mimeType") == FOLDER_MIME:
                 item = rows[self.index]
                 self.stack.append({"id": item["id"], "name": item["name"]})
-                self.index, self.search = 0, ""
+                self.index, self.search, self.searching = 0, "", False
         elif value in ("LEFT", "ESC"):
-            if self.search:
-                self.search, self.index = "", 0
+            if self.searching:
+                self.search, self.index, self.searching = "", 0, False
             elif self.stack:
                 left = self.stack.pop()
                 ids = [item["id"] for item in self.rows()]
                 self.index = ids.index(left["id"]) if left["id"] in ids else 0
         elif value in ("\x7f", "\b"):
             self.search, self.index = self.search[:-1], 0
-        elif len(value) == 1 and value.isprintable():
+        elif self.searching and len(value) == 1 and value.isprintable():
             self.search, self.index = self.search + value, 0
         return True
 

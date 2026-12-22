@@ -255,7 +255,17 @@ class Accounts(Base):
         browser = self.view("s")
         d.sign_in = lambda *args: {"refresh_token": "new", "access_token": "n", "expiry": 9e12}
         d.account_of = lambda token: "b@x.test"
+        browser.keyboard.pending_drops = []
+        browser.cache, browser.search, browser.note = {"f": ["secret"]}, "secret", "secret"
+        browser.uploads.trouble = browser.uploads.warning = browser.uploads.holding = "secret"
+        browser.uploads.verified, browser.uploads.copied = {"secret"}, ["secret"]
+        before = self.big.read_bytes()
         browser.handle("key", "s", [])
+        left = browser.uploads
+        self.assertEqual((browser.cache, browser.search, left.trouble, left.warning, left.holding,
+                          left.verified, left.copied), ({}, "", "", "", "", set(), []))
+        self.assertNotIn("secret", browser.note)
+        self.assertEqual(self.big.read_bytes(), before)
         self.assertEqual((browser.account, browser.uploads.items, browser.stack), ("b@x.test", [], []))
         self.assertFalse((d.APP_DIR / "queue.json").exists())
 
@@ -302,9 +312,119 @@ class Questions(Base):
         keys.events = [("drop", "r")]
         browser.ask(uploads.items[0])
         self.assertEqual(uploads.items[0]["status"], "failed")
-        keys.events = [("key", "r")]
+        keys.events = [("key", "r"), ("key", "y")]
         browser.ask(uploads.items[0])
         self.assertEqual((uploads.items[0]["status"], uploads.items[0]["approved"]), ("waiting", ["there"]))
+
+
+class Replacing(Base):
+    def answer(self, *events):
+        d = self.d
+        d.screen, d.load_config = lambda lines: None, lambda: {}
+        uploads = d.Uploads(None)
+        uploads.items = [self.queued(self.big, status="failed", ask="differs",
+                                     targets=[d.approval(self.big, "f", "there")])]
+
+        class Keys:
+            queue = list(events)
+
+            def idle(self, seconds):
+                return True
+
+            def discard_keys(self):
+                pass
+
+            def next(self):
+                return self.queue.pop(0)
+
+            next_action = next
+
+        d.Browser(None, "a", Keys(), uploads).ask(uploads.items[0])
+        return uploads.items[0]["status"]
+
+    def test_pressing_r_any_number_of_times_replaces_nothing(self):
+        r = ("key", "r")
+        self.assertEqual(self.answer(*[r] * 20, ("key", "n"), ("key", "n")), "failed")
+        self.assertEqual(self.answer(*[r] * 20, ("key", "ESC"), ("key", "ESC")), "failed")
+        self.assertEqual(self.answer(r, r, r, ("key", "QUIT")), "failed")
+
+    def test_only_y_confirms(self):
+        self.assertEqual(self.answer(("key", "r"), ("key", "\n"), ("key", " "), ("key", "y")), "waiting")
+
+
+class SameSize(Base):
+    """Name and size alone never prove that Drive has this file."""
+
+    def test_different_contents_of_the_same_size_are_asked_about(self):
+        sent = self.intercept_upload()
+        with self.assertRaises(self.d.Clash) as caught:
+            self.upload([self.drive_copy(b"y" * 1000)])
+        self.assertFalse(caught.exception.failed_check)
+        self.assertEqual(sent, [])
+        self.upload([self.drive_copy(b"y" * 1000)], conflict="replace")
+        self.assertEqual(sent, [("big.bin", "there")])
+
+    def test_the_same_contents_are_skipped_as_checked(self):
+        d = self.d
+        d.SINK = d.Uploads(None)
+        self.assertEqual(self.upload([self.drive_copy(self.big.read_bytes())]), "skipped")
+        self.assertEqual(d.SINK.already_there(False), "already in Drive, checked and matching")
+
+    def test_what_cannot_be_compared_is_not_called_checked(self):
+        d = self.d
+        nothing_to_compare = {"id": "there", "size": "1000"}
+        for existing, verify in (([nothing_to_compare], True), ([self.drive_copy(self.big.read_bytes())], False)):
+            d.SINK = d.Uploads(None)
+            self.assertEqual(d.upload_one(None, self.big, "f", False, verify, existing=existing), "skipped")
+            self.assertEqual(d.SINK.already_there(False), "already in Drive, contents not checked")
+
+    def test_a_folder_checked_only_in_part_says_so(self):
+        uploads = self.d.Uploads(None)
+        uploads.verified, uploads.unchecked = {"a", "b"}, {"c"}
+        self.assertEqual(uploads.already_there(True), "already in Drive, 2 checked and matching, 1 not checked")
+
+
+class Review(Base):
+    def test_a_question_is_not_counted_as_a_failure(self):
+        d = self.d
+        uploads = d.Uploads(None)
+        uploads.items = [self.queued(self.big, status="failed", ask="differs")]
+        self.assertIn("1 to review", uploads.summary())
+        self.assertNotIn("failed", uploads.summary())
+        d.load_config = lambda: {}
+        self.assertIn("QUEUE (1, 1 to review)", d.Browser(None, "a", None, uploads).tab_bar())
+        uploads.items.append(self.queued(self.big, status="failed"))
+        self.assertIn("QUEUE (2, 1 failed)", d.Browser(None, "a", None, uploads).tab_bar())
+        uploads.items = []
+        self.assertIn("none yet", uploads.summary())
+
+
+class Searching(Base):
+    def browser(self):
+        d = self.d
+        d.load_config = lambda: {}
+
+        class Keys:
+            def idle(self, seconds):
+                return True
+
+        browser = d.Browser(None, "a", Keys(), d.Uploads(None))
+        browser.stack = [{"id": "f", "name": "Drive"}]
+        return browser
+
+    def test_every_letter_is_text_while_searching(self):
+        browser = self.browser()
+        for key in "/quotes uploads":
+            self.assertTrue(browser.handle("key", key, []))
+        self.assertEqual((browser.search, browser.ready), ("quotes uploads", False))
+        browser.handle("key", "ESC", [])
+        self.assertEqual((browser.search, browser.searching, len(browser.stack)), ("", False, 1))
+        self.assertFalse(browser.handle("key", "q", []))
+
+    def test_letters_do_not_search_on_their_own(self):
+        browser = self.browser()
+        browser.handle("key", "z", [])
+        self.assertEqual(browser.search, "")
 
 
 class FolderScreen(Base):

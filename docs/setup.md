@@ -81,7 +81,7 @@ python3 drive_tunnel.py dest
 - Up and down move the highlight.
 - Enter opens the highlighted folder.
 - Escape goes back. At the drive list, Escape quits without changing the saved folder.
-- Type to search the folders on screen. Backspace edits the search.
+- Press `/` to search the folders on screen. Backspace edits the search, Esc leaves it.
 - `u` saves the folder you are currently inside and opens the screen where you drag a file or folder in. Press `y` to upload it.
 
 After this first time, `python3 drive_tunnel.py` opens the same view. The commands in the next step do the same job by hand.
@@ -110,7 +110,7 @@ python3 drive_tunnel.py sync "/Volumes/SSD/Event_Folder" --yes
 
 `sync` uploads four files at once. Use `--jobs 8` for many small files on a fast line, or `--jobs 1` to go one at a time.
 
-`--yes` is for when you have already checked `dest show`. A rerun skips files of the same size and continues a partial file.
+`--yes` is for when you have already checked `dest show`. A rerun reads each file already on Drive, skips it if the contents match, and continues a partial file.
 
 Leave the computer awake and the drive plugged in. When it says the MD5 matched, the copy on Drive is the same bytes as the file on the SSD.
 

@@ -458,7 +458,20 @@ assert files["clash"]["data"] == b"someone else" and "\x1b[7;31m" in out; print(
 local, out = answer(b"r", b"y")
 assert files["clash"]["data"] == b"someone else" and any(f["name"] == "taken (2).bin" and f["data"] == local.read_bytes() for f in files.values()) and "\x1b[7;32m" in out; print("CLASH copy OK")
 assert 'saved in Drive as "taken (2).bin"' in out; print("CLASH copy name shown OK")
-local, out = answer(b"r", b"r")
-assert files["clash"]["data"] == local.read_bytes(); print("CLASH replace when asked OK")
+local, out = answer(b"r", b"r", b"r", b"r", b"n", b"n")
+assert files["clash"]["data"] == b"someone else"; print("CLASH r alone never replaces OK")
+local, out = answer(b"r", b"r", b"y")
+assert files["clash"]["data"] == local.read_bytes(); print("CLASH replace when confirmed OK")
+# same name and size, different contents: not skipped
+same = b"z" * 1234
+def twin():
+    d.save_json(d.APP_DIR / "queue.json", [])
+    files["twin"] = {"name": "twin.bin", "parent": b_id, "mime": "application/octet-stream", "data": same}
+    return session([b"u", paste(fresh("twin.bin", bytes(reversed(range(256))) * 4 + b"q" * 210)), b"y", b"", b"", b"q"])
+out = twin()
+assert files["twin"]["data"] == same and "needs attention" in out and "1 to review" in out; print("SAME SIZE different contents is asked about OK")
+# "/" searches; letters are then only text, so q and u do not act
+out = session([b"/", b"u", b"q", b"\x1b", b"q"])
+assert "Search: uq" in out and "DRAG FILES" not in out.split("Search: uq")[0]; print("SEARCH with u and q OK")
 local, out = answer(b"r", b"n")
 assert files["clash"]["data"] == b"someone else" and "taken (2).bin" not in names(b_id); print("CLASH leave it OK")

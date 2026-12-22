@@ -9,10 +9,10 @@ This is the tool for a repeated job: a contractor drive comes back, the files ar
 ## What it does
 
 - Signs in with OAuth 2.0 and keeps that sign-in on the computer.
-- Opens a keyboard browser for My Drive and your shared drives: up and down to move, Enter to open, Escape to go back, type to search, `u` to use the folder you are in.
+- Opens a keyboard browser for My Drive and your shared drives: up and down to move, Enter to open, Escape to go back, `/` to search, `u` to use the folder you are in.
 - Remembers that folder. Changing it is the same command again.
 - Uploads one file, or a whole folder tree, by reading the source disk and streaming it to Google. A folder upload sends four files at once.
-- Skips a file that is already on Drive at the same size.
+- Skips a file that is already on Drive with the same contents.
 - Continues a file if the network drops.
 - Checks the size and MD5 after a file finishes.
 - Does not delete anything on Drive.
@@ -38,7 +38,7 @@ OAuth 2.0 for desktop apps, with PKCE. `auth` takes the Desktop client JSON from
 
 On a Mac that is already signed in ([setup](docs/setup.md), once), double-click **Drive Tunnel.command**, or run `python3 drive_tunnel.py`. It opens a full-screen view:
 
-1. Move with the arrow keys. Right or Enter opens a folder, Left or Esc goes back, typing searches.
+1. Move with the arrow keys. Right or Enter opens a folder, Left or Esc goes back, `/` searches.
 2. Press `u` in the folder you want, then drag a file or folder from Finder into the window.
 3. Check the list and destination, then press `y`.
 
@@ -63,7 +63,7 @@ python3 drive_tunnel.py auth      # switch account (the client file is only need
 python3 drive_tunnel.py logout
 ```
 
-`put` and `sync` print the destination and ask before sending. They do not run while the full-screen view is open. A same-name, same-size file is skipped. A same-name file of a different size is never replaced without asking; with `--yes`, add `--different copy` or `--different replace`. Add `--yes` only when you have already read that line. The MD5 is computed while the file uploads, so the check does not read the disk a second time (a resumed file re-reads only the part already sent). `--no-verify` turns it off.
+`put` and `sync` print the destination and ask before sending. They do not run while the full-screen view is open. A same-name file with the same contents is skipped. A same-name file with different contents is never replaced without asking; with `--yes`, add `--different copy` or `--different replace`. Add `--yes` only when you have already read that line. The MD5 is computed while the file uploads, so the check does not read the disk a second time (a resumed file re-reads only the part already sent). `--no-verify` turns it off.
 
 ## Speed
 
