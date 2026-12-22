@@ -20,7 +20,7 @@ You can upload to your own My Drive as well as to shared drives. Files there bel
 
 ## Sharing a computer
 
-Use a separate login for each person. The top right of the screen shows who is signed in, and `s` on the UPLOADS tab switches account or signs out. `logout`, or signing in as a different account, removes the uploads list, the saved folder and half-finished uploads, so the next account does not see or resume them. Only the daily byte count is kept, separately for each account.
+Use a separate login for each person. The top right of the screen shows who is signed in, and `S` on the UPLOADS tab switches account or signs out. `logout`, or signing in as a different account, removes the uploads list, the saved folder and half-finished uploads, so the next account does not see or resume them. Only the daily byte count is kept, separately for each account.
 
 ## What you have to do
 

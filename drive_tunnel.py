@@ -899,7 +899,7 @@ def stream_file(session_uri: str, path: Path, total: int, already: int, hasher=N
         attempt += 1
         if attempt > MAX_ATTEMPTS:
             # The 750 GB case pauses the queue; other failures wait for r.
-            key = "p" if "750 GB" in problem else "r"
+            key = "P" if "750 GB" in problem else "R"
             again = f"Press {key} to try again" if SINK else "Run the same command again"
             raise SystemExit(f"{problem.rstrip('.')}. {again} and it will pick up where it left off.")
         backoff(attempt)
@@ -1053,6 +1053,9 @@ def upload_one(
         if conflict == "copy":
             name, there = copy_name(auth, path, parent_id, total, local_md5)
             if there:
+                now = path.stat()
+                if (now.st_size, now.st_mtime_ns) != (total, before.st_mtime_ns):
+                    raise SystemExit(f"{path.name} changed while it was being checked. Upload it again.")
                 if SINK:
                     SINK.copied.append(name)
                 say(f"Skipped {path.name}: already in Drive as {name}", "gray")
@@ -1071,7 +1074,7 @@ def upload_one(
             progress.set(path, total)
             return "skipped"
         else:
-            how = "Press r to choose." if SINK else "To keep both, run this again with --different copy. To replace, use --different replace."
+            how = "Press R to choose." if SINK else "To keep both, run this again with --different copy. To replace, use --different replace."
             said = (
                 f"Keep your original. The copy of \"{path.name}\" in Drive doesn't match it."
                 if recheck else f"Drive already has a different file named \"{path.name}\". It hasn't been changed."
@@ -1243,7 +1246,7 @@ def choose_row(title: str, rows: list[str]) -> int | None:
             visible,
             index,
             search,
-            "Up/Down move    Enter open    Esc back    u use this folder    type to search",
+            "Up/Down move    Enter open    Esc back    U use this folder    type to search",
         )
         key = read_key()
         if key == "UP":
@@ -1256,7 +1259,7 @@ def choose_row(title: str, rows: list[str]) -> int | None:
             if not filtered:
                 continue
             return filtered[index][0]
-        elif key == "u" and not search:
+        elif key in ("u", "U") and not search:
             return -1
         elif key in {"\x7f", "\b"}:
             search = search[:-1]
@@ -1333,7 +1336,7 @@ def run_picker_plain(auth: Auth) -> None:
         print("0. Use this folder")
         for number, item in enumerate(folders, start=1):
             print(f"{number}. {item['name']}")
-        raw = input("Enter a number, or b to go back: ").strip().lower()
+        raw = input("Enter a number, or B to go back: ").strip().lower()
         if raw == "b":
             stack.pop()
             continue
@@ -1563,7 +1566,7 @@ def put(args) -> None:
         except Clash:
             if args.yes or conflict or not sys.stdin.isatty():
                 raise
-            answer = input(tone(f'Drive already has a different "{path.name}". Type c to keep both, r to replace it, or press Enter to skip: ', "yellow", sys.stdout))
+            answer = input(tone(f'Drive already has a different "{path.name}". Type C to keep both, R to replace it, or press Enter to skip: ', "yellow", sys.stdout))
             conflict = {"c": "copy", "r": "replace"}.get(answer.strip().lower(), "skip")
 
 
@@ -1651,10 +1654,11 @@ def sync_tree(
         pool.shutdown(wait=True, cancel_futures=True)
         raise
     pool.shutdown()
+    color = (lambda text, _color: text) if SINK else tone  # the queue saves this; keep it plain
     say(
-        f"Done. {tone(str(counts['uploaded']) + ' uploaded', 'green')}, "
-        f"{tone(str(counts['skipped']) + ' skipped', 'gray')}, "
-        f"{tone(str(len(failures)) + ' failed', 'red' if failures else 'gray')}. Nothing in Drive was deleted."
+        f"Done. {color(str(counts['uploaded']) + ' uploaded', 'green')}, "
+        f"{color(str(counts['skipped']) + ' skipped', 'gray')}, "
+        f"{color(str(len(failures)) + ' failed', 'red' if failures else 'gray')}. Nothing in Drive was deleted."
     )
     if limit and not (broken and isinstance(limit, NoRoom)):
         raise limit
@@ -1665,7 +1669,7 @@ def sync_tree(
         targets = [target for clash in clashes for target in clash.targets]
         if len(clashes) == 1:
             raise Clash(str(clashes[0]), failed_check, targets)
-        how = "Press r to choose." if SINK else "To keep both, run this again with --different copy. To replace, use --different replace."
+        how = "Press R to choose." if SINK else "To keep both, run this again with --different copy. To replace, use --different replace."
         said = f"Drive already has different files with {len(clashes)} of these names. They haven't been changed."
         raise Clash(f"{said} {how}", failed_check, targets)
     if failures:
@@ -2221,7 +2225,7 @@ class Uploads:
         return f"Uploads: {text}    Last 24 hours: {sent_last_day() / 1e9:.0f} of {DAILY_LIMIT / 1e9:.0f} GB"
 
     def line(self, item: dict) -> str:
-        name = Path(item["path"]).name + ("/" if Path(item["path"]).is_dir() else "")
+        name = printable(Path(item["path"]).name) + ("/" if Path(item["path"]).is_dir() else "")
         state = item["status"]
         if item is self.current:
             state = self.progress or self.message or "starting"
@@ -2268,6 +2272,11 @@ class Uploads:
         else:
             parts = [parts[0], *(paint(part, color) for part in parts[1:])]
         return [underline(part, VIEW_OPTIONS) for part in parts]
+
+
+def printable(text: str) -> str:
+    """A name on one screen row: a line break or control code in it must not move the rows."""
+    return "".join(char if char.isprintable() else "?" for char in text)
 
 
 def needs_choice(item: dict) -> bool:
@@ -2376,7 +2385,7 @@ class Browser:
         lines = head + [""]
         if self.stack:
             lines += ["Files will upload to:", f"  \033[1;36m{self.location()}\033[0m"]
-            lines += ["\033[1;7m  DRAG FILES OR FOLDERS HERE, OR PRESS o TO BROWSE  \033[0m"[: width + 11]]
+            lines += ["\033[1;7m  DRAG FILES OR FOLDERS HERE, OR PRESS O TO BROWSE  \033[0m"[: width + 11]]
             lines.append(paint("You'll confirm before anything uploads.", "gray"))
         else:
             lines.append("To add files, press Esc and open a drive.")
@@ -2409,9 +2418,9 @@ class Browser:
         one = "resume" if items and items[self.chosen]["status"] == "paused" else "pause"
         every = "resume all" if uploads.paused else "pause all"
         lines += legend(
-            [("\u2191\u2193", "select"), ("Space", f"{one} selected"), ("p", every), ("u/d", "move up/down"),
-             ("x", "remove"), ("r", "fix or retry"), ("c", "clear finished"), ("o", "choose files"),
-             ("s", "account / sign out"), ("Esc", "back to folders"), ("q", "quit")],
+            [("\u2191\u2193", "select"), ("Space", f"{one} selected"), ("P", every), ("U/D", "move up/down"),
+             ("X", "remove"), ("R", "fix or retry"), ("C", "clear finished"), ("O", "choose files"),
+             ("S", "account / sign out"), ("Esc", "back to folders"), ("Q", "quit")],
             width,
         )
         screen(lines)
@@ -2438,11 +2447,11 @@ class Browser:
             below += painted(self.note, width - 1)
         keys = [("\u2191\u2193", "move"), ("\u2192/Enter", "open"), ("\u2190/Esc", "back"), ("/", "search")]
         if self.stack:
-            below.append("\033[1mDrag files in to upload them here, or press u.\033[0m")
-            keys.append(("u", "upload here"))
+            below.append("\033[1mDrag files in to upload them here, or press U.\033[0m")
+            keys.append(("U", "upload here"))
         else:
             below.append("Open a drive, then drag your files in.")
-        below += legend(keys + [("Tab", "uploads & account"), ("q", "quit")], width)
+        below += legend(keys + [("Tab", "uploads & account"), ("Q", "quit")], width)
 
         window = max(3, height - len(below) - len(head) - 2)
         start = max(0, min(self.index - window // 2, len(rows) - window))
@@ -2470,6 +2479,7 @@ class Browser:
         with uploads.lock:
             item = uploads.items[self.chosen] if self.chosen < len(uploads.items) else None
         asked, self.remove_asked = self.remove_asked, None
+        value = value.lower() if len(value) == 1 else value  # Shift or Caps Lock changes nothing
         if value == "UP":
             self.chosen = max(0, self.chosen - 1)
         elif value == "DOWN":
@@ -2492,7 +2502,7 @@ class Browser:
         elif value in ("x", "\x7f", "\b", "DELETE") and item:
             if item is uploads.current and asked != item["id"]:
                 self.remove_asked = item["id"]
-                self.note = Toned("This is still uploading. Press x again to stop and remove it.", "yellow")
+                self.note = Toned("This is still uploading. Press X again to stop and remove it.", "yellow")
             else:
                 uploads.remove(item)
         elif value == "c":
@@ -2526,24 +2536,25 @@ class Browser:
             ]
         path = Path(item["path"])
         copy = "new copies marked (2)" if path.is_dir() else f'"{path.stem} (2){path.suffix}"'
-        choices = [("y", "Keep both. Yours will be saved as a numbered copy.")]
+        choices = [("copy", "Keep both. Yours will be saved as a numbered copy.")]
         if differs:
-            choices.append(("r", "Replace the version in Drive with yours."))
-        choices.append(("n", "Decide later."))
+            choices.append(("replace", "Replace the version in Drive with yours."))
+        choices.append(("", "Decide later."))
         scope = f"Your choice also applies to {len(others)} more with the same problem." if others else ""
-        lines = ["What would you like to do? Click an option or press its letter.", scope]
+        lines = ["What would you like to do? Click an option or press its number.", scope]
         rows = {}
-        for letter, text in choices:
-            rows[len(lines) + 1] = letter
+        for number, (action, text) in enumerate(choices, start=1):
+            rows[len(lines) + 1] = str(number)
             shown = f"\033[4m{text}\033[24m"
-            lines.append(f"{letter}  {paint(shown, 'yellow') if letter == 'r' else shown}")
+            lines.append(f"{number}  {paint(shown, 'red') if action == 'replace' else shown}")
         width = max(20, shutil.get_terminal_size().columns - 1)
         lines.append("")
-        lines += wrap(item["detail"].replace(" Press r to choose.", ""), width)
+        lines += wrap(item["detail"].replace(" Press R to choose.", "").replace(" Press r to choose.", ""), width)
         lines += wrap(f"If you keep both, yours will be saved as {copy}.", width)
         while True:
             kind, value, clicked = self.answer(lines, lambda _column, row: rows.get(row, ""))
-            choice = {"y": "copy", "r": "replace" if differs else ""}.get(value, "") if kind == "key" else ""
+            actions = {str(number): action for number, (action, _text) in enumerate(choices, start=1)}
+            choice = actions.get(value, "") if kind == "key" else ""
             if not choice or not (clicked or self.keyboard.idle(0.1)):
                 return
             if choice == "copy" or self.sure_to_replace([item, *others]):
@@ -2566,16 +2577,19 @@ class Browser:
         return kind, value, False
 
     def sure_to_replace(self, items: list) -> bool:
-        """Only y replaces. n or Esc goes back. Every other key, r included, does nothing."""
+        """Only Y replaces. N or Esc goes back. Every other key does nothing."""
         targets = [target for each in items for target in each.get("targets") or ()]
         if len(targets) == 1:
-            name = Path(targets[0].rsplit("|", 2)[0]).name  # a file name may hold "|"
+            name = printable(Path(targets[0].rsplit("|", 2)[0]).name)  # a file name may hold "|"
             question = f'Replace "{name}" in Drive with yours?'
         else:
             question = f"Replace {len(targets)} files in Drive with yours?"
         width = max(24, shutil.get_terminal_size().columns - 1)
-        yes, no, gap = "y replace", "n cancel", "    "
+        yes, no, gap = "Y replace", "N cancel", "    "
         lines, before = wrap(question, width), ""
+        room = max(1, shutil.get_terminal_size().lines - 3)  # the two answers must stay on screen
+        if len(lines) > room:
+            lines = [*lines[: room - 1], lines[room - 1][: width - 1] + "…"]
         if len(lines) == 1 and columns(question + gap + yes + gap + no) <= width:
             before, lines = question + gap, []
         else:
@@ -2586,7 +2600,7 @@ class Browser:
         places = {"y": range(start + 1, start + len(yes) + 1),
                   "n": range(start + len(yes + gap) + 1, start + len(yes + gap + no) + 1)}
         lines.append(f"{before}\033[4m{yes}\033[24m{gap}\033[4m{no}\033[24m")
-        lines = [paint(line, "yellow") for line in lines]
+        lines = [paint(line, "red") for line in lines]
 
         def clicked_key(column: int, at: int) -> str:
             return next((key for key, span in places.items() if at == row and column in span), "")
@@ -2598,9 +2612,9 @@ class Browser:
                 return False
             if kind != "key" or not (clicked or self.keyboard.idle(0.1)):
                 continue
-            if value == "y":
+            if value in ("y", "Y"):
                 return True
-            if value in ("n", "ESC"):
+            if value in ("n", "N", "ESC"):
                 return False
 
     def account_menu(self) -> None:
@@ -2608,14 +2622,14 @@ class Browser:
         uploads = self.uploads
         with uploads.lock:
             if uploads.current:
-                self.note = Toned("Pause your uploads first: press p, then s.", "yellow")
+                self.note = Toned("Pause your uploads first: press P, then S.", "yellow")
                 return
             uploads.frozen = True
             unfinished = sum(item["status"] != "done" for item in uploads.items)
         try:
             screen(
                 [f"Signed in as \033[1;36m{self.account}\033[0m", "",
-                 "s  switch accounts", "o  sign out and quit", "n  stay signed in", "",
+                 "S  switch accounts", "O  sign out and quit", "N  stay signed in", "",
                  *painted(Toned(
                      f"Signing out or switching to a different account clears your uploads list ({unfinished} unfinished), your upload folder choice and any upload progress. Your files on this computer and in Drive aren't deleted.", "yellow"),
                      shutil.get_terminal_size().columns - 1,
@@ -2623,6 +2637,7 @@ class Browser:
             )
             self.keyboard.discard_keys()
             kind, value = self.keyboard.next_action()
+            value = value.lower() if len(value) == 1 else value
             if kind != "key" or value not in ("s", "o") or not self.keyboard.idle(0.1):
                 return
             if value == "o":
@@ -2640,7 +2655,7 @@ class Browser:
         self.keyboard.discard_keys()
 
         def cancelled() -> bool:
-            return self.keyboard.wait(0) and self.keyboard.next()[1] in ("ESC", "q", "QUIT")
+            return self.keyboard.wait(0) and self.keyboard.next()[1] in ("ESC", "q", "Q", "QUIT")
 
         try:
             token = sign_in(load_client(), cancelled)
@@ -2671,7 +2686,7 @@ class Browser:
         while True:
             width = max(20, shutil.get_terminal_size().columns - 1)
             sizes = [tree_size(path) for path in paths]
-            lines = ["\033[1mUpload these?\033[0m    y upload    n cancel", ""]
+            lines = ["\033[1mUpload these?\033[0m    Y upload    N cancel", ""]
             into = wrap(self.location(), width - 6)
             lines.append(f"To: \033[1;36m{into[0]}\033[0m")
             lines += [f"    \033[1;36m{part}\033[0m" for part in into[1:]]
@@ -2694,7 +2709,7 @@ class Browser:
                 paths += [path for path in dropped_paths(value) if path not in paths]
             elif value in ("y", "Y") and self.keyboard.idle(0.1):
                 return True
-            elif value in ("n", "N", "ESC", "q", "QUIT"):
+            elif value in ("n", "N", "ESC", "q", "Q", "QUIT"):
                 return False
 
     def enqueue(self, paths: list) -> None:
@@ -2758,10 +2773,10 @@ class Browser:
                 self.enqueue(paths)
             return True
         self.note = ""
-        if value == "QUIT" or (value == "q" and not self.typed and (self.ready or not self.searching)):
-            if self.uploads.current and not self.quit_asked and value == "q":
+        if value == "QUIT" or (value in ("q", "Q") and not self.typed and (self.ready or not self.searching)):
+            if self.uploads.current and not self.quit_asked and value in ("q", "Q"):
                 self.quit_asked = True
-                self.note = Toned("Still uploading. Press q again to quit. You can finish next time.", "yellow")
+                self.note = Toned("Still uploading. Press Q again to quit. You can finish next time.", "yellow")
                 return True
             return False
         self.quit_asked = False
@@ -2779,14 +2794,14 @@ class Browser:
                 self.queue_key(value)
             return not self.signed_out
         if value in ("/", "'") and not self.searching:
-            if value == "/" and self.keyboard.idle(0.05):  # a drop follows at once; typing does not
+            if value == "/" and not self.text_follows():  # a drop brings the rest at once
                 self.searching = True
                 return True
             if self.stack:  # more is on its way: a file dropped on the folder list
                 self.ready = True
                 return self.collect(value, rows)
             return True
-        if value == "u" and not self.searching and self.stack:
+        if value in ("u", "U") and not self.searching and self.stack:
             self.ready = True
             return True
         if value == "UP":
@@ -2810,6 +2825,14 @@ class Browser:
         elif self.searching and len(value) == 1 and value.isprintable():
             self.search, self.index = self.search + value, 0
         return True
+
+    def text_follows(self) -> bool:
+        """Whether more text is arriving. Arrow keys and mouse reports do not count."""
+        if self.keyboard.idle(0.05):
+            return False
+        kind, value = event = self.keyboard.next()
+        self.keyboard.pending.insert(0, event)  # looked at, not used up
+        return kind in ("drop", "piece") or (kind == "key" and len(value) == 1 and value.isprintable())
 
     def collect(self, value: str, rows: list) -> bool:
         """Build up a path from single keys, and use it once it names something real."""
@@ -2849,9 +2872,9 @@ class Browser:
                     self.stack, self.index, self.note, self.ready = [], 0, scrub(str(exc)), False
                     continue
                 message = painted(Toned(scrub(str(exc)), "red"), shutil.get_terminal_size().columns - 1)
-                screen([*message, "", paint("Press any key to try again, ← to go back, or q to quit.", "red")])
+                screen([*message, "", paint("Press any key to try again, ← to go back, or Q to quit.", "red")])
                 _kind, value = self.keyboard.next_action()
-                if value in ("q", "QUIT"):
+                if value in ("q", "Q", "QUIT"):
                     return
                 if value in ("LEFT", "ESC") and self.stack:
                     self.stack.pop()
@@ -2930,7 +2953,7 @@ def command_start(_args, ready: bool = False) -> None:
     browser = Browser(auth, account, Keyboard(fd), uploads)
     browser.ready = ready
     if uploads.paused:
-        browser.note = Toned("Some uploads are paused. Press Tab, then p to resume all or Space for one.", "yellow")
+        browser.note = Toned("Some uploads are paused. Press Tab, then P to resume all or Space for one.", "yellow")
     # own screen, bracketed paste, no cursor, clicks reported
     eprint("\033[?1049h\033[?2004h\033[?25l\033[?1000h\033[?1006h\033[?7l", end="")
     try:
