@@ -1008,7 +1008,7 @@ def upload_one(
             how = "Press r to choose." if SINK else "Run again with --different copy (or replace)."
             said = (
                 f'The copy of "{path.name}" in Drive does not match yours. Keep your file.'
-                if recheck else f'Drive already has a different file named "{path.name}". Nothing was changed.'
+                if recheck else f'Drive already has a different file named "{path.name}". It was left unchanged.'
             )
             raise Clash(f"{said} {how}", recheck, (approval(path, parent_id, existing[0]["id"]),))
 
@@ -1599,7 +1599,7 @@ def sync_tree(
         if len(clashes) == 1:
             raise Clash(str(clashes[0]), failed_check, targets)
         how = "Press r to choose." if SINK else "Run again with --different copy (or replace)."
-        said = f"Drive already has different files with {len(clashes)} of these names. Nothing was replaced."
+        said = f"Drive already has different files with {len(clashes)} of these names. Those files were left unchanged."
         raise Clash(f"{said} {how}", failed_check, targets)
     if failures:
         raise SystemExit(f"{len(failures)} files did not upload.")
@@ -2079,7 +2079,7 @@ class Uploads:
                 why = "Some file names are already taken in Drive."
             else:
                 why = "Drive has a different file with this name."
-            state = f"not uploaded. {action}. {why}"
+            state = f"needs your answer. {action}. {why}"
         return f"{name}  ({human(item['size'])})  {state}"
 
 
@@ -2222,7 +2222,7 @@ class Browser:
             ended = [item for item in uploads.items if item["status"] in ("done", "failed")]
             for item in running + ended[-4:]:
                 color = status_color(item["status"])
-                action = "Press Tab, then r" if item.get("ask") and item["status"] == "failed" else ""
+                action = "Press Tab, select it, then r" if item.get("ask") and item["status"] == "failed" else ""
                 label = underline(uploads.line(item, action)[: width - 2], action)
                 below.append(f"  \033[{color}m{label}\033[0m" if color else f"  {label}")
         if uploads.holding:

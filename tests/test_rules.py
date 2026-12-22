@@ -318,7 +318,7 @@ class FolderScreen(Base):
         browser.draw_folders([], [], 100, 40)
         self.assertTrue(any("\033[32m" in line and "big.bin" in line for line in frames))
         self.assertTrue(any("\033[31m" in line and "other.bin" in line for line in frames))
-        self.assertTrue(any("\033[4mPress Tab, then r\033[24m" in line for line in frames))
+        self.assertTrue(any("\033[4mPress Tab, select it, then r\033[24m" in line for line in frames))
 
 
 class Tabs(Base):
