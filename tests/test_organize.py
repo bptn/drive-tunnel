@@ -1,10 +1,12 @@
 """The organizer plans renames and can put them back. No network and no real names."""
 
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import organize
@@ -91,6 +93,54 @@ class Plan(unittest.TestCase):
         self.assertEqual(rules["components"], ["Day1", "Mainstage"])
         self.assertNotIn("once", rules["locations"])
 
+    def test_a_year_folder_is_not_treated_as_a_camera_card(self):
+        self.folder("2024")
+        self.folder("2024_NORTHSTAR")
+        paths = self.names()
+        self.assertIn("2024", paths)
+        self.assertEqual(paths["2024"]["action"], "needs-decision")
+        self.assertEqual(paths["2024_NORTHSTAR"]["action"], "rename")
+        self.assertIn("Northstar", paths["2024_NORTHSTAR"]["new_name"])
+
+    def test_two_events_are_not_collapsed_to_the_longer_word(self):
+        self.folder("Northstar and Harbor 2024 Baycity")
+        item = self.names()["Northstar and Harbor 2024 Baycity"]
+        self.assertEqual(item["action"], "needs-decision")
+        self.assertEqual(item["new_name"], "")
+
+    def test_kind_word_does_not_replace_a_component(self):
+        rules = dict(RULES)
+        rules["components"] = ["Day1", "Mainstage", "RawFootage", "Edited"]
+        self.folder("Northstar 2024 Baycity Edited Day1")
+        plan = organize.build_plan(self.root, rules)
+        item = {row["path"]: row for row in plan["changes"]}["Northstar 2024 Baycity Edited Day1"]
+        self.assertEqual(item["new_name"], "Northstar_2024_Baycity_Video_Edited_Day1")
+
+    def test_a_mixed_subfolder_keeps_the_parent_untyped(self):
+        day = self.folder("Northstar 2024 Baycity/Day1", filename="clip.MOV")
+        (day / "face.JPG").write_bytes(b"still")
+        self.folder("Northstar 2024 Baycity/Day2", filename="talk.mp4")
+        item = self.names()["Northstar 2024 Baycity"]
+        self.assertEqual(item["new_name"], "Northstar_2024_Baycity")
+
+    def test_two_folders_that_would_share_a_name_are_skipped(self):
+        self.folder("Northstar 2024 Baycity/talks", filename="a.mp4")
+        self.folder("Northstar 2024 Baycity/more", filename="b.mp4")
+        rows = self.names()
+        self.assertEqual(rows["Northstar 2024 Baycity/talks"]["action"], "needs-decision")
+        self.assertEqual(rows["Northstar 2024 Baycity/more"]["action"], "needs-decision")
+
+    def test_case_only_rename_is_skipped(self):
+        self.folder("northstar_2024_baycity_video")
+        item = self.names()["northstar_2024_baycity_video"]
+        self.assertEqual(item["action"], "needs-decision")
+
+    def test_other_files_do_not_include_video(self):
+        self.folder("Northstar 2024 Baycity footage")
+        plan = organize.build_plan(self.root, RULES)
+        self.assertEqual(plan["counts"]["mov"], 1)
+        self.assertEqual(plan["counts"]["files"], 0)
+
 
 class Apply(unittest.TestCase):
     def test_rename_keeps_a_hidden_shortcut_and_undo_restores(self):
@@ -114,10 +164,53 @@ class Apply(unittest.TestCase):
             self.assertTrue(drive_note.read_text().startswith(f"{root.name}\n"))
             self.assertEqual(organize.count_media(root)["mov"], 1)
             record = json.loads((root / organize.UNDO_NAME).read_text())
+            if sys.platform == "darwin":
+                hidden = getattr(os, "UF_HIDDEN", 0x8000)
+                self.assertTrue(os.lstat(shortcut).st_flags & hidden)
+                self.assertFalse(os.lstat(new_folder).st_flags & hidden)
             organize.undo_actions(root, record["actions"])
             self.assertTrue(folder.is_dir())
             self.assertFalse(shortcut.is_symlink())
             self.assertTrue((folder / "clip.MOV").is_file())
+
+    def test_apply_leaves_zip_partials_and_ignores_old_shortcuts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "Northstar 2024 Baycity footage"
+            folder.mkdir()
+            (folder / "clip.MOV").write_bytes(b"frame")
+            (root / "clip.zip.partial").write_bytes(b"partial")
+            organize.apply_plan(root, organize.build_plan(root, RULES))
+            self.assertTrue((root / "clip.zip.partial").is_file())
+            again = {item["path"]: item for item in organize.build_plan(root, RULES)["changes"]}
+            self.assertNotIn("Northstar 2024 Baycity footage", again)
+
+    def test_a_failed_shortcut_puts_the_folder_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "Northstar 2024 Baycity footage"
+            folder.mkdir()
+            (folder / "clip.MOV").write_bytes(b"frame")
+            plan = organize.build_plan(root, RULES)
+            with mock.patch("organize.os.symlink", side_effect=OSError("no symlinks")):
+                with self.assertRaises(OSError):
+                    organize.apply_plan(root, plan)
+            self.assertTrue(folder.is_dir())
+            self.assertTrue((folder / "clip.MOV").is_file())
+            self.assertFalse((root / organize.UNDO_NAME).exists())
+            self.assertFalse((root / "Northstar_2024_Baycity_Video_RawFootage").exists())
+
+    def test_apply_refuses_when_an_undo_record_is_already_there(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "Northstar 2024 Baycity footage"
+            folder.mkdir()
+            (folder / "clip.MOV").write_bytes(b"frame")
+            plan = organize.build_plan(root, RULES)
+            (root / organize.UNDO_NAME).write_text("{}\n")
+            with self.assertRaises(SystemExit):
+                organize.apply_plan(root, plan)
+            self.assertTrue(folder.is_dir())
 
 
 if __name__ == "__main__":

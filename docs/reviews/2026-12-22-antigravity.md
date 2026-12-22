@@ -5,6 +5,10 @@ Branch: `organizer` at `e841e70`.
 Code under review: `d868a6c` and `e841e70`.
 Not a product change. Findings only.
 
+## Follow-up
+
+Issues 1–8 were fixed after this review. The "other files" count no longer includes MOV, MXF, and MP4. A note file is deleted on undo only when that folder is actually restored. Suggestions 10 and 11 are otherwise still open.
+
 ## Summary
 
 `python3 -m unittest tests.test_organize -v` passes (9 tests). No private names, client JSON, or tokens appear anywhere in `d868a6c` or `e841e70`. `plan` does not rename or delete user folders or footage (it writes only `.drive-tunnel-organize-plan.json`), and both `apply` and `undo` wait for `y` (defaulting to No and refusing non-TTY input without `--yes`). However, several serious bugs block merging: on macOS `hide()` follows symlinks and hides every renamed folder in Finder (leaving it hidden even after `undo`), `apply_plan` rollback misses an in-progress rename and leaves stale undo files, sibling target collisions and case-only renames are unhandled, `walk_dirs` treats old-name symlinks as real folders on subsequent runs, `CARD_NAME` silently skips year-named folders like `2024`, mixed-media detection can mislabel a top-level folder, `.zip.partial` deletion is undocumented and irreversible before the media-count check, and `boundary_find` silently picks one event or drops components on multi-match names.
