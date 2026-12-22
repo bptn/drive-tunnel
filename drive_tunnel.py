@@ -1680,6 +1680,8 @@ def split_input(data: bytes) -> tuple[list, bytes]:
                 break
             events.append(("drop", data[6:end].decode(errors="replace")))
             data = data[end + 6 :]
+        elif re.fullmatch(rb"\x1b\[<[0-9;]*", data):
+            break  # the rest of this mouse report has not arrived yet
         elif mouse := re.match(rb"\x1b\[<(\d+);(\d+);(\d+)([Mm])", data):
             button, column, row = (int(part) for part in mouse.groups()[:3])
             if button == 0 and mouse.group(4) == b"M":
@@ -1793,6 +1795,8 @@ def choose_in_finder() -> list:
 
 
 def screen(lines: list) -> None:
+    # Clicks are matched by row, so a frame must never scroll. Wrapping is switched off in the view.
+    lines = lines[: shutil.get_terminal_size().lines]
     frame = "\033[H" + "\033[K\n".join(lines) + "\033[K\033[J"
     if frame != getattr(LOCAL, "frame", None):
         LOCAL.frame = frame
@@ -2367,27 +2371,30 @@ class Browser:
             ]
         path = Path(item["path"])
         copy = "new copies marked (2)" if path.is_dir() else f'"{path.stem} (2){path.suffix}"'
-        lines = [item["detail"].replace(" Press r to choose.", ""), "", "Click a choice, or press its letter.", ""]
-        choices = [("y", f"Keep both. Upload yours as {copy}.")]
+        choices = [("y", "Keep both. Yours is saved as a numbered copy.")]
         if differs:
             choices.append(("r", "Replace what is in Drive with yours."))
         choices.append(("n", "Do nothing for now."))
-        width = shutil.get_terminal_size().columns
-        lines = [part for line in lines for part in (textwrap.wrap(line, max(20, width - 1)) or [""])]
+        lines = ["What do you want to do? Click a choice, or press its letter.", ""]
         rows = {}
         for letter, text in choices:
             rows[len(lines) + 1] = letter
-            lines.append(f"{letter}  \033[4m{text[: width - 4]}\033[24m")
+            lines.append(f"{letter}  \033[4m{text}\033[24m")
+        width = max(20, shutil.get_terminal_size().columns - 1)
+        lines.append("")
+        lines += textwrap.wrap(item["detail"].replace(" Press r to choose.", ""), width)
+        lines += textwrap.wrap(f"A copy would be named {copy}.", width)
         if others:
             lines += ["", f"Your answer also covers {len(others)} more like this."]
         screen(lines)
         while not self.keyboard.idle(0.3):  # a held or pasted key must not answer
             self.keyboard.next()
         kind, value = self.keyboard.next_action()
-        if kind == "click":
+        clicked = kind == "click"
+        if clicked:
             kind, value = "key", rows.get(int(value.split(";")[1]), "n")
         choice = {"y": "copy", "r": "replace" if differs else ""}.get(value, "") if kind == "key" else ""
-        if choice and self.keyboard.idle(0.1):
+        if choice and (clicked or self.keyboard.idle(0.1)):
             for each in [item, *others]:
                 uploads.retry(each, choice)
 
@@ -2461,7 +2468,9 @@ class Browser:
                     lines.append(f"  {path.name}  ({human(size)})")
             if len(paths) > 12:
                 lines.append(f"  and {len(paths) - 12} more")
-            lines += ["", f"Into: \033[1;36m{self.location()}\033[0m"]
+            into = textwrap.wrap(self.location(), max(20, shutil.get_terminal_size().columns - 8)) or [""]
+            lines += ["", f"Into: \033[1;36m{into[0]}\033[0m"]
+            lines += [f"      \033[1;36m{part}\033[0m" for part in into[1:]]
             if sent_last_day() + sum(size for _count, size in sizes) > DAILY_LIMIT:
                 lines.append("This passes today's 750 GB limit. Some items will wait.")
             lines += ["", "y upload    n cancel"]
@@ -2620,7 +2629,8 @@ class Browser:
                     # The saved folder was moved or deleted since last time.
                     self.stack, self.index, self.note, self.ready = [], 0, scrub(str(exc)), False
                     continue
-                screen([scrub(str(exc)), "", "Press any key to try again, Left to go up, q to quit."])
+                message = textwrap.wrap(scrub(str(exc)), max(20, shutil.get_terminal_size().columns - 1))
+                screen([*message, "", "Press any key to try again, Left to go up, q to quit."])
                 _kind, value = self.keyboard.next_action()
                 if value in ("q", "QUIT"):
                     return
@@ -2710,7 +2720,7 @@ def command_start(_args, ready: bool = False) -> None:
     if uploads.paused:
         browser.note = "Paused from last time. Press Tab, then Space for one file or p for all."
     # own screen, bracketed paste, no cursor, clicks reported
-    eprint("\033[?1049h\033[?2004h\033[?25l\033[?1000h\033[?1006h", end="")
+    eprint("\033[?1049h\033[?2004h\033[?25l\033[?1000h\033[?1006h\033[?7l", end="")
     try:
         tty.setcbreak(fd)
         SINK = uploads
@@ -2719,7 +2729,7 @@ def command_start(_args, ready: bool = False) -> None:
     finally:
         STOP.set()
         termios.tcsetattr(fd, termios.TCSADRAIN, saved)
-        eprint("\033[?1006l\033[?1000l\033[?25h\033[?2004l\033[?1049l", end="")
+        eprint("\033[?7h\033[?1006l\033[?1000l\033[?25h\033[?2004l\033[?1049l", end="")
         if uploads.current:
             eprint("Stopping the upload safely...")
         uploads.close()

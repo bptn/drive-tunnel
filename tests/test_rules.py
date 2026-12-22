@@ -362,6 +362,34 @@ class Mouse(Base):
         browser.handle("click", f"5;{row}", [])
         self.assertEqual((uploads.items[0]["status"], uploads.items[0]["conflict"]), ("waiting", "copy"))
 
+    def test_choices_keep_their_rows_and_a_release_does_not_cancel(self):
+        d = self.d
+        d.load_config, frames = lambda: {}, []
+        d.screen = lambda lines: frames.append(lines)
+        uploads = d.Uploads(None)
+        wide = self.file("\u6f22" * 60 + ".bin", b"1")
+        uploads.items = [self.queued(wide, status="failed", ask="differs", detail="y " * 300, targets=["t"])]
+
+        class Keys:
+            answered = False
+
+            def idle(self, seconds):
+                return not self.answered  # the release is waiting behind the click
+
+            def next_action(self):
+                self.answered = True
+                return "click", "3;3"
+
+        d.Browser(None, "a", Keys(), uploads).ask(uploads.items[0])
+        self.assertTrue(frames[-1][2].startswith("y  "))
+        self.assertTrue(frames[-1][3].startswith("r  "))
+        self.assertEqual(uploads.items[0]["conflict"], "copy")
+
+    def test_half_a_mouse_report_waits_for_the_rest(self):
+        events, tail = self.d.split_input(b"\x1b[<0;120;3")
+        self.assertEqual((events, tail), ([], b"\x1b[<0;120;3"))
+        self.assertEqual(self.d.split_input(tail + b"4M")[0], [("click", "120;34")])
+
     def test_tabs_can_be_clicked(self):
         d = self.d
         d.load_config = lambda: {}
