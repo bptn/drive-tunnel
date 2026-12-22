@@ -972,6 +972,11 @@ def check_session(session_uri: str, total: int):
             backoff(attempt)
 
 
+def file_state(stat) -> tuple:
+    """Which file this is and what it holds, as far as the disk can tell without reading it."""
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
 def copy_name(auth: Auth, path: Path, parent_id: str, total: int, local_md5: str) -> tuple[str, bool]:
     """'name (2).ext', or the next free number. True if that copy of this file is already there."""
     number = 2
@@ -1030,7 +1035,7 @@ def upload_one(
             SINK.progress = ""
         if any(item["md5Checksum"] == local_md5 for item in comparable):
             now = path.stat()  # edited while it was being read: the match says nothing about it now
-            if (now.st_size, now.st_mtime_ns) != (total, before.st_mtime_ns):
+            if file_state(now) != file_state(before):
                 raise SystemExit(f"{path.name} changed while it was being checked. Upload it again.")
             if SINK:
                 SINK.verified.add(str(path))
@@ -1054,7 +1059,7 @@ def upload_one(
             name, there = copy_name(auth, path, parent_id, total, local_md5)
             if there:
                 now = path.stat()
-                if (now.st_size, now.st_mtime_ns) != (total, before.st_mtime_ns):
+                if file_state(now) != file_state(before):
                     raise SystemExit(f"{path.name} changed while it was being checked. Upload it again.")
                 if SINK:
                     SINK.copied.append(name)
@@ -1123,7 +1128,7 @@ def upload_one(
     after = path.stat()
     if after.st_size != total:
         raise SystemExit(f"{path.name} changed while it was uploading. Upload it again.")
-    if after.st_mtime_ns != before.st_mtime_ns:
+    if file_state(after) != file_state(before):
         # Only the date may have been touched. Reading the file again settles it.
         fresh = Hasher(path)
         if hasher:
@@ -1867,6 +1872,16 @@ def columns(text: str) -> int:
     )
 
 
+def clip(text: str, width: int) -> str:
+    """As much of the text as fits in this many columns."""
+    used = 0
+    for index, char in enumerate(text):
+        used += columns(char)
+        if used > width:
+            return text[:index]
+    return text
+
+
 def wrap(text: str, width: int) -> list:
     """Break text into rows no wider than the window. Breaks at spaces, or inside a very long word."""
     rows = [""]
@@ -2216,9 +2231,10 @@ class Uploads:
             self.thread.join()  # the window lock is held until nothing can send or save
 
     def summary(self) -> str:
-        count = {status: sum(item["status"] == status for item in self.items)
-                 for status in ("uploading", "waiting", "paused", "done", "failed")}
-        review = sum(needs_choice(item) for item in self.items)
+        with self.lock:  # both counts from the same moment
+            count = {status: sum(item["status"] == status for item in self.items)
+                     for status in ("uploading", "waiting", "paused", "done", "failed")}
+            review = sum(needs_choice(item) for item in self.items)
         count["failed"] -= review
         count["to review"] = review
         text = ", ".join(f"{number} {status}" for status, number in count.items() if number) or "none yet"
@@ -2256,13 +2272,13 @@ class Uploads:
         text, color = self.line(item), self.color_of(item)
         marker = f"  ({human(item['size'])})  "
         name, _, state = text.partition(marker)
-        if not needs_choice(item) and len(text) > width and len(name) > 12:
+        if not needs_choice(item) and columns(text) > width and len(name) > 12:
             # Shorten the file name before the message: the message is what matters.
-            keep = max(11, len(name) - (len(text) - width) - 1)
-            text = f"{name[:keep]}…{marker}{state}"
+            keep = max(11, width - columns(marker + state) - 1)
+            text = f"{clip(name, keep)}…{marker}{state}"
         start = text.find(marker) + len(marker)
         if not needs_choice(item) or item is self.current:
-            text = text[:width]
+            text = clip(text, width)
             return [text[:start] + paint(text[start:], color)]
         # Non-breaking spaces keep the words to click together on one row.
         whole = text.replace(VIEW_OPTIONS, VIEW_OPTIONS.replace(" ", "\xa0"))
@@ -2581,26 +2597,24 @@ class Browser:
         targets = [target for each in items for target in each.get("targets") or ()]
         if len(targets) == 1:
             name = printable(Path(targets[0].rsplit("|", 2)[0]).name)  # a file name may hold "|"
-            question = f'Replace "{name}" in Drive with yours?'
+            question = f'Are you sure you want to replace "{name}" in Drive with yours?'
         else:
-            question = f"Replace {len(targets)} files in Drive with yours?"
+            question = f"Are you sure you want to replace {len(targets)} files in Drive with yours?"
         width = max(24, shutil.get_terminal_size().columns - 1)
-        yes, no, gap = "Y replace", "N cancel", "    "
-        lines, before = wrap(question, width), ""
+        yes, no, gap = "Y yes", "N no", "    "
+        lines = wrap(question, width)
         room = max(1, shutil.get_terminal_size().lines - 3)  # the two answers must stay on screen
         if len(lines) > room:
-            lines = [*lines[: room - 1], lines[room - 1][: width - 1] + "…"]
-        if len(lines) == 1 and columns(question + gap + yes + gap + no) <= width:
-            before, lines = question + gap, []
-        else:
+            lines = [*lines[: room - 1], clip(lines[room - 1], width - 1) + "…"]
+        # The answers have a row to themselves: how wide a terminal draws a file name is not
+        # certain, and it must never move "Y yes" under a click meant for "N no".
+        lines.append("")
+        if len(lines) == 3:  # "Replace" was chosen on row 4: a double click must not land here
             lines.append("")
-            if len(lines) == 3:  # "Replace" was chosen on row 4: a double click must not land here
-                lines.append("")
-        row, start = len(lines) + 1, columns(before)
-        places = {"y": range(start + 1, start + len(yes) + 1),
-                  "n": range(start + len(yes + gap) + 1, start + len(yes + gap + no) + 1)}
-        lines.append(f"{before}\033[4m{yes}\033[24m{gap}\033[4m{no}\033[24m")
-        lines = [paint(line, "red") for line in lines]
+        row = len(lines) + 1
+        places = {"y": range(1, len(yes) + 1),
+                  "n": range(len(yes + gap) + 1, len(yes + gap + no) + 1)}
+        lines.append(f"\033[4m{yes}\033[24m{gap}\033[4m{no}\033[24m")
 
         def clicked_key(column: int, at: int) -> str:
             return next((key for key, span in places.items() if at == row and column in span), "")
@@ -2793,14 +2807,21 @@ class Browser:
             else:
                 self.queue_key(value)
             return not self.signed_out
-        if value in ("/", "'") and not self.searching:
-            if value == "/" and not self.text_follows():  # a drop brings the rest at once
-                self.searching = True
+        if value in ("/", "'"):  # a drop brings the rest at once
+            # While searching, an apostrophe is part of a name unless a path starts right after it.
+            if self.text_follows("/" if value == "'" and self.searching else ""):
+                if self.stack:  # a file dropped on the folder list
+                    self.ready, self.search, self.searching, self.index = True, "", False, 0
+                    return self.collect(value, rows)
+                if not self.searching:
+                    return True
+            elif not self.searching:
+                if value == "/":
+                    self.searching = True
+                elif self.stack:
+                    self.ready = True
+                    return self.collect(value, rows)
                 return True
-            if self.stack:  # more is on its way: a file dropped on the folder list
-                self.ready = True
-                return self.collect(value, rows)
-            return True
         if value in ("u", "U") and not self.searching and self.stack:
             self.ready = True
             return True
@@ -2826,12 +2847,14 @@ class Browser:
             self.search, self.index = self.search + value, 0
         return True
 
-    def text_follows(self) -> bool:
+    def text_follows(self, first: str = "") -> bool:
         """Whether more text is arriving. Arrow keys and mouse reports do not count."""
         if self.keyboard.idle(0.05):
             return False
         kind, value = event = self.keyboard.next()
         self.keyboard.pending.insert(0, event)  # looked at, not used up
+        if first:
+            return kind in ("drop", "piece", "key") and value.startswith(first)
         return kind in ("drop", "piece") or (kind == "key" and len(value) == 1 and value.isprintable())
 
     def collect(self, value: str, rows: list) -> bool:

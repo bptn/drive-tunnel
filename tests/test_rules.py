@@ -352,9 +352,10 @@ class Replacing(Base):
         os.environ["COLUMNS"] = "100"
         self.addCleanup(os.environ.pop, "COLUMNS", None)
         click = lambda column, row: ("click", f"{column};{row}")
-        # the question and both answers share row 1: 'Replace "big.bin" in Drive with yours?    y replace'
+        # row 1 is the question; 'Y yes    N no' is row 3, on its own
         self.assertEqual(self.answer(("key", "2"), click(3, 1), click(3, 4), ("key", "n"), ("key", "3")), "failed")
-        self.assertEqual(self.answer(("key", "2"), click(45, 1)), "waiting")
+        self.assertEqual(self.answer(("key", "2"), click(45, 3), click(11, 3), ("key", "3")), "failed")
+        self.assertEqual(self.answer(("key", "2"), click(3, 3)), "waiting")
 
     def test_only_y_confirms(self):
         self.assertEqual(self.answer(("key", "2"), ("key", "\n"), ("key", " "), ("key", "y")), "waiting")
@@ -508,6 +509,64 @@ class Layout(Base):
         browser.stack = [{"id": "f", "name": "Drive"}]
         browser.handle("key", "/", [])
         self.assertEqual((browser.searching, browser.ready, Keys.pending), (True, False, [("key", "DOWN")]))
+
+
+class SecondLook(Base):
+    def keys(self, *events):
+        class Keys:
+            pending = list(events)
+
+            def idle(self, seconds):
+                return not self.pending
+
+            def next(self):
+                return self.pending.pop(0)
+
+        return Keys()
+
+    def searching(self, *after):
+        d = self.d
+        d.load_config = lambda: {}
+        browser = d.Browser(None, "a", self.keys(*after), d.Uploads(None))
+        browser.stack, browser.searching = [{"id": "f", "name": "Drive"}], True
+        return browser
+
+    def test_a_path_typed_out_while_searching_is_a_drop(self):
+        for first, after in (("/", "U"), ("'", "/")):
+            browser = self.searching(("key", after))
+            browser.handle("key", first, [])
+            self.assertEqual((browser.ready, browser.searching, browser.typed), (True, False, first), first)
+
+    def test_an_apostrophe_in_a_search_stays_in_the_search(self):
+        browser = self.searching(("key", "s"))
+        browser.handle("key", "'", [])
+        self.assertEqual((browser.ready, browser.search), (False, "'"))
+
+    def test_a_swapped_file_of_the_same_size_and_date_is_not_called_a_match(self):
+        d = self.d
+        match = self.drive_copy(self.big.read_bytes())
+        real = d.md5_file
+
+        def swapped(path):
+            digest, old = real(path), path.stat()
+            other = self.file("other.bin", b"z" * old.st_size)
+            os.utime(other, ns=(old.st_atime_ns, old.st_mtime_ns))
+            os.replace(other, path)
+            return digest
+
+        d.md5_file = swapped
+        with self.assertRaises(SystemExit):
+            self.upload([match])
+
+    def test_a_wide_name_leaves_room_for_the_warning(self):
+        d = self.d
+        os.environ["NO_COLOR"] = "1"
+        self.addCleanup(os.environ.pop, "NO_COLOR", None)
+        uploads = d.Uploads(None)
+        item = self.queued(self.file("\u6f22" * 40 + ".bin", b"1"), status="done", detail="contents not checked")
+        row = uploads.rows_for(item, 60)[0]
+        self.assertLessEqual(d.columns(row), 60)
+        self.assertIn("contents not checked", row)
 
 
 class Searching(Base):

@@ -37,7 +37,7 @@ Everything is in `drive_tunnel.py`.
 ## Behavior to know about
 
 - A file already on Drive is skipped only after its MD5 matches. If it cannot be compared (no checksum, or `--no-verify`), a same-size file is skipped and the screen says it was not checked. Different contents are a `Clash`, even at the same size.
-- Replacing from the view takes `R` on the queue row, `2` on the choice screen, then `Y` on a second screen. No other key confirms. Keys are shown as capitals and work in either case.
+- Replacing from the view takes `R` on the queue row, `2` on the choice screen, then `Y` on a second screen. No other key confirms. Keys are shown as capitals and work in either case. The answers have a row of their own, so a file name can never move what a click confirms.
 - A same-named file with different contents is never touched without asking (`Clash`): copy, replace or leave. After a failed check, replace is not offered.
 - Search starts with `/`; a `/` followed at once by more text is a dropped path.
 - `U`, `Q`, `Tab`, search and drag-and-drop share one keyboard handler, so test them together.
