@@ -927,16 +927,20 @@ def upload_one(
         item for item in existing if not item.get("mimeType", "").startswith("application/vnd.google-apps.")
     ]
     same = [item for item in existing if int(item.get("size", -1)) == total]
-    if same and recheck:  # an earlier check failed, so the size alone is not enough
+    if existing and recheck:  # an earlier check failed: look only, never overwrite
         local = md5_file(path)
-        if any(item.get("md5Checksum") == local for item in same):
+        if any(item.get("md5Checksum") == local for item in existing):
             if SINK:
                 SINK.verified.add(str(path))
             say(f"Verified {path.name}: size and MD5 match.")
             progress.set(path, total)
             return "skipped"
-        existing = same  # replace the copy that does not match
-    elif same:
+        raise doubted(
+            path,
+            f"{path.name} is in Drive but does not match. Rename or remove the Drive copy, then press r. "
+            "Do not delete the local file."
+        )
+    if same:
         say(f"Already on Drive, same size, skipped: {path.name}")
         progress.set(path, total)
         return "skipped"
@@ -1764,8 +1768,9 @@ class Uploads:
         try:
             if path.is_dir():
                 need = item.get("need", 1)  # each file is budgeted as the folder uploads
-                if "need_file" in item:
-                    blocked = Path(item["need_file"])
+                name = item.get("need_file")  # read once: resuming clears it from another thread
+                if name:
+                    blocked = Path(name)
                     need = min(need, blocked.stat().st_size) if blocked.is_file() else 1
                 return room_at(need)
             size = path.stat().st_size
