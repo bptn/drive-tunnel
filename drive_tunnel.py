@@ -378,7 +378,7 @@ def paged_files(auth: Auth, query: str) -> list:
         url = f"{API}/files?{urllib.parse.urlencode(params)}"
         status, _headers, payload = auth.call(url)
         if status != 200:
-            raise SystemExit(explain_google_error(status, payload))
+            raise GoogleError(status, payload)
         data = json.loads(payload.decode() or "{}")
         files.extend(data.get("files", []))
         page = data.get("nextPageToken") or ""
@@ -489,6 +489,12 @@ def start_session(auth: Auth, path: Path, parent_id: str, file_id: str | None) -
     if not location:
         raise SystemExit("Google did not return an upload session.")
     return google_url(location)
+
+
+class GoogleError(SystemExit):
+    def __init__(self, status: int, payload: bytes):
+        super().__init__(explain_google_error(status, payload))
+        self.status = status
 
 
 class SessionExpired(Exception):
@@ -633,7 +639,8 @@ def send_rest(session_uri: str, path: Path, start: int, total: int, hasher, prog
     try:
         conn.putrequest("PUT", target, skip_accept_encoding=True)
         conn.putheader("Content-Length", str(total - start))
-        conn.putheader("Content-Range", f"bytes {start}-{total - 1}/{total}")
+        if total:  # an empty file has no valid range to name
+            conn.putheader("Content-Range", f"bytes {start}-{total - 1}/{total}")
         conn.endheaders()
         sent = start
         for block in read_ahead(path, start, total, hasher):
@@ -653,18 +660,18 @@ def stream_file(session_uri: str, path: Path, total: int, already: int, hasher=N
     position = already
     best = already
     attempt = 0
-    ask_first = total == 0
+    ask_first = False
     while True:
         if STOP.is_set():
             raise KeyboardInterrupt
         try:
-            if ask_first or position >= total:
+            if ask_first or (total and position >= total):
                 position, finished = query_session(session_uri, total)
                 ask_first = False
                 if finished is not None:
                     progress.set(path, total)
                     return finished
-                if position >= total:
+                if total and position >= total:
                     raise OSError("Google has every byte but has not finished the file")
                 continue
             if hasher:
@@ -738,6 +745,17 @@ def skipped_name(name: str) -> bool:
     return name == ".DS_Store" or name.startswith("._") or name.endswith(".zip.partial")
 
 
+def check_session(session_uri: str, total: int):
+    """query_session, waiting out rate limits, server errors and dropped connections."""
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            return query_session(session_uri, total)
+        except (OSError, http.client.HTTPException) as exc:
+            if attempt == MAX_ATTEMPTS or STOP.is_set():
+                raise SystemExit(f"Network error talking to Google: {scrub(str(exc))}") from exc
+            backoff(attempt)
+
+
 def upload_one(
     auth: Auth,
     path: Path,
@@ -779,14 +797,12 @@ def upload_one(
     finished = None
     if session_uri:
         try:
-            already, finished = query_session(google_url(session_uri), total)
+            already, finished = check_session(google_url(session_uri), total)
             if finished is None:
                 say(f"Continuing {path.name} at {human(already)}")
         except SessionExpired:
             session_uri = None
             drop_session(key)
-        except (OSError, http.client.HTTPException) as exc:
-            raise SystemExit(f"Network error talking to Google: {scrub(str(exc))}") from exc
 
     if finished is None:
         for restart in (False, True):
@@ -806,8 +822,19 @@ def upload_one(
     progress.set(path, total)
     drop_session(key)
     after = path.stat()
-    if (after.st_size, after.st_mtime_ns) != (total, before.st_mtime_ns):
-        raise SystemExit(f"{path.name} changed while it was being uploaded. Run the command again.")
+    if after.st_size != total:
+        raise SystemExit(f"{path.name} changed while it was being uploaded. Upload it again.")
+    if after.st_mtime_ns != before.st_mtime_ns:
+        # Only the date may have been touched. Reading the file again settles it.
+        fresh = Hasher(path)
+        if hasher:
+            fresh.catch_up(total)
+        if not hasher or fresh.digest.digest() != hasher.digest.digest():
+            raise SystemExit(
+                f"{path.name} may have changed while it was being uploaded, so the Drive copy may not match. "
+                "Uploading again would skip it because the size is the same. "
+                "Rename or remove the copy in Drive first. Do not delete the local file."
+            )
     if hasher:
         hasher.catch_up(total)
         verify_remote(auth, finished.get("id", ""), path, total, hasher.digest.hexdigest())
@@ -1301,6 +1328,16 @@ class Keyboard:
         self.pending: list = []
         self.tail = b""
 
+    def discard_keys(self) -> None:
+        """Forget keys typed before now. Dropped files are kept."""
+        self.pending = [event for event in self.pending if event[0] == "drop"]
+        try:
+            import termios
+
+            termios.tcflush(self.fd, termios.TCIFLUSH)
+        except (ImportError, OSError, termios.error):
+            pass
+
     def next(self) -> tuple[str, str]:
         while not self.pending:
             data = os.read(self.fd, 65536)
@@ -1403,6 +1440,7 @@ class Browser:
                 lines.append(f"  and {len(paths) - 12} more")
             lines += ["", f"Into: \033[1;36m{self.location()}\033[0m", "", "y upload    n cancel"]
             screen(lines)
+            self.keyboard.discard_keys()
             kind, value = self.keyboard.next()
             if kind == "drop":
                 paths += [path for path in dropped_paths(value) if path not in paths]
@@ -1496,10 +1534,17 @@ class Browser:
                 if not self.handle(*self.keyboard.next(), rows, cooked, raw):
                     return
             except (SystemExit, OSError) as exc:
-                if not self.stack:
-                    raise
-                # A saved folder may have been moved or deleted since last time.
-                self.stack, self.index, self.note, self.ready = [], 0, scrub(str(exc)), False
+                if isinstance(exc, GoogleError) and exc.status == 404 and self.stack:
+                    # The saved folder was moved or deleted since last time.
+                    self.stack, self.index, self.note, self.ready = [], 0, scrub(str(exc)), False
+                    continue
+                screen([scrub(str(exc)), "", "Press any key to try again, Left to go up, q to quit."])
+                _kind, value = self.keyboard.next()
+                if value in ("q", "QUIT"):
+                    return
+                if value in ("LEFT", "ESC") and self.stack:
+                    self.stack.pop()
+                    self.index, self.ready = 0, False
 
 
 def upload_dropped(auth: Auth, parent_id: str, path: Path) -> None:
@@ -1589,7 +1634,7 @@ def command_selftest(_args) -> None:
         def do_PUT(self):
             length = int(self.headers.get("Content-Length", "0"))
             content_range = self.headers.get("Content-Range", "")
-            if not content_range.startswith("bytes */"):
+            if content_range and not content_range.startswith("bytes */"):
                 assert int(content_range.split(" ")[1].split("-")[0]) == len(Handler.received)
                 if Handler.drop:  # cut the line part way through the first send
                     Handler.drop = False
@@ -1597,7 +1642,7 @@ def command_selftest(_args) -> None:
                     self.close_connection = True
                     return
                 Handler.received += self.rfile.read(length)
-            if len(Handler.received) == Handler.total:
+            if len(Handler.received) == Handler.total and (Handler.total or not content_range):
                 self.reply(200, {"Content-Type": "application/json"}, b'{"id": "ok"}')
             elif Handler.received:
                 self.reply(308, {"Range": f"bytes=0-{len(Handler.received) - 1}"})
