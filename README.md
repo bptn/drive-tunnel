@@ -11,7 +11,7 @@ This is the tool for a repeated job: a contractor drive comes back, the files ar
 - Signs in with OAuth 2.0 and keeps that sign-in on the computer.
 - Opens a keyboard browser for the shared drive: up and down to move, Enter to open, Escape to go back, type to search, `u` to use the folder you are in.
 - Remembers that folder. Changing it is the same command again.
-- Uploads one file, or a whole folder tree, by reading the source disk and sending chunks to Google.
+- Uploads one file, or a whole folder tree, by reading the source disk and streaming it to Google. A folder upload sends four files at once.
 - Skips a file that is already on Drive at the same size.
 - Continues a file if the network drops.
 - Checks the size and MD5 after a file finishes.
@@ -23,13 +23,28 @@ It is not a VPN, and it does not mount Drive as a disk. "Tunnel" here means the 
 
 The Google Drive website and the Drive desktop app are a poor fit for this job. The website throws away a failed multi-hour upload. The desktop app copies the file onto the internal disk first, which fails when that disk is too small.
 
+## How sign-in works
+
+OAuth 2.0 for desktop apps, with PKCE. `auth` takes the Desktop client JSON from the organization's Google Cloud project and opens the browser. Google sends the reply to a temporary address on this computer. The client details and a refresh token are saved in a folder only your user can read, so later runs do not ask again. Each person signs in as themselves and gets only their own Drive access.
+
 ## Documentation
 
+- [History and roadmap](docs/roadmap.md): what changed, team use, and what is planned.
 - [Setup on the work computer](docs/setup.md) is the step-by-step, with why each step exists.
 - [Security](docs/security.md) is what the tool protects and what it cannot.
 - [Resume notes](docs/resume.md) is a project blurb and bullets with no employer material in them.
 
 ## Use
+
+On a Mac that is already signed in ([setup](docs/setup.md), once), double-click **Drive Tunnel.command**, or run `python3 drive_tunnel.py`. It opens a full-screen view:
+
+1. Move with the arrow keys. Right or Enter opens a folder, Left or Esc goes back, typing searches.
+2. Press `u` in the folder you want, then drag a file or folder from Finder into the window.
+3. Check the list and destination, then press `y`.
+
+A dragged folder arrives in Drive as a folder of the same name. The view reopens in the last folder you uploaded to.
+
+The commands below do the same jobs by hand. Unlike dragging, `sync` uploads what is inside a folder, not the folder itself.
 
 ```bash
 python3 drive_tunnel.py auth --client ~/Downloads/client_secret.json
@@ -39,7 +54,11 @@ python3 drive_tunnel.py sync "/Volumes/SSD/Event_Folder"
 python3 drive_tunnel.py logout
 ```
 
-`put` and `sync` print the destination and ask before sending. Add `--yes` only when you have already read that line. Add `--no-verify` to skip the MD5 pass on a file you are in a hurry to finish. Leave the check on when the file is the only copy.
+`put` and `sync` print the destination and ask before sending. Add `--yes` only when you have already read that line. The MD5 is computed while the file uploads, so the check does not read the disk a second time (a resumed file re-reads only the part already sent). `--no-verify` turns it off.
+
+## Speed
+
+Your upload bandwidth and the source disk set the ceiling. One file travels over one connection, because Drive accepts a file's bytes only in order. A folder of many files goes faster with more at once: `sync` defaults to `--jobs 4`, up to 16. Google caps each user at 750 GB per 24 hours regardless of speed.
 
 Run the same `put` or `sync` command again after a failure. Do not start a second upload by hand.
 

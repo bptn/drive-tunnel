@@ -9,7 +9,7 @@ The Drive API on the Standard tier does not add a Cloud bill. You do not need to
 Why: the work computer should run this copy, not a zip of unknown origin.
 
 ```bash
-git clone https://github.com/KazeemJr/drive-tunnel.git
+git clone https://github.com/bptn/drive-tunnel.git
 cd drive-tunnel
 python3 drive_tunnel.py selftest
 ```
@@ -80,7 +80,9 @@ python3 drive_tunnel.py dest
 - Enter opens the highlighted folder.
 - Escape goes back. At the drive list, Escape quits without changing the saved folder.
 - Type to search the folders on screen. Backspace edits the search.
-- `u` saves the folder you are currently inside and quits.
+- `u` saves the folder you are currently inside and opens the screen where you drag a file or folder in. Press `y` to upload it.
+
+After this first time, `python3 drive_tunnel.py` opens the same view. The commands in the next step do the same job by hand.
 
 ```bash
 python3 drive_tunnel.py dest show
@@ -103,6 +105,8 @@ The tool prints the file and the destination, then waits for `y`. Read that line
 ```bash
 python3 drive_tunnel.py sync "/Volumes/SSD/Event_Folder" --yes
 ```
+
+`sync` uploads four files at once. Use `--jobs 8` for many small files on a fast line, or `--jobs 1` to go one at a time.
 
 `--yes` is for when you have already checked `dest show`. A rerun skips files of the same size and continues a partial file.
 
