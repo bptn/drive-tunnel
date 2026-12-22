@@ -23,7 +23,7 @@ python3 organize.py undo /Volumes/SSD
 
 `plan` prints every rename and writes `.drive-tunnel-organize-plan.json` on that disk. Folders it cannot name without guessing are listed as "needs a decision" and are not renamed. `apply` asks once, then renames only the rows that are ready. MOV, MXF, and MP4 counts are checked before and after. If they differ, the renames are undone.
 
-`undo` puts the folders back and removes the shortcuts and README files this tool added.
+Each renamed folder gets a note named for that folder, `Folder_Name_README.txt`. The drive gets one list named for the disk, `DriveName_Drive_README.txt`. Neither file is called README.txt. `undo` puts the folders back and removes the shortcuts and note files this tool added.
 
 ## What a name is made of
 

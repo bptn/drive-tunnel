@@ -106,7 +106,12 @@ class Apply(unittest.TestCase):
             self.assertTrue(new_folder.is_dir())
             self.assertTrue(shortcut.is_symlink())
             self.assertEqual(shortcut.resolve(), new_folder.resolve())
-            self.assertTrue((new_folder / "README.txt").is_file())
+            note = new_folder / "Northstar_2024_Baycity_Video_RawFootage_README.txt"
+            drive_note = root / f"{root.name}_Drive_README.txt"
+            self.assertTrue(note.is_file())
+            self.assertTrue(note.read_text().startswith("Northstar_2024_Baycity_Video_RawFootage\n"))
+            self.assertTrue(drive_note.is_file())
+            self.assertTrue(drive_note.read_text().startswith(f"{root.name}\n"))
             self.assertEqual(organize.count_media(root)["mov"], 1)
             record = json.loads((root / organize.UNDO_NAME).read_text())
             organize.undo_actions(root, record["actions"])

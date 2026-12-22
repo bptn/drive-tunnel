@@ -80,7 +80,7 @@ def count_media(root: Path) -> dict:
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [name for name in dirnames if name not in {".Trashes", ".Spotlight-V100", ".fseventsd"}]
         for name in filenames:
-            if name.lower() in SKIP_FILES or name.startswith("._") or name == "README.txt":
+            if name.lower() in SKIP_FILES or name.startswith("._") or name.endswith("_README.txt"):
                 continue
             counts["files"] += 1
             ext = Path(name).suffix.lower()
@@ -297,6 +297,21 @@ def render(plan: dict) -> str:
     return "\n".join(lines)
 
 
+def safe_label(name: str) -> str:
+    cleaned = re.sub(r"[^\w.-]+", "_", name.strip())
+    return cleaned.strip("._") or "Drive"
+
+
+def folder_note_name(folder_name: str) -> str:
+    """The note is named for the folder it sits in, so search finds that event."""
+    return f"{safe_label(folder_name)}_README.txt"
+
+
+def drive_note_name(root: Path) -> str:
+    """The drive list is named for the disk, not called README.txt."""
+    return f"{safe_label(root.name)}_Drive_README.txt"
+
+
 def readme_text(new_name: str, old_name: str, note: str) -> str:
     search = ", ".join(new_name.split("_"))
     return (
@@ -345,7 +360,8 @@ def apply_plan(root: Path, plan: dict) -> list:
             shortcut = source.parent / old_name
             os.symlink(item["new_name"], shortcut)
             hide(shortcut)
-            readme = target / "README.txt"
+            note_name = folder_note_name(item["new_name"])
+            readme = target / note_name
             created = not readme.exists()
             if created:
                 readme.write_text(readme_text(item["new_name"], old_name, item["note"]))
@@ -354,10 +370,10 @@ def apply_plan(root: Path, plan: dict) -> list:
                     "parent": source.parent.relative_to(root).as_posix(),
                     "old": old_name,
                     "new": item["new_name"],
-                    "readme": created,
+                    "readme": note_name if created else "",
                 }
             )
-            save_undo(root, done, False)
+            save_undo(root, done, "")
         for name in plan["partials"]:
             partial = root / name
             if partial.is_file():
@@ -368,7 +384,7 @@ def apply_plan(root: Path, plan: dict) -> list:
         if (before["mov"], before["mxf"], before["mp4"]) != (after["mov"], after["mxf"], after["mp4"]):
             undo_actions(root, list(reversed(done)))
             if root_readme:
-                (root / "README.txt").unlink(missing_ok=True)
+                (root / root_readme).unlink(missing_ok=True)
             raise SystemExit("Media counts changed. The renames were undone.")
         save_undo(root, done, root_readme)
     except Exception:
@@ -377,22 +393,24 @@ def apply_plan(root: Path, plan: dict) -> list:
     return done
 
 
-def write_root_readme(root: Path, plan: dict) -> bool:
-    readme = root / "README.txt"
+def write_root_readme(root: Path, plan: dict) -> str:
+    note_name = drive_note_name(root)
+    readme = root / note_name
     if readme.exists():
-        return False
+        return ""
+    label = root.name or "Drive"
     names = []
     for item in plan["changes"]:
         if item["path"].count("/") == 0 and item["new_name"] and item["action"] in {"rename", "keep"}:
             names.append(item["new_name"])
-    lines = ["Event folders", ""]
+    lines = [label, "Event folders on this drive.", ""]
     lines.extend(f"- {name}" for name in names)
     lines.append("")
     readme.write_text("\n".join(lines))
-    return True
+    return note_name
 
 
-def save_undo(root: Path, done: list, root_readme: bool) -> None:
+def save_undo(root: Path, done: list, root_readme: str) -> None:
     payload = {"actions": list(reversed(done)), "root_readme": root_readme}
     path = root / UNDO_NAME
     path.write_text(json.dumps(payload, indent=2) + "\n")
@@ -408,8 +426,9 @@ def undo_actions(root: Path, actions: list) -> None:
         old_path = parent / action["old"]
         if old_path.is_symlink():
             old_path.unlink()
-        readme = new_path / "README.txt"
-        if action.get("readme") and readme.is_file():
+        note_name = action.get("readme") or ""
+        readme = new_path / note_name if note_name else None
+        if readme is not None and readme.is_file():
             readme.unlink()
         if new_path.is_dir() and not old_path.exists():
             new_path.rename(old_path)
@@ -471,8 +490,9 @@ def command_undo(args) -> None:
     record = json.loads(undo_path.read_text())
     confirm("Put the renamed folders back? [y/N] ", args.yes)
     undo_actions(root, record["actions"])
-    if record.get("root_readme"):
-        (root / "README.txt").unlink(missing_ok=True)
+    root_note = record.get("root_readme") or ""
+    if root_note:
+        (root / root_note).unlink(missing_ok=True)
     undo_path.unlink()
     print("Folders restored. Shortcuts created by the organizer were removed.")
 
