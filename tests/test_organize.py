@@ -343,6 +343,31 @@ class Recovery(unittest.TestCase):
         changes = organize.build_plan(self.disk, RULES)["changes"]
         self.assertEqual([item["action"] for item in changes], ["needs-decision"])
 
+    def test_children_wait_until_their_parent_is_back(self):
+        (self.old / "Day1").mkdir()
+        new = self.apply()
+        child = next(p.name for p in new.iterdir() if p.is_dir() and not p.is_symlink())
+        self.old.unlink()
+        (self.old / child).mkdir(parents=True)  # somebody else's folder with the child's new name
+        self.assertEqual(len(organize.undo(self.disk)), 2)
+        self.assertTrue((self.old / child).is_dir() and (new / child).is_dir())
+        self.assertFalse((self.old / "Day1").exists())
+
+    def test_another_folder_with_the_same_name_needs_a_new_plan(self):
+        plan = organize.build_plan(self.disk, RULES)
+        self.old.rename(self.disk.parent / "aside")
+        self.old.mkdir()
+        with self.assertRaises(SystemExit):
+            organize.apply_plan(self.disk, plan)
+        self.assertTrue(self.old.is_dir())
+
+    def test_a_note_with_added_lines_survives_undo(self):
+        new = self.apply()
+        note = new / organize.folder_note_name(new.name)
+        note.write_text(note.read_text() + "call the editor\n")
+        organize.undo(self.disk)
+        self.assertIn("call the editor", (self.old / note.name).read_text())
+
     def test_rules_must_hold_only_words(self):
         path = self.disk / "rules.json"
         path.write_text(json.dumps(dict(RULES, events=[1])))

@@ -2503,7 +2503,7 @@ class Browser:
 
     def yes_no(self, title: str) -> bool:
         width = max(20, shutil.get_terminal_size().columns - 1)
-        lines = [title[:width], "", "y  Yes", "n  No"]
+        lines = [printable(title)[:width], "", "y  Yes", "n  No"]
         screen(lines)
         self.keyboard.discard_keys()
         kind, value = self.keyboard.next_action()
@@ -2569,6 +2569,12 @@ class Browser:
             if self.uploads.current:
                 self.note = "An upload is running. Pause it in Queue first."
                 return False
+            disk = Path(self.disk).resolve()
+            for item in self.uploads.items:  # paused or failed ones would resume on the old names
+                source = Path(item["path"]).resolve()
+                if item["status"] != "done" and (source == disk or disk in source.parents or source in disk.parents):
+                    self.note = "Queue has unfinished uploads from this disk. Finish or remove them first."
+                    return False
             self.uploads.frozen = True
         return True
 

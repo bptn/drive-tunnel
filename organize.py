@@ -8,6 +8,7 @@ them. It never renames camera clips, never zips, and never deletes a folder.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -316,6 +317,16 @@ def settle_targets(changes: list) -> None:
             item["note"] = "The new name differs only by letter case, so the old shortcut cannot sit beside it."
 
 
+def identity(path: Path) -> list:
+    """Which folder this is, so that another one with the same name is not mistaken for it."""
+    info = os.stat(path, follow_symlinks=False)
+    return [info.st_ino, getattr(info, "st_birthtime", 0)]
+
+
+def digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def build_plan(root: Path, rules: dict) -> dict:
     counts = count_media(root)
     changes = []
@@ -333,7 +344,15 @@ def build_plan(root: Path, rules: dict) -> dict:
         ):
             inherited_by[path.relative_to(root)] = {"event": parts[0], "year": parts[1]}
         else:
-            inherited_by[path.relative_to(root)] = inherited
+            facts = own_facts(path.name, rules)
+            unclear = set()
+            if facts["event_count"] > 1:
+                unclear.add("event")
+            if len(facts["years"]) > 1:
+                unclear.add("year")
+            inherited_by[path.relative_to(root)] = {k: v for k, v in inherited.items() if k not in unclear}
+            if "event" in unclear:
+                inherited_by[path.relative_to(root)] = {}
     settle_targets(changes)
     for item in changes:
         if item["action"] != "rename":
@@ -343,7 +362,10 @@ def build_plan(root: Path, rules: dict) -> dict:
         if (target.exists() or target.is_symlink()) and not (target.exists() and target.samefile(source)):
             item["action"], item["new_name"] = "needs-decision", ""
             item["note"] = "Something here already has the new name. Nothing was guessed."
-    return {"root": str(root.resolve()), "counts": counts, "changes": changes}
+    for item in changes:
+        if item["action"] == "rename":
+            item["identity"] = identity(root / item["path"])
+    return {"root": str(root.resolve()), "identity": identity(root), "counts": counts, "changes": changes}
 
 
 def render(plan: dict) -> str:
@@ -477,7 +499,9 @@ def preflight(root: Path, renames: list) -> None:
 
 
 def rollback(root: Path, done: list, root_readme: str) -> None:
-    finish_undo(root, list(reversed(done)), root_readme)
+    note = root / root_readme if root_readme else None
+    sha = digest(note.read_text(encoding="utf-8")) if note and note.is_file() else ""
+    finish_undo(root, list(reversed(done)), root_readme, sha)
 
 
 def apply_plan(root: Path, plan: dict) -> list:
@@ -494,7 +518,13 @@ def apply_plan(root: Path, plan: dict) -> list:
         raise SystemExit("The MOV, MXF, or MP4 count changed after the plan was written. Run plan again.")
     renames = [item for item in plan["changes"] if item["action"] == "rename"]
     renames.sort(key=lambda item: item["path"].count("/"), reverse=True)
+    if not renames:
+        raise SystemExit("No renames are ready. Nothing was changed.")
     preflight(root, renames)
+    if plan.get("identity") != identity(root) or any(
+        item.get("identity") != identity(root / item["path"]) for item in renames
+    ):
+        raise SystemExit("These are not the folders that were previewed. Make a new plan.")
     done = []
     root_readme = ""
     try:
@@ -516,8 +546,9 @@ def apply_plan(root: Path, plan: dict) -> list:
             note_name = folder_note_name(item["new_name"])
             readme = target / note_name
             if not readme.exists() and not readme.is_symlink():
-                write_text_safely(readme, readme_text(item["new_name"], old_name, item["note"]))
-                entry["readme"] = note_name
+                text = readme_text(item["new_name"], old_name, item["note"])
+                write_text_safely(readme, text)
+                entry["readme"], entry["sha"] = note_name, digest(text)
                 save_undo(root, done, "")
         root_readme = write_root_readme(root, plan)
         after = count_media(root)
@@ -550,24 +581,31 @@ def write_root_readme(root: Path, plan: dict) -> str:
 
 def save_undo(root: Path, done: list, root_readme: str) -> None:
     payload = {"actions": list(reversed(done)), "root_readme": root_readme}
+    if root_readme:
+        payload["root_sha"] = digest((root / root_readme).read_text(encoding="utf-8"))
     path = root / UNDO_NAME
     write_text_safely(path, json.dumps(payload, indent=2) + "\n")
     hide(path)
 
 
-def ours(path: Path, first_lines: str) -> bool:
-    """A note this tool wrote and nobody has replaced."""
+def unchanged(path: Path, sha: str) -> bool:
+    """A note this tool wrote that nobody has replaced or added to."""
     try:
-        return path.is_file() and not path.is_symlink() and path.read_text(encoding="utf-8").startswith(first_lines)
+        return path.is_file() and not path.is_symlink() and digest(path.read_text(encoding="utf-8")) == sha
     except (OSError, UnicodeError):
         return False
 
 
 def undo_actions(root: Path, actions: list) -> list:
-    """Put folders back. Returns the entries that could not be restored."""
-    blocked = []
+    """Put folders back, parents first. Returns the entries that could not be restored."""
+    blocked: list = []
+    stuck: list = []  # original paths of folders that are not back under their old names
     for action in actions:
         if "removed_partial" in action or "parent" not in action:
+            continue
+        here = Path(action["parent"]) / action["old"]
+        if any(folder in here.parents for folder in stuck):
+            blocked.append(action)  # the old path now leads somewhere else
             continue
         parent = root / action["parent"] if action["parent"] != "." else root
         new_path = parent / action["new"]
@@ -578,25 +616,28 @@ def undo_actions(root: Path, actions: list) -> list:
         if os.path.lexists(old_path):
             if moved:
                 blocked.append(action)  # something else has taken the old name
+                stuck.append(here)
             continue
         if not moved:
             blocked.append(action)
+            stuck.append(here)
             continue
         note_name = action.get("readme") or ""
-        if note_name == folder_note_name(action["new"]) and ours(new_path / note_name, f"{action['new']}\nRenamed from "):
+        if note_name == folder_note_name(action["new"]) and unchanged(new_path / note_name, action.get("sha")):
             (new_path / note_name).unlink()
         new_path.rename(old_path)
     return blocked
 
 
-def finish_undo(root: Path, actions: list, root_readme: str) -> list:
+def finish_undo(root: Path, actions: list, root_readme: str, root_sha: str = "") -> list:
     """Undo these entries. The record is removed only once every one of them is back."""
     blocked = undo_actions(root, actions)
     record = root / UNDO_NAME
     if blocked:
-        write_text_safely(record, json.dumps({"actions": blocked, "root_readme": root_readme}, indent=2) + "\n")
+        left = {"actions": blocked, "root_readme": root_readme, "root_sha": root_sha}
+        write_text_safely(record, json.dumps(left, indent=2) + "\n")
         return blocked
-    if root_readme == drive_note_name(root) and ours(root / root_readme, f"{root.name or 'Drive'}\nEvent folders on this drive."):
+    if root_readme == drive_note_name(root) and unchanged(root / root_readme, root_sha):
         (root / root_readme).unlink()
     if record.is_file() and not record.is_symlink():
         record.unlink()
@@ -605,7 +646,7 @@ def finish_undo(root: Path, actions: list, root_readme: str) -> list:
 
 def undo(root: Path) -> list:
     record = read_undo(root)
-    return finish_undo(root, record["actions"], record.get("root_readme") or "")
+    return finish_undo(root, record["actions"], record.get("root_readme") or "", record.get("root_sha") or "")
 
 
 def blocked_message(blocked: list) -> str:
