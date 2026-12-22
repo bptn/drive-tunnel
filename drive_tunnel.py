@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import base64
 import concurrent.futures
+import contextlib
 import hashlib
 import http.client
 import json
@@ -365,7 +366,7 @@ class Auth:
         if self.token.get("access_token") and time.time() < expiry - 60:
             return self.token["access_token"]
         if not self.token.get("refresh_token"):
-            raise SystemExit("Not signed in. Run: python3 drive_tunnel.py auth --client client_secret.json")
+            raise SystemExit("Not signed in. Run: python3 drive_tunnel.py auth")
         status, _headers, payload = post_form(
             TOKEN_URL,
             {
@@ -377,7 +378,7 @@ class Auth:
         )
         data = json.loads(payload.decode() or "{}")
         if status != 200:
-            raise SystemExit("Google refused to refresh the sign-in. Run auth again. " + scrub(str(data)))
+            raise SystemExit("Google refused to refresh the sign-in. Run: python3 drive_tunnel.py auth " + scrub(str(data)))
         self.token["access_token"] = data["access_token"]
         self.token["expiry"] = time.time() + int(data.get("expires_in", 3600))
         save_json(TOKEN_PATH, self.token)
@@ -602,6 +603,18 @@ class SessionExpired(Exception):
     pass
 
 
+class NoRoom(SystemExit):
+    """The rest of a file does not fit under today's limit."""
+
+    def __init__(self, needed: int, path: Path):
+        super().__init__("Waiting: the next file does not fit under the 750 GB daily limit yet.")
+        self.needed, self.path = needed, path
+
+
+class Mismatch(SystemExit):
+    """The copy in Drive may not be the file on this computer."""
+
+
 class Refused(OSError):
     """Google answered, but will not take more for now. Worth another try."""
 
@@ -619,10 +632,11 @@ def finished_info(payload: bytes) -> dict:
         return {}
 
 
-def query_session(session_uri: str, total: int):
+def query_session(session_uri: str, total: int, quick: bool = False):
     """Ask how far an upload got. Returns (stored_bytes, finished_file_or_None)."""
     status, headers, payload = request(
-        session_uri, "PUT", None, {"Content-Range": f"bytes */{total}", "Content-Length": "0"}, retry=True
+        session_uri, "PUT", None, {"Content-Range": f"bytes */{total}", "Content-Length": "0"},
+        retry=not quick, timeout=10 if quick else 120,
     )
     if status in (200, 201):
         return total, finished_info(payload)
@@ -826,8 +840,18 @@ def md5_file(path: Path) -> str:
     digest = hashlib.md5()
     with path.open("rb") as handle:
         for block in iter(lambda: handle.read(1024 * 1024), b""):
+            if STOP.is_set():
+                raise KeyboardInterrupt
             digest.update(block)
     return digest.hexdigest()
+
+
+def doubted(path: Path, message: str) -> "Mismatch":
+    """Note a file whose Drive copy cannot be trusted, so the queue checks it again."""
+    if SINK:
+        SINK.doubted.add(str(path))
+        SINK.warning = message
+    return Mismatch(message)
 
 
 def verify_remote(auth: Auth, file_id: str, path: Path, total: int, local_md5: str) -> None:
@@ -845,7 +869,8 @@ def verify_remote(auth: Auth, file_id: str, path: Path, total: int, local_md5: s
     data = json.loads(payload.decode() or "{}")
     remote_size = int(data.get("size", -1))
     if remote_size != total:
-        raise SystemExit(
+        raise doubted(
+            path,
             f"Size mismatch for {path.name}: local {total}, Drive {remote_size}. Do not delete the local file."
         )
     remote_md5 = data.get("md5Checksum")
@@ -853,7 +878,8 @@ def verify_remote(auth: Auth, file_id: str, path: Path, total: int, local_md5: s
         say(f"Size matched for {path.name}. Drive did not return an MD5.")
         return
     if local_md5 != remote_md5:
-        raise SystemExit(
+        raise doubted(
+            path,
             f"MD5 mismatch for {path.name}. Drive has a different file. Do not delete the local copy."
         )
     say(f"Verified {path.name}: size and MD5 match.")
@@ -883,6 +909,8 @@ def upload_one(
     verify: bool,
     existing: list | None = None,
     progress: Progress | None = None,
+    recheck: bool = False,
+    reserve=None,
 ) -> str:
     if not path.is_file():
         raise SystemExit(f"Not a file: {path}")
@@ -898,7 +926,21 @@ def upload_one(
     existing = [
         item for item in existing if not item.get("mimeType", "").startswith("application/vnd.google-apps.")
     ]
-    if any(int(item.get("size", -1)) == total for item in existing):
+    same = [item for item in existing if int(item.get("size", -1)) == total]
+    if existing and recheck:  # an earlier check failed: look only, never overwrite
+        local = md5_file(path)
+        if any(item.get("md5Checksum") == local for item in existing):
+            if SINK:
+                SINK.verified.add(str(path))
+            say(f"Verified {path.name}: size and MD5 match.")
+            progress.set(path, total)
+            return "skipped"
+        raise doubted(
+            path,
+            f"{path.name} is in Drive but does not match. Rename or remove the Drive copy, then press r. "
+            "Do not delete the local file."
+        )
+    if same:
         say(f"Already on Drive, same size, skipped: {path.name}")
         progress.set(path, total)
         return "skipped"
@@ -924,6 +966,8 @@ def upload_one(
             drop_session(key)
 
     if finished is None:
+        if reserve:
+            reserve(path, total, already)  # raises if the day's limit has no room for the rest
         for restart in (False, True):
             if session_uri is None:
                 session_uri = start_session(auth, path, parent_id, file_id)
@@ -937,6 +981,11 @@ def upload_one(
                 session_uri = None
                 if restart:
                     raise SystemExit(f"Google expired the upload session for {path.name} twice.")
+                progress.set(path, 0)  # all of it has to go again
+                if reserve:
+                    reserve(path, total, 0)
+                elif SINK and sent_last_day() and sent_last_day() + total > DAILY_LIMIT:
+                    raise NoRoom(total, path)
                 say(f"Google expired the upload session for {path.name}. Starting it again.")
     progress.set(path, total)
     drop_session(key)
@@ -949,14 +998,20 @@ def upload_one(
         if hasher:
             fresh.catch_up(total)
         if not hasher or fresh.digest.digest() != hasher.digest.digest():
-            raise SystemExit(
+            raise doubted(
+                path,
                 f"{path.name} may have changed while it was being uploaded, so the Drive copy may not match. "
                 "Uploading again would skip it because the size is the same. "
                 "Rename or remove the copy in Drive first. Do not delete the local file."
             )
     if hasher:
-        hasher.catch_up(total)
-        verify_remote(auth, finished.get("id", ""), path, total, hasher.digest.hexdigest())
+        try:
+            hasher.catch_up(total)
+            verify_remote(auth, finished.get("id", ""), path, total, hasher.digest.hexdigest())
+        except BaseException:
+            if SINK:
+                SINK.doubted.add(str(path))  # sent but not proven: do not skip it by size later
+            raise
     else:
         say(f"Uploaded {path.name} without the MD5 check.")
     return "uploaded"
@@ -1178,14 +1233,8 @@ def pkce_pair() -> tuple[str, str]:
     return verifier, challenge
 
 
-def command_auth(args) -> None:
-    secure_dir()
-    lock = only_window()  # not while a queue is running as someone else
-    client = client_from_file(Path(args.client).expanduser())
-    config = load_config()
-    config["client_id"] = client["client_id"]
-    config["client_secret"] = client["client_secret"]
-    save_json(CONFIG_PATH, config)
+def sign_in(client: dict, cancelled=lambda: False):
+    """Sign in through the browser. Returns the new token, or None if cancelled. Saves nothing."""
     verifier, challenge = pkce_pair()
     state = secrets.token_urlsafe(24)
 
@@ -1218,25 +1267,29 @@ def command_auth(args) -> None:
         "response_type": "code",
         "scope": DRIVE_SCOPE,
         "access_type": "offline",
-        "prompt": "consent",
+        "prompt": "select_account consent",  # always ask which account
         "code_challenge": challenge,
         "code_challenge_method": "S256",
         "state": state,
     }
     url = f"{AUTH_URL}?{urllib.parse.urlencode(params)}"
-    eprint("Opening the browser. Sign in with the work account that can write to the shared drive.")
+    if not SINK:
+        eprint("Opening the browser. Sign in with the work account that can write to the shared drive.")
     webbrowser.open(url)
     server.oauth_code = server.oauth_error = None
     server.timeout = 1
     deadline = time.time() + 300
     # Browsers also ask for things like /favicon.ico. Wait for the sign-in reply.
     while not (server.oauth_code or server.oauth_error) and time.time() < deadline:
+        if cancelled():
+            server.server_close()
+            return None
         server.handle_request()
     server.server_close()
     if getattr(server, "oauth_error", None):
         raise SystemExit("Google sign-in was cancelled.")
     if getattr(server, "oauth_state", None) != state:
-        raise SystemExit("Sign-in state did not match. Nothing was saved. Run auth again.")
+        raise SystemExit("Sign-in state did not match. Nothing was saved. Sign in again.")
     code = getattr(server, "oauth_code", None)
     if not code:
         raise SystemExit("Google did not return a sign-in code.")
@@ -1254,35 +1307,74 @@ def command_auth(args) -> None:
     data = json.loads(payload.decode() or "{}")
     if status != 200 or "refresh_token" not in data:
         raise SystemExit("Google refused the sign-in. Check that the client is a Desktop client and the consent screen is Internal.")
-    save_json(
-        TOKEN_PATH,
-        {
-            "refresh_token": data["refresh_token"],
-            "access_token": data["access_token"],
-            "expiry": time.time() + int(data.get("expires_in", 3600)),
-        },
-    )
-    email = signed_in_email(Auth())
+    return {
+        "refresh_token": data["refresh_token"],
+        "access_token": data["access_token"],
+        "expiry": time.time() + int(data.get("expires_in", 3600)),
+    }
+
+
+def revoke(refresh: str) -> None:
+    try:
+        post_form(REVOKE_URL, {"token": refresh})
+    except SystemExit as exc:
+        say(f"Google revoke did not complete ({exc}). The local token will still be removed.")
+
+
+def account_of(token: dict) -> str:
+    auth = Auth()
+    auth.token = token
+    return signed_in_email(auth)
+
+
+def keep_sign_in(token: dict, email: str) -> None:
+    """Make this the signed-in account. Another person's sign-in and work are removed."""
+    previous = load_json(TOKEN_PATH, {})
+    old = previous.get("refresh_token")
+    before = load_config().get("account")
+    if old and not before:  # set up before accounts were recorded: ask whose work this is
+        try:
+            use_account(account_of(previous))
+        except SystemExit:
+            forget_work()  # no way to tell, so nobody inherits it
+        before = load_config().get("account")
+    if old and before and before != email:
+        revoke(old)
+    record_sent(0, flush=True)  # anything not yet counted belongs to the last account
     use_account(email)
+    save_json(TOKEN_PATH, token)
+
+
+def sign_out() -> None:
+    refresh = load_json(TOKEN_PATH, {}).get("refresh_token")
+    if refresh:
+        revoke(refresh)
+    TOKEN_PATH.unlink(missing_ok=True)
+    forget_work()
+
+
+def command_auth(args) -> None:
+    secure_dir()
+    lock = only_window()  # not while a queue is running as someone else
+    if args.client:
+        client = client_from_file(Path(args.client).expanduser())
+        config = load_config()
+        config["client_id"] = client["client_id"]
+        config["client_secret"] = client["client_secret"]
+        save_json(CONFIG_PATH, config)
+    token = sign_in(load_client())
+    email = account_of(token)
+    keep_sign_in(token, email)
     lock.close()
     eprint(f"Signed in as {email}. The refresh token stays on this computer, readable only by your user.")
-    eprint("Next: python3 drive_tunnel.py whoami")
-    eprint("Then: python3 drive_tunnel.py dest")
+    eprint("Next: python3 drive_tunnel.py")
 
 
 def command_logout(_args) -> None:
     lock = only_window()  # an open window would write the queue back
-    token = load_json(TOKEN_PATH, {})
-    refresh = token.get("refresh_token")
-    if refresh:
-        try:
-            post_form(REVOKE_URL, {"token": refresh})
-        except SystemExit as exc:
-            eprint(f"Google revoke did not complete ({exc}). The local token will still be deleted.")
-    TOKEN_PATH.unlink(missing_ok=True)
-    forget_work()
+    sign_out()
     lock.close()
-    eprint("Local sign-in, queue and saved folder deleted. Also remove Drive Tunnel at https://myaccount.google.com/permissions if this computer is being handed on.")
+    eprint("Signed out. The queue and saved folder are removed. Also remove Drive Tunnel at https://myaccount.google.com/permissions if this computer is being handed on.")
 
 
 def command_drives(_args) -> None:
@@ -1310,7 +1402,23 @@ def command_dest(args) -> None:
         command_start(args, ready=True)
 
 
+@contextlib.contextmanager
+def uploading():
+    """One uploader at a time, so the account cannot change underneath it. Saves the count."""
+    lock = only_window()
+    try:
+        yield
+    finally:
+        record_sent(0, flush=True)
+        lock.close()
+
+
 def command_put(args) -> None:
+    with uploading():
+        put(args)
+
+
+def put(args) -> None:
     auth = Auth()
     dest = saved_destination()
     path = Path(args.path).expanduser()
@@ -1320,7 +1428,9 @@ def command_put(args) -> None:
     upload_one(auth, path, dest["folder_id"], args.dry_run, verify=not args.no_verify)
 
 
-def sync_tree(auth: Auth, root: Path, files: list, parent_id: str, jobs: int, verify: bool) -> dict:
+def sync_tree(
+    auth: Auth, root: Path, files: list, parent_id: str, jobs: int, verify: bool, recheck: frozenset = frozenset()
+) -> dict:
     # Folders first, one at a time, so two workers never create the same one.
     folder_ids = {Path("."): parent_id}
     listings = {parent_id: index_children(auth, parent_id)}
@@ -1331,6 +1441,8 @@ def sync_tree(auth: Auth, root: Path, files: list, parent_id: str, jobs: int, ve
             cursor = cursor / part
             if cursor in folder_ids:
                 continue
+            if STOP.is_set():
+                raise KeyboardInterrupt
             found = [item for item in listings[above].get(part, []) if item.get("mimeType") == FOLDER_MIME]
             if found:
                 folder_ids[cursor] = found[0]["id"]
@@ -1343,20 +1455,52 @@ def sync_tree(auth: Auth, root: Path, files: list, parent_id: str, jobs: int, ve
     counts = {"uploaded": 0, "skipped": 0}
     failures = []
 
+    claimed: dict = {}  # path: (size, where this run started)
+    budget = threading.Lock()
+    limit = None
+    broken = False  # something failed that waiting will not fix
+
+    def reserve(path: Path, size: int, start: int) -> None:
+        with budget:
+            claimed.pop(path, None)
+            unsent = sum(
+                max(0, total - max(begun, progress.positions.get(other, 0)))
+                for other, (total, begun) in claimed.items()
+            )
+            used = sent_last_day() + unsent
+            if used and used + size - start > DAILY_LIMIT:
+                raise NoRoom(size - start, path)
+            claimed[path] = (size, start)
+
     def work(path: Path) -> str:
         target = folder_ids[path.parent.relative_to(root)]
-        return upload_one(
-            auth, path, target, False, verify, existing=listings[target].get(path.name, []), progress=progress
-        )
+        try:
+            return upload_one(
+                auth, path, target, False, verify, existing=listings[target].get(path.name, []),
+                progress=progress, recheck=str(path) in recheck, reserve=reserve if SINK else None,
+            )
+        finally:
+            with budget:
+                claimed.pop(path, None)
 
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=jobs)
     try:
         pending = {pool.submit(work, path): path for path in files}
         for future in concurrent.futures.as_completed(pending):
+            if future.cancelled():
+                continue
             try:
                 counts[future.result()] += 1
             except (SystemExit, Exception) as exc:
                 failures.append(pending[future])
+                if "750 GB" in str(exc):
+                    ours = isinstance(exc, NoRoom)
+                    if limit is None or (isinstance(limit, NoRoom) and (not ours or exc.needed < limit.needed)):
+                        limit = exc  # a refusal from Google outranks our own estimate
+                    for other in pending:
+                        other.cancel()
+                else:
+                    broken = True
                 say(f"FAILED {pending[future].relative_to(root)}: {scrub(str(exc))}")
     except BaseException:
         STOP.set()
@@ -1367,12 +1511,19 @@ def sync_tree(auth: Auth, root: Path, files: list, parent_id: str, jobs: int, ve
         f"Done. Uploaded {counts['uploaded']}, skipped {counts['skipped']}, failed {len(failures)}. "
         "Files already on Drive were left in place."
     )
+    if limit and not (broken and isinstance(limit, NoRoom)):
+        raise limit
     if failures:
         raise SystemExit(f"{len(failures)} files did not upload.")
     return counts
 
 
 def command_sync(args) -> None:
+    with uploading():
+        sync(args)
+
+
+def sync(args) -> None:
     auth = Auth()
     dest = saved_destination()
     root = Path(args.path).expanduser()
@@ -1450,7 +1601,7 @@ def split_input(data: bytes) -> tuple[list, bytes]:
             text = run.decode(errors="replace")
             # A terminal without bracketed paste delivers a dropped path in one burst.
             if len(text) > 1 and text[0] in "/~'\"":
-                events.append(("drop", text))
+                events.append(("piece", text))  # may be only part of a path
             else:
                 events.extend(("key", char) for char in text)
     return events, data
@@ -1472,7 +1623,7 @@ class Keyboard:
 
     def discard_keys(self) -> None:
         """Forget keys typed before now. Dropped files are kept."""
-        self.pending = [event for event in self.pending if event[0] == "drop"]
+        self.pending = [event for event in self.pending if event[0] in ("drop", "piece")]
         try:
             import termios
 
@@ -1536,6 +1687,17 @@ def screen(lines: list) -> None:
         eprint(frame, end="")
 
 
+def drive_has(path: Path, folder_id: str, size: int) -> int:
+    """Bytes Drive confirms it holds for this exact file. 0 when unsure."""
+    uri = load_sessions().get(session_key(path, folder_id))
+    if not uri:
+        return 0
+    try:
+        return query_session(google_url(uri), size, quick=True)[0]
+    except (SystemExit, SessionExpired, OSError, http.client.HTTPException):
+        return 0
+
+
 class Uploads:
     """Files waiting to go up. One item at a time, on its own thread, saved between runs."""
 
@@ -1547,17 +1709,25 @@ class Uploads:
         for item in self.items:
             if item["status"] in ("waiting", "uploading"):
                 item["status"] = "paused"
+            if item.get("recheck") is True:  # from an unreleased version: no file names to go on
+                del item["recheck"]
         self.lock = threading.RLock()
         self.wake = threading.Event()
         self.current = None
         self.closing = False
-        self.progress = self.message = self.holding = ""
+        self.frozen = False  # nothing new starts while the account is changing
+        self.progress = self.message = self.holding = self.trouble = ""
+        self.doubted: set = set()  # files of the current item that failed their check
+        self.verified: set = set()  # files of the current item that passed a second check
+        self.warning = ""
+        self.held = None  # (item id, when to look again) while the daily limit is full
         self.changed: list = []  # Drive folders that gained files
         self.thread = threading.Thread(target=self.work, daemon=True)
 
     def save(self) -> None:
         with STATE_LOCK:
             save_json(self.path, self.items)
+            self.trouble = ""
 
     def add(self, paths: list, folder_id: str, location: str) -> int:
         added = 0
@@ -1571,8 +1741,15 @@ class Uploads:
                 if queued:
                     continue
                 size = tree_size(path)[1]
+                earlier = sorted({
+                    name
+                    for item in self.items
+                    if item["path"] == str(path) and item["folder_id"] == folder_id
+                    for name in item.get("recheck") or ()
+                })
                 self.items.append(
-                    {"id": secrets.token_hex(6), "path": str(path), "folder_id": folder_id,
+                    {"recheck": earlier,
+                     "id": secrets.token_hex(6), "path": str(path), "folder_id": folder_id,
                      "location": location, "size": size, "status": "waiting", "detail": ""}
                 )
                 added += 1
@@ -1580,31 +1757,75 @@ class Uploads:
         self.wake.set()
         return added
 
+    def next_waiting(self):
+        if self.closing or self.frozen:
+            return None
+        return next((item for item in self.items if item["status"] == "waiting"), None)
+
+    def when_it_fits(self, item: dict) -> float:
+        """0 to start now. Called without the lock: it may read the disk or ask Drive."""
+        path = Path(item["path"])
+        try:
+            if path.is_dir():
+                need = item.get("need", 1)  # each file is budgeted as the folder uploads
+                name = item.get("need_file")  # read once: resuming clears it from another thread
+                if name:
+                    blocked = Path(name)
+                    need = min(need, blocked.stat().st_size) if blocked.is_file() else 1
+                return room_at(need)
+            size = path.stat().st_size
+        except OSError:
+            return 0  # unplugged: the upload itself reports it
+        later = room_at(size)
+        if later <= time.time():
+            return later
+        return room_at(size - drive_has(path, item["folder_id"], size))
+
     def take(self):
         with self.lock:
-            self.holding = ""
-            if self.closing:
-                return None
-            item = next((item for item in self.items if item["status"] == "waiting"), None)
+            item = self.next_waiting()
             if not item:
+                self.holding, self.held = "", None
                 return None
-            later = room_at(item["size"])
+            if self.held and self.held[0] == item["id"] and time.time() < self.held[1]:
+                return None
+        later = self.when_it_fits(item)
+        with self.lock:
+            if item is not self.next_waiting():
+                return None  # paused, moved or removed meanwhile
             if later > time.time():
                 clock = time.strftime("%a %H:%M", time.localtime(later))
                 self.holding = f"Daily 750 GB limit: the next item starts about {clock}."
+                self.held = (item["id"], min(later, time.time() + 300))
                 return None
+            self.holding, self.held = "", None
             STOP.clear()
             self.current = item
             self.progress = self.message = ""
+            self.doubted, self.verified, self.warning = set(), set(), ""
             item["status"], item["detail"] = "uploading", ""
             self.save()
             return item
 
     def work(self) -> None:
         while not self.closing:
-            item = self.take()
+            try:
+                item = self.take()
+            except OSError as exc:
+                with self.lock:
+                    if self.current:
+                        self.current["status"], self.current = "waiting", None
+                self.trouble = f"Could not save the queue: {exc}"
+                item = None
             if not item:
-                self.wake.wait(1)
+                with self.lock:
+                    if self.trouble and not (self.frozen or self.closing):
+                        try:
+                            self.save()
+                        except OSError:
+                            pass  # still broken; the warning stays up
+                if self.wake.wait(1):
+                    self.held = None  # something changed: look again
                 self.wake.clear()
                 continue
             status, detail = "done", ""
@@ -1613,11 +1834,19 @@ class Uploads:
                 if not path.exists():
                     raise SystemExit("Not found. Plug the drive in, then retry.")
                 item["size"] = tree_size(path)[1]
-                if upload_dropped(self.auth, item["folder_id"], path) == "skipped":
+                recheck = frozenset(item.get("recheck") or ())
+                if upload_dropped(self.auth, item["folder_id"], path, recheck) == "skipped":
                     detail = "already in Drive, not re-checked"
+                    if self.verified:
+                        rest = ", the rest not re-checked" if path.is_dir() else ""
+                        detail = f"already in Drive, {len(self.verified)} checked by MD5{rest}"
+                item.pop("recheck", None)
             except KeyboardInterrupt:
                 status = "waiting"
                 detail = " ".join(self.progress.split("  ")[:2])  # how far it got
+            except NoRoom as exc:
+                status, detail = "waiting", str(exc)
+                item["need"], item["need_file"] = exc.needed, str(exc.path)
             except (SystemExit, Exception) as exc:
                 status, detail = "failed", " ".join(scrub(str(exc) or type(exc).__name__).split())
                 if path.is_dir() and self.message:
@@ -1625,15 +1854,25 @@ class Uploads:
                 if "750 GB" in detail:
                     status = "paused"
                     self.hold_all()
-            record_sent(0, flush=True)
+            try:
+                record_sent(0, flush=True)
+            except OSError as exc:
+                self.trouble = f"Could not save the daily count: {exc}"
             with self.lock:
                 if status == "waiting" and item["status"] == "paused":
                     status = "paused"  # interrupted because the user paused it
+                if self.warning:
+                    detail = " ".join(f"{self.warning} {detail}".split())
                 item["status"], item["detail"] = status, detail
+                if self.doubted:
+                    item["recheck"] = sorted(self.doubted | set(item.get("recheck") or ()))
                 self.current = None
                 self.changed.append(item["folder_id"])
                 STOP.clear()
-                self.save()
+                try:
+                    self.save()
+                except OSError as exc:
+                    self.trouble = f"Could not save the queue: {exc}"
 
     @property
     def paused(self) -> bool:
@@ -1646,6 +1885,7 @@ class Uploads:
         with self.lock:
             if item["status"] == "paused":
                 item["status"] = "waiting"
+                item.pop("need", None), item.pop("need_file", None)
             elif item["status"] in ("waiting", "uploading"):
                 item["status"] = "paused"
                 if item is self.current:
@@ -1665,6 +1905,7 @@ class Uploads:
                 for item in self.items:
                     if item["status"] == "paused":
                         item["status"] = "waiting"
+                        item.pop("need", None), item.pop("need_file", None)
             else:
                 self.hold_all()
                 if self.current:
@@ -1694,6 +1935,7 @@ class Uploads:
         with self.lock:
             if item["status"] == "failed":
                 item["status"], item["detail"] = "waiting", ""
+                item.pop("need", None), item.pop("need_file", None)
                 self.save()
         self.wake.set()
 
@@ -1709,7 +1951,7 @@ class Uploads:
                 STOP.set()
         self.wake.set()
         if self.thread.is_alive():
-            self.thread.join(timeout=15)
+            self.thread.join()  # the window lock is held until nothing can send or save
 
     def summary(self) -> str:
         count = {status: sum(item["status"] == status for item in self.items)
@@ -1746,7 +1988,7 @@ def only_window():
     try:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        raise SystemExit("Drive Tunnel is open in another window. Close it first.") from None
+        raise SystemExit("Drive Tunnel is already running in another window. Close it or let it finish first.") from None
     return handle
 
 
@@ -1758,6 +2000,7 @@ class Browser:
         self.uploads = uploads
         self.chosen = 0  # selected queue item on the upload screen
         self.quit_asked = False
+        self.signed_out = False
         self.remove_asked = None
         self.account = account
         self.keyboard = keyboard
@@ -1790,7 +2033,9 @@ class Browser:
 
     def draw(self, rows: list) -> None:
         width, height = shutil.get_terminal_size()
-        head = [f"\033[1mDRIVE TUNNEL\033[0m  {self.account}"]
+        who = f"Signed in as {self.account}"[: max(0, width - 15)]
+        gap = " " * max(2, width - 1 - len("DRIVE TUNNEL") - len(who))
+        head = [f"\033[1mDRIVE TUNNEL\033[0m{gap}\033[36m{who}\033[0m"]
         if self.ready:
             self.draw_upload(head, width, height)
         else:
@@ -1800,7 +2045,7 @@ class Browser:
         uploads = self.uploads
         lines = head + [""]
         if self.stack:
-            lines += ["Uploading to:", f"  \033[1;36m{self.location()}\033[0m"]
+            lines += ["New files go to:", f"  \033[1;36m{self.location()}\033[0m"]
             lines += ["\033[1;7m  DRAG FILES OR FOLDERS HERE, OR PRESS o TO CHOOSE SEVERAL  \033[0m"[: width + 11]]
             lines.append("Nothing is sent until you press y.")
         else:
@@ -1813,7 +2058,7 @@ class Browser:
         with uploads.lock:
             items = list(uploads.items)
             self.chosen = max(0, min(self.chosen, len(items) - 1))
-            window = max(3, height - len(lines) - 10)
+            window = max(3, height - len(lines) - 11)
             start = max(0, min(self.chosen - window // 2, len(items) - window))
             for number, item in enumerate(items[start : start + window], start=start):
                 label = uploads.line(item)[: width - 4]
@@ -1821,15 +2066,17 @@ class Browser:
         if not items:
             lines.append("  Nothing queued yet.")
         lines.append("")
-        for message in (uploads.holding, items[self.chosen]["detail"] if items else "", self.note):
+        for message in (uploads.trouble, uploads.holding, items[self.chosen]["detail"] if items else "", self.note):
             if message:
                 lines += textwrap.wrap(message, max(20, width - 1))
+        if items:
+            lines.append(f"Selected goes to: {items[self.chosen]['location']}"[:width])
         one = "resume" if items and items[self.chosen]["status"] == "paused" else "pause"
         every = "resume all" if uploads.paused else "pause all"
         lines += legend(
             [("\u2191\u2193", "select"), ("Space", f"{one} selected"), ("p", every), ("u/d", "move up/down"),
              ("x", "remove"), ("r", "retry failed"), ("c", "clear finished"), ("o", "choose files"),
-             ("Esc", "folders"), ("q", "quit")],
+             ("s", "switch account / sign out"), ("Esc", "folders"), ("q", "quit")],
             width,
         )
         screen(lines)
@@ -1851,7 +2098,7 @@ class Browser:
             keys.append(("u", "upload here"))
         else:
             below.append("Open a shared drive, then drag files into it.")
-        below += legend(keys + [("Tab", "queue"), ("q", "quit")], width)
+        below += legend(keys + [("Tab", "queue & account"), ("q", "quit")], width)
 
         window = max(3, height - len(below) - 3)
         start = max(0, min(self.index - window // 2, len(rows) - window))
@@ -1903,6 +2150,8 @@ class Browser:
             uploads.clear_done()
         elif value == "o":
             self.pick()
+        elif value == "s":
+            self.account_menu()
 
     def pick(self) -> None:
         if not self.stack:
@@ -1916,6 +2165,64 @@ class Browser:
         self.keyboard.discard_keys()
         if paths and self.confirm(paths):
             self.enqueue(paths)
+
+    def account_menu(self) -> None:
+        """Switch to another account, or sign out. Anything but s or o changes nothing."""
+        uploads = self.uploads
+        with uploads.lock:
+            if uploads.current:
+                self.note = "An upload is running. Press p to pause, then s."
+                return
+            uploads.frozen = True
+            unfinished = sum(item["status"] != "done" for item in uploads.items)
+        try:
+            screen(
+                [f"Signed in as \033[1;36m{self.account}\033[0m", "",
+                 "s  switch to another account", "o  sign out and close", "n  stay as you are", "",
+                 f"Signing out, or switching to someone else, removes the queue ({unfinished} unfinished),",
+                 "the saved folder and half-finished uploads from this computer.",
+                 "Files already in Drive are not touched."]
+            )
+            self.keyboard.discard_keys()
+            _kind, value = self.keyboard.next()
+            if value not in ("s", "o") or not self.keyboard.idle(0.1):
+                return
+            if value == "o":
+                sign_out()
+                uploads.items = []
+                self.signed_out = True
+                return
+            self.switch_account()
+        finally:
+            uploads.frozen = False
+            uploads.wake.set()
+
+    def switch_account(self) -> None:
+        screen(["Choose the account in your browser.", "", "Esc cancels."])
+        self.keyboard.discard_keys()
+
+        def cancelled() -> bool:
+            return self.keyboard.wait(0) and self.keyboard.next()[1] in ("ESC", "q", "QUIT")
+
+        try:
+            token = sign_in(load_client(), cancelled)
+            if not token:
+                self.note = f"Cancelled. Still signed in as {self.account}."
+                return
+            email = account_of(token)
+        except SystemExit as exc:
+            self.note = f"{exc} Still signed in as {self.account}."
+            return
+        with self.uploads.lock:
+            keep_sign_in(token, email)
+            self.auth.token = token  # the queue uses the same sign-in
+            if email == self.account:
+                self.note = f"Still {email}. Nothing was removed."
+                return
+            self.uploads.items, self.uploads.holding, self.uploads.changed = [], "", []
+        self.account, self.stack, self.cache = email, [], {}
+        self.index, self.search, self.typed, self.ready = 0, "", "", False
+        self.note = f"Signed in as {email}. Open a shared drive."
 
     def confirm(self, paths: list) -> bool:
         """Show what will be sent. More drops add to the list."""
@@ -1936,7 +2243,7 @@ class Browser:
             screen(lines)
             self.keyboard.discard_keys()
             kind, value = self.keyboard.next()
-            if kind == "drop":
+            if kind in ("drop", "piece"):
                 paths += [path for path in dropped_paths(value) if path not in paths]
             elif value in ("y", "Y") and self.keyboard.idle(0.1):
                 return True
@@ -1960,8 +2267,13 @@ class Browser:
 
     def handle(self, kind: str, value: str, rows: list) -> bool:
         """Act on one event. False means quit."""
-        if kind == "drop":
-            paths = dropped_paths(self.typed + value)
+        if kind in ("drop", "piece"):
+            whole = kind == "drop" and value  # a marked paste arrives complete
+            paths = dropped_paths(value) if whole else dropped_paths(self.typed + value)
+            if not paths and whole:
+                self.typed = ""
+                self.note = f"Could not find: {value.strip()[-60:]}"
+                return True
             if not paths:
                 # Possibly only the first piece. Keep it and show it.
                 self.typed += value
@@ -1994,7 +2306,7 @@ class Browser:
                 return self.collect(value, rows)
             else:
                 self.queue_key(value)
-            return True
+            return not self.signed_out
         if value in ("/", "'") and not self.search and self.stack:  # dropped on the folder list
             self.ready = True
             return self.collect(value, rows)
@@ -2047,8 +2359,9 @@ class Browser:
             try:
                 while self.uploads.changed:  # show what has just arrived in Drive
                     self.cache.pop(self.uploads.changed.pop(), None)
-                rows = self.rows()
-                self.index = min(self.index, max(0, len(rows) - 1))
+                rows = [] if self.ready else self.rows()
+                if not self.ready:
+                    self.index = min(self.index, max(0, len(rows) - 1))
                 self.draw(rows)
                 if not self.keyboard.wait(0.5):
                     continue
@@ -2081,17 +2394,19 @@ def legend(keys: list, width: int) -> list:
     return lines
 
 
-def upload_dropped(auth: Auth, parent_id: str, path: Path) -> str:
+def upload_dropped(auth: Auth, parent_id: str, path: Path, recheck: frozenset = frozenset()) -> str:
     """A file goes into the folder. A folder arrives as a folder of the same name."""
     if path.is_file():
-        return upload_one(auth, path, parent_id, False, verify=True)
+        return upload_one(auth, path, parent_id, False, verify=True, recheck=str(path) in recheck)
     files = list(iter_local_files(path))
     if not files:
         say(f"Nothing to upload in {path.name}.")
         return "skipped"
     found = [item for item in find_child(auth, parent_id, path.name) if item.get("mimeType") == FOLDER_MIME]
+    if STOP.is_set():
+        raise KeyboardInterrupt
     target = found[0]["id"] if found else create_folder(auth, parent_id, path.name)
-    counts = sync_tree(auth, path, files, target, DEFAULT_JOBS, verify=True)
+    counts = sync_tree(auth, path, files, target, DEFAULT_JOBS, verify=True, recheck=recheck)
     return "uploaded" if counts["uploaded"] else "skipped"
 
 
@@ -2104,11 +2419,15 @@ def command_start(_args, ready: bool = False) -> None:
         raise SystemExit("The full-screen view needs macOS or Linux. Use put or sync instead.") from None
     if not sys.stdin.isatty():
         raise SystemExit("The full-screen view needs a terminal. Use put or sync instead.")
+    lock = only_window()
     if not load_json(TOKEN_PATH, {}).get("refresh_token"):
-        raise SystemExit("This computer is not signed in yet. Follow docs/setup.md once, then open this again.")
+        if "client_id" not in load_config():
+            raise SystemExit("This computer is not set up yet. Follow docs/setup.md once, then open this again.")
+        input("You are signed out. Press Enter to sign in with your browser, or Ctrl-C to leave. ")
+        token = sign_in(load_client())
+        keep_sign_in(token, account_of(token))
     auth = Auth()
     account = signed_in_email(auth)
-    lock = only_window()
     use_account(account)
     keep_awake()
 
@@ -2129,11 +2448,15 @@ def command_start(_args, ready: bool = False) -> None:
         browser.run()
     finally:
         STOP.set()
-        uploads.close()
-        SINK = None
         termios.tcsetattr(fd, termios.TCSADRAIN, saved)
         eprint("\033[?25h\033[?2004l\033[?1049l", end="")
+        if uploads.current:
+            eprint("Stopping the upload safely...")
+        uploads.close()
+        SINK = None
         lock.close()
+    if browser.signed_out:
+        eprint("Signed out. Open Drive Tunnel again to sign in.")
 
 
 def command_selftest(_args) -> None:
@@ -2240,8 +2563,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.set_defaults(func=command_start)
     sub = parser.add_subparsers(dest="command")
 
-    auth = sub.add_parser("auth", help="Sign in once with a Desktop OAuth client JSON file")
-    auth.add_argument("--client", required=True, help="Path to the client_secret JSON from Google Cloud")
+    auth = sub.add_parser("auth", help="Sign in, or switch account, through the browser")
+    auth.add_argument("--client", help="client_secret JSON from Google Cloud (first time only)")
     auth.set_defaults(func=command_auth)
 
     logout = sub.add_parser("logout", help="Revoke the sign-in and delete the local token")

@@ -11,12 +11,12 @@ Drive Tunnel is a local program with a long-lived key to one Google account's Dr
 - Tokens, authorization codes, and upload session URLs are not printed. Error text has `upload_id` redacted.
 - An upload refuses to start until a destination folder has been saved with `dest`. The path is printed before the send.
 - `sync` and `put` never delete Drive files. A same-size file is skipped without comparing contents. A different-size file is replaced in place rather than duplicated.
-- While a file uploads, the tool computes the MD5 of the bytes it sends, and afterwards compares it to the checksum Google stored. A mismatch is a failed upload. The local file is never deleted by this tool.
+- While a file uploads, the tool computes the MD5 of the bytes it sends, and afterwards compares it to the checksum Google stored. A mismatch is a failed upload. The local file is never deleted by this tool. Retrying a file that failed this check only compares it with what is in Drive; it never overwrites, so remove or rename the Drive copy yourself to send it again.
 - `.DS_Store`, AppleDouble `._` files, and unfinished `.zip.partial` files are not uploaded.
 
 ## Sharing a computer
 
-Use a separate login for each person. `logout`, or signing in as a different account, removes the queue, the saved folder and half-finished uploads, so the next account does not see or resume them. Only the daily byte count is kept, separately for each account.
+Use a separate login for each person. The top right of the screen shows who is signed in, and `s` on the queue screen switches account or signs out. `logout`, or signing in as a different account, removes the queue, the saved folder and half-finished uploads, so the next account does not see or resume them. Only the daily byte count is kept, separately for each account.
 
 ## What you have to do
 
