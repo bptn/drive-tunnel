@@ -29,7 +29,7 @@ class Base(unittest.TestCase):
         d.CONFIG_PATH, d.TOKEN_PATH, d.SESSION_PATH = (
             d.APP_DIR / name for name in ("config.json", "token.json", "sessions.json")
         )
-        d.say = lambda message: None
+        d.say = lambda *args: None
         d.post_form = lambda *args: None  # nothing is ever sent to Google
         self.big = self.file("big.bin", b"x" * 1000)
 
@@ -348,6 +348,12 @@ class Replacing(Base):
         self.assertEqual(self.answer(*[r] * 20, ("key", "ESC"), ("key", "ESC")), "failed")
         self.assertEqual(self.answer(r, r, r, ("key", "QUIT")), "failed")
 
+    def test_a_click_confirms_only_on_the_words(self):
+        click = lambda column, row: ("click", f"{column};{row}")
+        # the question and both answers share row 1: 'Replace "big.bin" in Drive with yours?    y replace'
+        self.assertEqual(self.answer(("key", "r"), click(3, 1), click(3, 4), ("key", "n"), ("key", "n")), "failed")
+        self.assertEqual(self.answer(("key", "r"), click(45, 1)), "waiting")
+
     def test_only_y_confirms(self):
         self.assertEqual(self.answer(("key", "r"), ("key", "\n"), ("key", " "), ("key", "y")), "waiting")
 
@@ -368,7 +374,7 @@ class SameSize(Base):
         d = self.d
         d.SINK = d.Uploads(None)
         self.assertEqual(self.upload([self.drive_copy(self.big.read_bytes())]), "skipped")
-        self.assertEqual(d.SINK.already_there(False), "already in Drive, checked and matching")
+        self.assertEqual(d.SINK.already_there(False), "already in Drive and matches your original")
 
     def test_what_cannot_be_compared_is_not_called_checked(self):
         d = self.d
@@ -381,7 +387,7 @@ class SameSize(Base):
     def test_a_folder_checked_only_in_part_says_so(self):
         uploads = self.d.Uploads(None)
         uploads.verified, uploads.unchecked = {"a", "b"}, {"c"}
-        self.assertEqual(uploads.already_there(True), "already in Drive, 2 checked and matching, 1 not checked")
+        self.assertEqual(uploads.already_there(True), "already in Drive, 2 checked and matching, the rest not checked")
 
 
 class Review(Base):
@@ -392,11 +398,36 @@ class Review(Base):
         self.assertIn("1 to review", uploads.summary())
         self.assertNotIn("failed", uploads.summary())
         d.load_config = lambda: {}
-        self.assertIn("QUEUE (1, 1 to review)", d.Browser(None, "a", None, uploads).tab_bar())
+        os.environ["NO_COLOR"] = "1"
+        self.addCleanup(os.environ.pop, "NO_COLOR", None)
+        self.assertIn("UPLOADS (1, 1 to review)", d.Browser(None, "a", None, uploads).tab_bar())
         uploads.items.append(self.queued(self.big, status="failed"))
-        self.assertIn("QUEUE (2, 1 failed)", d.Browser(None, "a", None, uploads).tab_bar())
+        self.assertIn("UPLOADS (2, 1 failed)", d.Browser(None, "a", None, uploads).tab_bar())
         uploads.items = []
         self.assertIn("none yet", uploads.summary())
+
+
+class Colors(Base):
+    def test_only_the_state_is_colored_and_no_color_turns_it_off(self):
+        os.environ.pop("NO_COLOR", None)
+        uploads = self.d.Uploads(None)
+        item = self.queued(self.big, status="done")
+        row = uploads.rows_for(item, 80)[0]
+        self.assertTrue(row.startswith("big.bin  (1 B)  \033[32mdone"), repr(row))
+        os.environ["NO_COLOR"] = "1"
+        self.addCleanup(os.environ.pop, "NO_COLOR", None)
+        self.assertNotIn("\033", uploads.rows_for(item, 80)[0] + self.d.paint_counts("1 done, 2 failed"))
+
+
+class LongNames(Base):
+    def test_the_name_is_shortened_before_the_message(self):
+        os.environ["NO_COLOR"] = "1"
+        self.addCleanup(os.environ.pop, "NO_COLOR", None)
+        uploads = self.d.Uploads(None)
+        item = self.queued(self.file("a very long name for a piece of footage.bin", b"1"),
+                           status="done", detail="already in Drive and matches your original")
+        row = uploads.rows_for(item, 78)[0]
+        self.assertTrue(row.endswith("matches your original") and "…" in row and len(row) <= 78, row)
 
 
 class Searching(Base):
@@ -441,8 +472,8 @@ class FolderScreen(Base):
         browser = d.Browser(None, "a", None, uploads)
         browser.draw_folders([], [], 100, 40)
         self.assertTrue(any("\033[32m" in line and "big.bin" in line for line in frames))
-        self.assertTrue(any("\033[31m" in line and "other.bin" in line for line in frames))
-        self.assertTrue(any("\033[4mClick to view options\033[24m" in line for line in frames))
+        self.assertTrue(any("\033[33m" in line and "other.bin" in line for line in frames))
+        self.assertTrue(any("\033[4mClick to choose what to do\033[24m" in line for line in frames))
 
 
 class Tabs(Base):
@@ -452,7 +483,7 @@ class Tabs(Base):
         browser = d.Browser(None, "a", None, d.Uploads(None))
         self.assertIn("\033[1;7m FOLDERS ", browser.tab_bar())
         browser.ready = True
-        self.assertIn("\033[1;7m QUEUE (0) ", browser.tab_bar())
+        self.assertIn("\033[1;7m UPLOADS (0) ", browser.tab_bar())
 
 
 class Mouse(Base):
@@ -478,7 +509,7 @@ class Mouse(Base):
 
         browser = d.Browser(None, "a", Keys(), uploads)
         browser.draw_folders([], [], 80, 40)
-        row = next(n for n, line in enumerate(frames[-1], 1) if "Click to view options" in line)
+        row = next(n for n, line in enumerate(frames[-1], 1) if "Click to choose what to do" in line)
         browser.handle("click", f"5;{row}", [])
         self.assertEqual((uploads.items[0]["status"], uploads.items[0]["conflict"]), ("waiting", "copy"))
 
@@ -543,7 +574,7 @@ class Wording(Base):
         uploads = d.Uploads(None)
         for width in (40, 70, 200):
             rows = uploads.rows_for(item, width)
-            self.assertTrue(rows[-1].endswith("\033[4mClick to view options\033[24m"), rows)
+            self.assertTrue(rows[-1].replace("\033[39m", "").endswith("\033[4mClick to choose what to do\033[24m"), rows)
         self.assertIn('"Event Films" already has a file with this name.', uploads.line(item))
 
 
@@ -591,7 +622,7 @@ class ShortWindows(Base):
                 return "key", "n"
 
         d.Browser(None, "a", Keys(), uploads).ask(uploads.items[0])
-        self.assertIn("also covers 1 more", frames[-1][1])
+        self.assertIn("also applies to 1 more", frames[-1][1])
 
 
 class Latest(Base):
@@ -635,7 +666,7 @@ class MyDrive(Base):
         browser.stack = [dict(self.d.MY_DRIVE)]
         browser.confirm([self.big])
         shown = " ".join(self.frames[-1])  # the notice wraps in a narrow window
-        self.assertIn("belong to your account", " ".join(shown.split()))
+        self.assertIn("belong to you, not a team", " ".join(shown.split()))
 
     def test_a_shared_drive_called_my_drive_is_told_apart(self):
         browser = self.browser()

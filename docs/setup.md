@@ -64,7 +64,7 @@ python3 drive_tunnel.py auth --client ~/Downloads/client_secret_XXXX.json
 python3 drive_tunnel.py whoami
 ```
 
-Later, to change account, press `s` on the queue screen, or run `auth` without `--client`.
+Later, to change account, press `s` on the UPLOADS tab, or run `auth` without `--client`.
 
 `whoami` must print the work account. If it prints a personal Gmail address, run `logout` and sign in again with the work account.
 
@@ -102,7 +102,7 @@ caffeinate -dims python3 drive_tunnel.py put "/Volumes/SSD/event.zip"
 
 On Linux, drop `caffeinate` and turn off sleep. On Windows, run this from WSL and turn off sleep.
 
-The tool prints the file and the destination, then waits for `y`. Read that line. A wrong folder is the mistake that matters.
+The tool prints the file and the upload folder, then waits for `y`. Read that line. A wrong folder is the mistake that matters.
 
 ```bash
 python3 drive_tunnel.py sync "/Volumes/SSD/Event_Folder" --yes
@@ -112,7 +112,7 @@ python3 drive_tunnel.py sync "/Volumes/SSD/Event_Folder" --yes
 
 `--yes` is for when you have already checked `dest show`. A rerun reads each file already on Drive, skips it if the contents match, and continues a partial file.
 
-Leave the computer awake and the drive plugged in. When it says the MD5 matched, the copy on Drive is the same bytes as the file on the SSD.
+Leave the computer awake and the drive plugged in. When it says the copy matches your original, the copy in Drive is the same bytes as the file on the SSD.
 
 ## 9. When an upload stops
 

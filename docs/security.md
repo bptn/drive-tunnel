@@ -9,9 +9,9 @@ Drive Tunnel is a local program with a long-lived key to one Google account's Dr
 - If those files are readable by anyone else, the tool tightens the mode before it talks to Google. If the directory is still loose, it stops.
 - Every Google URL has to be `https` and a `googleapis.com` or `accounts.google.com` host. An upload session URL from Google is checked the same way before any bytes are sent.
 - Tokens, authorization codes, and upload session URLs are not printed. Error text has `upload_id` redacted.
-- An upload refuses to start until a destination folder has been saved with `dest`. The path is printed before the send.
+- An upload refuses to start until an upload folder has been saved with `dest`. The path is printed before the send.
 - `sync` and `put` never delete Drive files. A file of the same name and size is skipped only if its MD5 matches Drive's. If it cannot be compared, it is skipped and reported as not checked. If the name is taken by a different file, nothing there is changed until you choose: upload a numbered copy, replace it, or leave it (`--different` on the command line).
-- While a file uploads, the tool computes the MD5 of the bytes it sends, and afterwards compares it to the checksum Google stored. A mismatch is a failed upload. The local file is never deleted by this tool. Retrying a failed item in the full-screen queue compares both size and MD5 with what is in Drive, and never replaces after a failed check; it offers a numbered copy instead. `put` and `sync` do not remember an earlier failed check.
+- While a file uploads, the tool computes the MD5 of the bytes it sends, and afterwards compares it to the checksum Google stored. A mismatch is a failed upload. The local file is never deleted by this tool. Retrying a failed item in the full-screen view compares both size and MD5 with what is in Drive, and never replaces after a failed check; it offers a numbered copy instead. `put` and `sync` do not remember an earlier failed check.
 - `.DS_Store`, AppleDouble `._` files, and unfinished `.zip.partial` files are not uploaded.
 
 ## My Drive
@@ -20,7 +20,7 @@ You can upload to your own My Drive as well as to shared drives. Files there bel
 
 ## Sharing a computer
 
-Use a separate login for each person. The top right of the screen shows who is signed in, and `s` on the queue screen switches account or signs out. `logout`, or signing in as a different account, removes the queue, the saved folder and half-finished uploads, so the next account does not see or resume them. Only the daily byte count is kept, separately for each account.
+Use a separate login for each person. The top right of the screen shows who is signed in, and `s` on the UPLOADS tab switches account or signs out. `logout`, or signing in as a different account, removes the uploads list, the saved folder and half-finished uploads, so the next account does not see or resume them. Only the daily byte count is kept, separately for each account.
 
 ## What you have to do
 
