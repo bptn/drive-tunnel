@@ -4,6 +4,7 @@
 """
 
 import hashlib
+import os
 import sys
 import tempfile
 import time
@@ -300,6 +301,34 @@ class Questions(Base):
         keys.events = [("key", "r")]
         browser.ask(uploads.items[0])
         self.assertEqual((uploads.items[0]["status"], uploads.items[0]["approved"]), ("waiting", ["there"]))
+
+
+class FolderScreen(Base):
+    def test_results_show_in_color_without_opening_the_queue(self):
+        d = self.d
+        d.load_config, frames = lambda: {}, []
+        d.screen = lambda lines: frames.extend(lines)
+        os.environ.pop("NO_COLOR", None)
+        uploads = d.Uploads(None)
+        uploads.items = [
+            self.queued(self.big, status="done"),
+            self.queued(self.file("other.bin", b"1"), status="failed", ask="differs"),
+        ]
+        browser = d.Browser(None, "a", None, uploads)
+        browser.draw_folders([], [], 100, 40)
+        self.assertTrue(any("\033[32m" in line and "big.bin" in line for line in frames))
+        self.assertTrue(any("\033[31m" in line and "other.bin" in line for line in frames))
+        self.assertTrue(any("needs your answer" in line for line in frames))
+
+
+class Tabs(Base):
+    def test_the_screen_you_are_on_is_highlighted(self):
+        d = self.d
+        d.load_config = lambda: {}
+        browser = d.Browser(None, "a", None, d.Uploads(None))
+        self.assertIn("\033[1;7m FOLDERS ", browser.tab_bar())
+        browser.ready = True
+        self.assertIn("\033[1;7m QUEUE (0) ", browser.tab_bar())
 
 
 class Input(Base):

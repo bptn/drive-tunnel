@@ -2139,10 +2139,23 @@ class Browser:
         who = f"Signed in as {self.account}"[: max(0, width - 15)]
         gap = " " * max(2, width - 1 - len("DRIVE TUNNEL") - len(who))
         head = [f"\033[1mDRIVE TUNNEL\033[0m{gap}\033[36m{who}\033[0m"]
+        head.append(self.tab_bar())
         if self.ready:
             self.draw_upload(head, width, height)
         else:
             self.draw_folders(head, rows, width, height)
+
+    def tab_bar(self) -> str:
+        """The two screens by name, with the one you are on highlighted."""
+        with self.uploads.lock:
+            count = len(self.uploads.items)
+            failed = sum(item["status"] == "failed" for item in self.uploads.items)
+        queue_name = f"QUEUE ({count}, {failed} failed)" if failed else f"QUEUE ({count})"
+        tabs = [
+            f"\033[1;7m {name} \033[0m" if here else f"\033[2m {name} \033[0m"
+            for name, here in (("FOLDERS", not self.ready), (queue_name, self.ready))
+        ]
+        return "  ".join(tabs) + "   Tab switches"
 
     def draw_upload(self, head: list, width: int, height: int) -> None:
         uploads = self.uploads
@@ -2191,9 +2204,15 @@ class Browser:
     def draw_folders(self, head: list, rows: list, width: int, height: int) -> None:
         uploads = self.uploads
         below = ["", uploads.summary()[:width]]
-        with uploads.lock:
-            busy = [item for item in uploads.items if item["status"] == "uploading"]
-            below += [f"  {uploads.line(item)}"[:width] for item in busy]
+        with uploads.lock:  # what is running and how the latest ones went, without leaving this screen
+            running = [item for item in uploads.items if item["status"] == "uploading"]
+            ended = [item for item in uploads.items if item["status"] in ("done", "failed")]
+            for item in running + ended[-4:]:
+                color = status_color(item["status"])
+                label = uploads.line(item)[: width - 2]
+                below.append(f"  \033[{color}m{label}\033[0m" if color else f"  {label}")
+            if any(item.get("ask") and item["status"] == "failed" for item in ended):
+                below.append("A file needs your answer: press Tab, select it, then r."[:width])
         if uploads.holding:
             below.append(uploads.holding[:width])
         below.append("")
@@ -2207,7 +2226,7 @@ class Browser:
             below.append("Open a shared drive, then drag files into it.")
         below += legend(keys + [("Tab", "queue & account"), ("q", "quit")], width)
 
-        window = max(3, height - len(below) - 3)
+        window = max(3, height - len(below) - len(head) - 2)
         start = max(0, min(self.index - window // 2, len(rows) - window))
         lines = head + [f"\033[1;36m{self.location()}\033[0m"]
         lines.append(f"Search: {self.search}" if self.search else "")

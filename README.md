@@ -44,7 +44,7 @@ On a Mac that is already signed in ([setup](docs/setup.md), once), double-click 
 
 To select several at once, press `o` on the upload screen and pick them in the Finder window.
 
-Items go into a queue and upload one at a time while you keep adding more. The upload screen shows the queue and lists its keys: `Space` pause or resume the selected item, `p` pause or resume all, `u`/`d` or `Shift`+arrows change the order, `x` remove, `r` retry a failed item (it asks first if the name is taken in Drive), failed items show in red and finished ones in green, `c` clear finished, `s` switch account or sign out, `Tab` or `Esc` back to the folders. While one item is paused, the next one uploads.
+Items go into a queue and upload one at a time while you keep adding more. The upload screen shows the queue and lists its keys: `Space` pause or resume the selected item, `p` pause or resume all, `u`/`d` or `Shift`+arrows change the order, `x` remove, `r` retry a failed item (it asks first if the name is taken in Drive), failed items show in red and finished ones in green (the folder screen shows the latest results too), `c` clear finished, `s` switch account or sign out, `Tab` or `Esc` back to the folders. While one item is paused, the next one uploads.
 
 - The queue is saved. After closing the window, open it again, press `Tab` then `Space` (one item) or `p` (all) to carry on.
 - It counts what it sent in the last 24 hours and holds the next item before 750 GB. It cannot see uploads made any other way.
