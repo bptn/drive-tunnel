@@ -1,0 +1,38 @@
+# Folder organizer
+
+The organizer renames folders on a contractor disk so each name can be found by search. It does not upload, zip, or delete footage.
+
+Nothing is renamed until you read the plan and answer `y`. A hidden shortcut keeps the old name, so a project that points at the old folder still opens. Camera clip files are never renamed. Card folders and Adobe preview folders are left alone.
+
+## Why the names are not in this repo
+
+The word lists (which events, cities, and contractors exist) come from a rules file on your computer. This repository stays public, so those lists are not stored here. `organize_rules.example.json` is only a shape, with made-up words.
+
+## Commands
+
+```bash
+python3 organize.py import-txt ~/Desktop/Event_Folder_Naming_Steps.txt \
+  --out "$HOME/Library/Application Support/drive-tunnel/organize_rules.json"
+
+python3 organize.py plan /Volumes/SSD \
+  --rules "$HOME/Library/Application Support/drive-tunnel/organize_rules.json"
+
+python3 organize.py apply /Volumes/SSD
+python3 organize.py undo /Volumes/SSD
+```
+
+`plan` prints every rename and writes `.drive-tunnel-organize-plan.json` on that disk. Folders it cannot name without guessing are listed as "needs a decision" and are not renamed. `apply` asks once, then renames only the rows that are ready. MOV, MXF, and MP4 counts are checked before and after. If they differ, the renames are undone.
+
+`undo` puts the folders back and removes the shortcuts and README files this tool added.
+
+## What a name is made of
+
+From the folder's own name, and from the parent for the event and the year only:
+
+`Event_Year_Location_ContentType_Component_Contractor`
+
+A missing year becomes `YearUnconfirmed`. A top-level event folder with no city becomes `LocationUnconfirmed`. A city, stage, or contractor that is not already written on the folder is not added. A top-level folder that holds more than one kind of media stops at `Event_Year_Location`.
+
+## What this does not do yet
+
+It does not zip the folder, compare the zip to the original, or delete the original. Those stay a separate step, and only after you ask.

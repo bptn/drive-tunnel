@@ -1,0 +1,8 @@
+{
+  "events": ["Northstar", "Harbor"],
+  "locations": ["Baycity"],
+  "content_types": ["Video", "Photos", "Audio", "PromotionalAssets"],
+  "components": ["Mainstage", "Day1", "RawFootage", "Edited"],
+  "contractors": ["CameraOne"],
+  "shared_words": ["logo", "logos", "music", "sound effect", "sound effects"]
+}

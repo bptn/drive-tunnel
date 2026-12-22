@@ -10,7 +10,7 @@ The user owns the product and makes the calls. Grok drafted the first version. C
 
 - `main` has the full-screen view, the upload queue and account switching, reviewed by Codex (notes in `docs/reviews/`).
 - Branch from `main`.
-- The folder organizer in the roadmap is not built. Its rules are still needed from the user; do not invent them.
+- The folder organizer planner is in `organize.py` ([docs/organize.md](docs/organize.md)). It renames folders only after a yes, and it does not zip or delete. The word lists stay in the user's own rules file. Do not commit that file or quote its names. Zip-and-compare and delete-after-yes are still not built.
 
 ## Rules
 
