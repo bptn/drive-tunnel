@@ -234,5 +234,59 @@ class Apply(unittest.TestCase):
             self.assertTrue(folder.is_dir())
 
 
+class PlantedFiles(unittest.TestCase):
+    """A contractor disk is not trusted: nothing on it may reach the rest of the computer."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name).resolve()
+        self.disk, self.outside = base / "disk", base / "outside"
+        (self.disk / "Northstar 2024").mkdir(parents=True)
+        (self.outside / "victim").mkdir(parents=True)
+        (self.outside / "precious.txt").write_text("keep me")
+
+    def untouched(self):
+        self.assertEqual(sorted(p.name for p in self.outside.iterdir()), ["precious.txt", "victim"])
+        self.assertEqual((self.outside / "precious.txt").read_text(), "keep me")
+
+    def test_an_undo_record_cannot_leave_the_disk(self):
+        good = {"parent": ".", "old": "a", "new": "b", "readme": ""}
+        for bad in (dict(good, parent=str(self.outside), new="victim"), dict(good, parent="../outside", new="victim"),
+                    dict(good, old="../outside/x"), dict(good, readme="../outside/precious.txt")):
+            (self.disk / organize.UNDO_NAME).write_text(json.dumps({"actions": [bad], "root_readme": ""}))
+            with self.assertRaises(SystemExit):
+                organize.read_undo(self.disk)
+        (self.disk / organize.UNDO_NAME).write_text(
+            json.dumps({"actions": [], "root_readme": "../outside/precious.txt"}))
+        with self.assertRaises(SystemExit):
+            organize.read_undo(self.disk)
+        self.untouched()
+
+    def test_a_plan_cannot_rename_outside_the_disk(self):
+        for path in (str(self.outside / "victim"), "../outside/victim"):
+            plan = {"root": str(self.disk), "counts": organize.count_media(self.disk),
+                    "changes": [{"path": path, "action": "rename", "new_name": "moved", "note": ""}]}
+            with self.assertRaises(SystemExit):
+                organize.apply_plan(self.disk, plan)
+        self.untouched()
+
+    def test_a_planted_shortcut_is_not_written_through(self):
+        for name in (organize.PLAN_NAME, organize.UNDO_NAME):
+            (self.disk / name).symlink_to(self.outside / "precious.txt")
+            with self.assertRaises(SystemExit):
+                organize.write_text_safely(self.disk / name, "gone")
+        plan = organize.build_plan(self.disk, RULES)
+        with self.assertRaises(SystemExit):
+            organize.apply_plan(self.disk, plan)
+        self.assertTrue((self.disk / "Northstar 2024").is_dir())
+        self.untouched()
+
+    def test_system_folders_are_left_alone(self):
+        (self.disk / "$RECYCLE.BIN" / "Harbor 2025 old").mkdir(parents=True)
+        paths = [item["path"] for item in organize.build_plan(self.disk, RULES)["changes"]]
+        self.assertEqual(paths, ["Northstar 2024"])
+
+
 if __name__ == "__main__":
     unittest.main()

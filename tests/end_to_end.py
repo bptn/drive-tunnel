@@ -33,7 +33,7 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urllib.parse.urlparse(self.path); q = urllib.parse.parse_qs(u.query)
         if u.path == "/drive/v3/drives":
-            return self.reply(200, {"drives": [{"id": "root", "name": "Team drive"}]})
+            return self.reply(200, {"drives": [{"id": "team", "name": "Team drive"}]})
         if u.path == "/drive/v3/files":
             parent = re.search(r"'([^']+)' in parents", q["q"][0]).group(1)
             only = "mimeType =" in q["q"][0]
@@ -179,13 +179,22 @@ def session(steps):
     os.close(fd)
     return out.decode(errors="replace")
 paste = lambda p: b"\x1b[200~" + str(p).replace(" ", "\\ ").encode() + b" \x1b[201~"
-# open drive, folder a, folder b; drop, cancel; drop both, confirm; back; quit
+# open My Drive, folder a, folder b; drop, cancel; drop both, confirm; back; quit
 out = session([b"\r", b"\x1b[C", b"\r", paste(one), b"n", paste(drop) + b"", paste(one), b"y", b"", b"", b"q"])
 b_id = next(i for i, f in files.items() if f["name"] == "b" and f["mime"] == FOLDER)
 names = lambda pid: sorted(f["name"] for f in files.values() if f["parent"] == pid)
 assert "solo file.bin" in names(b_id) and "My Folder" in names(b_id), names(b_id)
 assert d.load_config()["destination"]["folder_path"] == "a/b"
-print("VIEW upload OK", names(b_id))
+assert "belong to your account" in out
+print("VIEW upload to My Drive OK", names(b_id))
+# the shared drive is the second choice, and says nothing about ownership
+saved = d.load_config()
+d.save_json(d.CONFIG_PATH, {"client_id": "x", "client_secret": "y"})
+(tmp / "for team.bin").write_bytes(b"team")
+out = session([b"\x1b[B", b"\r", paste(tmp / "for team.bin"), b"y", b"", b"", b"q"])
+assert "for team.bin" in names("team") and "for team.bin" not in names("root") and "belong to your account" not in out
+print("VIEW upload to shared drive OK")
+d.save_json(d.CONFIG_PATH, saved)
 # reopens in the same folder, takes an unbracketed drop, Left goes up
 (tmp / "plain.bin").write_bytes(b"123")
 out = session([str(tmp / "plain.bin").encode(), b"y", b" ", b"\x1b[D", b"\x1b", b"q"])
@@ -279,7 +288,7 @@ for status, depth in ((404, 0), (500, 2)):
 print("FIX5 keeps place OK"); d.screen = _screen
 
 # every way a terminal might deliver a drop
-d.save_json(d.CONFIG_PATH, {"client_id": "x", "client_secret": "y", "destination": {"drive_id": "root", "drive_name": "Team drive", "folder_id": b_id, "folder_path": "a/b", "stack": [{"id": "root", "name": "Team drive"}, {"id": b_id, "name": "b"}]}})
+d.save_json(d.CONFIG_PATH, {"client_id": "x", "client_secret": "y", "destination": {"drive_id": "root", "drive_name": "My Drive", "folder_id": b_id, "folder_path": "a/b", "stack": [{"id": "root", "name": "My Drive"}, {"id": b_id, "name": "b"}]}})
 def view(chunks, gap):
     pid, fd = pty.fork()
     if pid == 0:
@@ -437,8 +446,8 @@ def answer(*keys):
     # The logout test above signed out; sign back in.
     d.save_json(d.TOKEN_PATH, {"refresh_token": "r", "access_token": "a", "expiry": time.time() + 9999})
     d.save_json(d.CONFIG_PATH, {"client_id": "x", "client_secret": "y", "destination": {
-        "drive_id": "root", "drive_name": "Team drive", "folder_id": b_id, "folder_path": "a/b",
-        "stack": [{"id": "root", "name": "Team drive"}, {"id": b_id, "name": "b"}]}})
+        "drive_id": "root", "drive_name": "My Drive", "folder_id": b_id, "folder_path": "a/b",
+        "stack": [{"id": "root", "name": "My Drive"}, {"id": b_id, "name": "b"}]}})
     (d.APP_DIR / "queue.json").unlink(missing_ok=True)
     local = fresh("taken.bin", os.urandom(1234))
     for i in [i for i, f in files.items() if f["name"].startswith("taken") and f["parent"] == b_id]: del files[i]

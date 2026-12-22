@@ -545,6 +545,19 @@ def list_drives(auth: Auth) -> list:
             return drives
 
 
+# Drive's own name for the top of the signed-in person's My Drive.
+MY_DRIVE = {"id": "root", "name": "My Drive"}
+
+
+def places(auth: Auth) -> list:
+    """Everywhere you can upload to: your own My Drive first, then the shared drives."""
+    shared = list_drives(auth)
+    for drive in shared:  # a team can give a shared drive the same name
+        if drive["name"].strip().casefold() == MY_DRIVE["name"].casefold():
+            drive["name"] += " (shared drive)"
+    return [dict(MY_DRIVE), *shared]
+
+
 def list_folders(auth: Auth, parent_id: str) -> list:
     query = (
         f"'{parent_id}' in parents and trashed = false and "
@@ -1139,7 +1152,7 @@ def iter_local_files(root: Path):
 
 def confirm_upload(dest: dict, summary: str, assume_yes: bool) -> None:
     eprint(summary)
-    eprint(f"To: {dest['drive_name']} / {dest.get('folder_path') or '(top of the shared drive)'}")
+    eprint(f"To: {dest['drive_name']} / {dest.get('folder_path') or '(top of the drive)'}")
     if assume_yes:
         return
     if not sys.stdin.isatty():
@@ -1252,17 +1265,15 @@ def run_picker(auth: Auth) -> None:
     if not sys.stdin.isatty():
         run_picker_plain(auth)
         return
-    drives = list_drives(auth)
-    if not drives:
-        raise SystemExit("This account cannot see any shared drives.")
+    drives = places(auth)
     while True:
         names = [item["name"] for item in drives]
-        chosen = choose_row("Shared drives", names)
+        chosen = choose_row("Drives", names)
         if chosen is None:
             eprint("\033[2J\033[HDestination unchanged.")
             return False
         if chosen == -1:
-            eprint("Open a shared drive first.")
+            eprint("Open a drive first.")
             continue
         drive = drives[chosen]
         stack = [{"id": drive["id"], "name": ""}]
@@ -1270,7 +1281,7 @@ def run_picker(auth: Auth) -> None:
             current = stack[-1]
             folders = list_folders(auth, current["id"])
             folder_names = [item["name"] for item in folders]
-            path = "/".join(part["name"] for part in stack if part["name"]) or "(top of the shared drive)"
+            path = "/".join(part["name"] for part in stack if part["name"]) or "(top of the drive)"
             chosen = choose_row(f"{drive['name']} / {path}", folder_names)
             if chosen is None:
                 stack.pop()
@@ -1287,19 +1298,17 @@ def run_picker(auth: Auth) -> None:
                     }
                 )
                 eprint("\033[2J\033[H", end="")
-                eprint(f"Uploads will go to {drive['name']} / {folder_path or '(top of the shared drive)'}")
+                eprint(f"Uploads will go to {drive['name']} / {folder_path or '(top of the drive)'}")
                 return True
             stack.append({"id": folders[chosen]["id"], "name": folders[chosen]["name"]})
 
 
 def run_picker_plain(auth: Auth) -> None:
     """Numbered prompts for a terminal without arrow keys, including Windows."""
-    drives = list_drives(auth)
-    if not drives:
-        raise SystemExit("This account cannot see any shared drives.")
+    drives = places(auth)
     for number, item in enumerate(drives, start=1):
         print(f"{number}. {item['name']}")
-    raw = input("Shared drive number (blank to cancel): ").strip()
+    raw = input("Drive number (blank to cancel): ").strip()
     if not raw:
         raise SystemExit("Destination unchanged.")
     drive = drives[int(raw) - 1]
@@ -1326,7 +1335,7 @@ def run_picker_plain(auth: Auth) -> None:
                     "folder_path": folder_path,
                 }
             )
-            eprint(f"Uploads will go to {drive['name']} / {folder_path or '(top of the shared drive)'}")
+            eprint(f"Uploads will go to {drive['name']} / {folder_path or '(top of the drive)'}")
             return
         item = folders[int(raw) - 1]
         stack.append({"id": item["id"], "name": item["name"]})
@@ -1381,7 +1390,7 @@ def sign_in(client: dict, cancelled=lambda: False):
     }
     url = f"{AUTH_URL}?{urllib.parse.urlencode(params)}"
     if not SINK:
-        eprint("Opening the browser. Sign in with the work account that can write to the shared drive.")
+        eprint("Opening the browser. Sign in with your work account.")
     webbrowser.open(url)
     server.oauth_code = server.oauth_error = None
     server.timeout = 1
@@ -1503,7 +1512,7 @@ def command_whoami(_args) -> None:
 def command_dest(args) -> None:
     if args.show:
         dest = saved_destination()
-        print(f"{dest['drive_name']} / {dest.get('folder_path') or '(top of the shared drive)'}")
+        print(f"{dest['drive_name']} / {dest.get('folder_path') or '(top of the drive)'}")
         return
     if run_picker(Auth()) and sys.stdin.isatty():
         command_start(args, ready=True)
@@ -2227,7 +2236,7 @@ def only_window():
 
 
 class Browser:
-    """One screen: move through the shared drives, drop files into the folder you are in."""
+    """One screen: move through your drives, drop files into the folder you are in."""
 
     def __init__(self, auth: Auth, account: str, keyboard: Keyboard, uploads: Uploads):
         self.auth = auth
@@ -2259,14 +2268,14 @@ class Browser:
         self.cache: dict = {}
 
     def location(self) -> str:
-        return " / ".join(part["name"] for part in self.stack) or "Shared drives"
+        return " / ".join(part["name"] for part in self.stack) or "Drives"
 
     def rows(self) -> list:
         key = self.stack[-1]["id"] if self.stack else ""
         if key not in self.cache:
             screen([self.location(), "", "Loading..."])
             if not key:
-                self.cache[key] = [dict(item, mimeType=FOLDER_MIME) for item in list_drives(self.auth)]
+                self.cache[key] = [dict(item, mimeType=FOLDER_MIME) for item in places(self.auth)]
             else:
                 items = paged_files(self.auth, f"'{key}' in parents and trashed = false")
                 self.cache[key] = sorted(items, key=lambda item: item.get("mimeType") != FOLDER_MIME)
@@ -2328,7 +2337,7 @@ class Browser:
             lines += ["\033[1;7m  DRAG FILES OR FOLDERS HERE, OR PRESS o TO CHOOSE SEVERAL  \033[0m"[: width + 11]]
             lines.append("Nothing is sent until you press y.")
         else:
-            lines.append("Press Esc and open a shared drive to add files.")
+            lines.append("Press Esc and open a drive to add files.")
         if os.environ.get("TERM_PROGRAM") == "vscode":
             lines.append("Dragging from the VS Code file list? Hold Shift as you drop.")
         if self.typed:
@@ -2532,7 +2541,7 @@ class Browser:
             self.note = "Cancelled. Names were left as they are."
             return
         try:
-            record = json.loads(undo_path.read_text())
+            record = organize.read_undo(Path(self.disk))
             organize.undo_actions(Path(self.disk), record["actions"])
             root_note = record.get("root_readme") or ""
             if root_note:
@@ -2540,7 +2549,7 @@ class Browser:
                 if note.is_file() and not note.is_symlink():
                     note.unlink()
             undo_path.unlink()
-        except (OSError, json.JSONDecodeError, KeyError) as exc:
+        except (SystemExit, OSError, json.JSONDecodeError, KeyError) as exc:
             self.note = str(exc)[:180]
             return
         self.note = "Folders restored."
@@ -2581,7 +2590,7 @@ class Browser:
             below.append("\033[1mPress u to upload here, or drag files in.\033[0m")
             keys.append(("u", "upload here"))
         else:
-            below.append("Open a shared drive, then drag files into it.")
+            below.append("Open a drive, then drag files into it.")
         below += legend(keys + [("Tab", "queue & account"), ("q", "quit")], width)
 
         window = max(3, height - len(below) - len(head) - 2)
@@ -2644,7 +2653,7 @@ class Browser:
 
     def pick(self) -> None:
         if not self.stack:
-            self.note = "Press Esc and open a shared drive first."
+            self.note = "Press Esc and open a drive first."
             return
         if sys.platform != "darwin":
             self.note = "The file window needs a Mac. Drag the files in instead."
@@ -2751,7 +2760,7 @@ class Browser:
             self.uploads.items, self.uploads.holding, self.uploads.changed = [], "", []
         self.account, self.stack, self.cache = email, [], {}
         self.index, self.search, self.typed, self.ready = 0, "", "", False
-        self.note = f"Signed in as {email}. Open a shared drive."
+        self.note = f"Signed in as {email}. Open a drive."
 
     def confirm(self, paths: list) -> bool:
         """Show what will be sent. More drops add to the list."""
@@ -2762,6 +2771,9 @@ class Browser:
             into = wrap(self.location(), width - 6)
             lines.append(f"Into: \033[1;36m{into[0]}\033[0m")
             lines += [f"      \033[1;36m{part}\033[0m" for part in into[1:]]
+            if self.stack and self.stack[0]["id"] == MY_DRIVE["id"]:
+                lines += wrap("My Drive: new files belong to your account, not to a team. "
+                              "A replaced file keeps its owner.", width)
             if sent_last_day() + sum(size for _count, size in sizes) > DAILY_LIMIT:
                 lines.append("This passes today's 750 GB limit. Some items will wait.")
             lines.append("")
@@ -2838,11 +2850,11 @@ class Browser:
                 # Possibly only the first piece. Keep it and show it.
                 self.typed += value
                 self.ready = bool(self.stack)
-                self.note = "" if self.stack else "Open a shared drive first, then drop the file."
+                self.note = "" if self.stack else "Open a drive first, then drop the file."
                 return True
             self.typed = ""
             if not self.stack:
-                self.note = "Open a shared drive first, then drop the file."
+                self.note = "Open a drive first, then drop the file."
             elif self.confirm(paths):
                 self.enqueue(paths)
             return True
@@ -3167,7 +3179,7 @@ def job_count(value: str) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Stream files from an SSD straight into one chosen Google Drive shared-drive folder."
+        description="Stream files from an SSD straight into one chosen Google Drive folder."
     )
     parser.set_defaults(func=command_start)
     sub = parser.add_subparsers(dest="command")
@@ -3185,7 +3197,7 @@ def build_parser() -> argparse.ArgumentParser:
     who = sub.add_parser("whoami", help="Show the signed-in Google account")
     who.set_defaults(func=command_whoami)
 
-    dest = sub.add_parser("dest", help="Choose the shared-drive folder uploads go to")
+    dest = sub.add_parser("dest", help="Choose the Drive folder uploads go to")
     dest.add_argument("show", nargs="?", choices=["show"], help="Print the saved folder and exit")
     dest.set_defaults(func=command_dest)
 

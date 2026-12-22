@@ -489,6 +489,52 @@ class Latest(Base):
         self.assertEqual(len(shown), 4)
 
 
+class MyDrive(Base):
+    def browser(self, *answers):
+        d = self.d
+        self.frames = []
+        d.load_config, d.screen = lambda: {}, lambda lines: self.frames.append(lines)
+        d.list_drives = lambda auth: [{"id": "s1", "name": "Team drive"}]
+
+        class Keys:
+            def discard_keys(self):
+                pass
+
+            def next(self):
+                return "key", answers[0]
+
+        return d.Browser(None, "a", Keys(), d.Uploads(None))
+
+    def test_my_drive_is_listed_first_above_the_shared_drives(self):
+        browser = self.browser()
+        self.assertEqual([row["name"] for row in browser.rows()], ["My Drive", "Team drive"])
+        self.assertEqual(browser.rows()[0]["id"], "root")
+
+    def test_the_confirmation_says_the_files_will_be_yours(self):
+        browser = self.browser("n")
+        browser.stack = [dict(self.d.MY_DRIVE)]
+        browser.confirm([self.big])
+        shown = " ".join(self.frames[-1])  # the notice wraps in a narrow window
+        self.assertIn("belong to your account", " ".join(shown.split()))
+
+    def test_a_shared_drive_called_my_drive_is_told_apart(self):
+        browser = self.browser()
+        self.d.list_drives = lambda auth: [{"id": "s2", "name": "my drive"}]
+        self.assertEqual([row["name"] for row in browser.rows()], ["My Drive", "my drive (shared drive)"])
+
+
+class Input(Base):
+    def test_a_bad_paste_does_not_stick_to_the_next_drop(self):
+        d = self.d
+        d.load_config = lambda: {}
+        browser = d.Browser(None, "a", None, None)
+        browser.stack, got = [{"id": "f", "name": "D"}], []
+        browser.confirm = lambda paths: got.extend(paths) or False
+        browser.handle("drop", "/no/such/thing", [])
+        browser.handle("drop", str(self.big), [])
+        self.assertEqual(got, [self.big])
+
+
 class OrganizeScreen(Base):
     def rules(self):
         self.d.APP_DIR.mkdir(parents=True, exist_ok=True)
@@ -596,18 +642,6 @@ class OrganizeScreen(Base):
         browser.handle("drop", str(disk), [])
         self.assertIsNone(browser.plan)
         self.assertTrue((disk / "Northstar 2024 Baycity footage").is_dir())
-
-
-class Input(Base):
-    def test_a_bad_paste_does_not_stick_to_the_next_drop(self):
-        d = self.d
-        d.load_config = lambda: {}
-        browser = d.Browser(None, "a", None, None)
-        browser.stack, got = [{"id": "f", "name": "D"}], []
-        browser.confirm = lambda paths: got.extend(paths) or False
-        browser.handle("drop", "/no/such/thing", [])
-        browser.handle("drop", str(self.big), [])
-        self.assertEqual(got, [self.big])
 
 
 if __name__ == "__main__":

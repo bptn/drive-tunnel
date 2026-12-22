@@ -25,6 +25,7 @@ RAW_WORDS = ("rawfootage", "rushes", "footage", "original", "raw")
 EDITED_WORDS = ("exported", "edited", "recap", "outro", "sizzle", "edit")
 PLAN_NAME = ".drive-tunnel-organize-plan.json"
 UNDO_NAME = ".drive-tunnel-organize-undo.json"
+SYSTEM_DIRS = {"$recycle.bin", "system volume information", "found.000"}
 
 
 def eprint(message: str) -> None:
@@ -189,7 +190,7 @@ def walk_dirs(root: Path) -> list:
         kept = []
         for name in sorted(dirnames):
             path = current / name
-            if name.startswith(".") or path.is_symlink() or protected(path, root):
+            if name.startswith(".") or name.lower() in SYSTEM_DIRS or path.is_symlink() or protected(path, root):
                 continue
             kept.append(name)
             found.append(path)
@@ -387,9 +388,56 @@ def hide(path: Path) -> None:
         eprint(f"Could not hide the old-name shortcut: {path.name}")
 
 
+def plain_name(name) -> bool:
+    """One name, not a route to somewhere else."""
+    return isinstance(name, str) and name not in ("", ".", "..") and "/" not in name and "\\" not in name
+
+
+def inside(root: Path, relative) -> bool:
+    """True if this path from a plan or undo file stays on the chosen disk."""
+    if not isinstance(relative, str) or Path(relative).is_absolute() or ".." in Path(relative).parts:
+        return False
+    base, target = root.resolve(), (root / relative).resolve()
+    return target == base or base in target.parents
+
+
+def write_text_safely(path: Path, text: str) -> None:
+    """Never write through a shortcut: a disk could point one at a file elsewhere."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    if path.is_symlink():
+        raise SystemExit(f"{path.name} on this disk is a shortcut, so it was not written.")
+    with os.fdopen(os.open(path, flags, 0o644), "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+def read_undo(root: Path) -> dict:
+    """The undo record, only if every entry stays on this disk."""
+    path = root / UNDO_NAME
+    refused = "The undo record on this disk is not one this tool can trust. Nothing was changed."
+    try:
+        if path.is_symlink():
+            raise ValueError("shortcut")
+        record = json.loads(path.read_text(encoding="utf-8"))
+        note = record.get("root_readme") or ""
+        good = not note or (plain_name(note) and note.endswith("_README.txt"))
+        for action in record["actions"]:
+            if "removed_partial" in action or "parent" not in action:
+                continue
+            readme = action.get("readme") or ""
+            good = good and inside(root, action["parent"]) and plain_name(action["old"]) and plain_name(action["new"])
+            good = good and (not readme or (plain_name(readme) and readme.endswith("_README.txt")))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        raise SystemExit(refused) from None
+    if not good:
+        raise SystemExit(refused)
+    return record
+
+
 def preflight(root: Path, renames: list) -> None:
     seen = {}
     for item in renames:
+        if not inside(root, item.get("path")) or not plain_name(item.get("new_name")):
+            raise SystemExit("The plan names something outside this disk. Nothing was changed.")
         source = root / item["path"]
         new_name = item["new_name"]
         if source.is_symlink() or not source.is_dir():
@@ -422,7 +470,7 @@ def rollback(root: Path, done: list, root_readme: str) -> None:
 def apply_plan(root: Path, plan: dict) -> list:
     if Path(plan["root"]).resolve() != root.resolve():
         raise SystemExit("This plan was written for a different disk. Run plan again.")
-    if (root / UNDO_NAME).exists():
+    if (root / UNDO_NAME).exists() or (root / UNDO_NAME).is_symlink():
         raise SystemExit("This disk already has an organizer undo record. Run undo before applying again.")
     before = count_media(root)
     if (before["mov"], before["mxf"], before["mp4"]) != (
@@ -454,8 +502,8 @@ def apply_plan(root: Path, plan: dict) -> list:
             hide(target.parent / old_name)
             note_name = folder_note_name(item["new_name"])
             readme = target / note_name
-            if not readme.exists():
-                readme.write_text(readme_text(item["new_name"], old_name, item["note"]))
+            if not readme.exists() and not readme.is_symlink():
+                write_text_safely(readme, readme_text(item["new_name"], old_name, item["note"]))
                 entry["readme"] = note_name
                 save_undo(root, done, "")
         root_readme = write_root_readme(root, plan)
@@ -473,7 +521,7 @@ def apply_plan(root: Path, plan: dict) -> list:
 def write_root_readme(root: Path, plan: dict) -> str:
     note_name = drive_note_name(root)
     readme = root / note_name
-    if readme.exists():
+    if readme.exists() or readme.is_symlink():
         return ""
     label = root.name or "Drive"
     names = []
@@ -483,14 +531,14 @@ def write_root_readme(root: Path, plan: dict) -> str:
     lines = [label, "Event folders on this drive.", ""]
     lines.extend(f"- {name}" for name in names)
     lines.append("")
-    readme.write_text("\n".join(lines))
+    write_text_safely(readme, "\n".join(lines))
     return note_name
 
 
 def save_undo(root: Path, done: list, root_readme: str) -> None:
     payload = {"actions": list(reversed(done)), "root_readme": root_readme}
     path = root / UNDO_NAME
-    path.write_text(json.dumps(payload, indent=2) + "\n")
+    write_text_safely(path, json.dumps(payload, indent=2) + "\n")
     hide(path)
 
 
@@ -543,7 +591,7 @@ def command_plan(args) -> None:
     plan = build_plan(root, load_rules(Path(args.rules).expanduser()))
     print(render(plan))
     destination = root / PLAN_NAME
-    destination.write_text(json.dumps(plan, indent=2) + "\n")
+    write_text_safely(destination, json.dumps(plan, indent=2) + "\n")
     hide(destination)
     eprint(f"Plan saved on the disk as {PLAN_NAME}. Nothing was renamed.")
 
@@ -566,7 +614,7 @@ def command_undo(args) -> None:
     undo_path = root / UNDO_NAME
     if not undo_path.is_file():
         raise SystemExit("This disk has no organizer undo record.")
-    record = json.loads(undo_path.read_text())
+    record = read_undo(root)
     confirm("Put the renamed folders back? [y/N] ", args.yes)
     undo_actions(root, record["actions"])
     root_note = record.get("root_readme") or ""
