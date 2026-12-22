@@ -25,6 +25,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import textwrap
 import tempfile
 import threading
 import time
@@ -207,6 +208,13 @@ def human(n: float) -> str:
             return f"{value:.1f} {unit}"
         value /= 1024
     return f"{n:.0f} B"
+
+
+def speed(rate: float) -> str:
+    """Bytes per second in both units: MB/s for files, Mbps as internet plans and speed tests say."""
+    mb = rate / 1e6
+    places = 1 if mb < 10 else 0
+    return f"{mb:.{places}f} MB/s ({mb * 8:.0f} Mbps)"
 
 
 def eta(seconds: float) -> str:
@@ -443,10 +451,9 @@ def explain_google_error(status: int, payload: bytes) -> str:
     lower = message.lower()
     if rate_limited(status, payload) or ("750" in lower and "limit" in lower):
         return (
-            f"{message}\nGoogle is still limiting this account after several retries. "
-            "It may have hit the 750 GB upload limit for the past 24 hours, which is "
-            "per user across My Drive and every shared drive. Run the same command "
-            "again later."
+            f"Google is limiting this account ({message.strip().rstrip('.')}). It may have hit "
+            "the 750 GB upload limit for the past 24 hours, which is per user across "
+            "My Drive and every shared drive. Try again later."
         )
     if "storagequotaexceeded" in lower:
         return f"{message}\nThe shared drive's storage quota is full."
@@ -595,6 +602,10 @@ class SessionExpired(Exception):
     pass
 
 
+class Refused(OSError):
+    """Google answered, but will not take more for now. Worth another try."""
+
+
 def stored_bytes(headers: dict) -> int:
     """Read a 308 reply. No Range header means Google has nothing yet."""
     rng = headers.get("range", "")
@@ -620,7 +631,7 @@ def query_session(session_uri: str, total: int):
     if status in (404, 410):
         raise SessionExpired()
     if status in (429, 500, 502, 503, 504) or rate_limited(status, payload):
-        raise OSError(f"Google returned {status}")
+        raise Refused(explain_google_error(status, payload))
     raise SystemExit(explain_google_error(status, payload))
 
 
@@ -730,7 +741,7 @@ class Progress:
             remaining = (self.total - done) / rate if rate else float("inf")
             percent = 100 * done / self.total if self.total else 100
             show_progress(
-                f"{human(done)} / {human(self.total)}  {percent:.0f}%  {human(rate)}/s  ETA {eta(remaining)}"
+                f"{human(done)} / {human(self.total)}  {percent:.0f}%  {speed(rate)}  ETA {eta(remaining)}"
             )
 
 
@@ -794,6 +805,9 @@ def stream_file(session_uri: str, path: Path, total: int, already: int, hasher=N
                 ask_first = True
             else:
                 raise SystemExit(explain_google_error(status, payload))
+        except Refused as exc:
+            problem = str(exc)
+            ask_first = True
         except (OSError, http.client.HTTPException) as exc:
             problem = f"The connection dropped ({scrub(str(exc))})"
             ask_first = True
@@ -801,7 +815,10 @@ def stream_file(session_uri: str, path: Path, total: int, already: int, hasher=N
             best, attempt = position, 0
         attempt += 1
         if attempt > MAX_ATTEMPTS:
-            raise SystemExit(f"{problem}. Run the same command again. It continues this file.")
+            # The 750 GB case pauses the queue; other failures wait for r.
+            key = "p" if "750 GB" in problem else "r"
+            again = f"Press {key} to try again" if SINK else "Run the same command again"
+            raise SystemExit(f"{problem.rstrip('.')}. {again}. It continues this file.")
         backoff(attempt)
 
 
@@ -853,7 +870,8 @@ def check_session(session_uri: str, total: int):
             return query_session(session_uri, total)
         except (OSError, http.client.HTTPException) as exc:
             if attempt == MAX_ATTEMPTS or STOP.is_set():
-                raise SystemExit(f"Network error talking to Google: {scrub(str(exc))}") from exc
+                kind = "" if isinstance(exc, Refused) else "Network error talking to Google: "
+                raise SystemExit(kind + scrub(str(exc))) from exc
             backoff(attempt)
 
 
@@ -1601,7 +1619,7 @@ class Uploads:
                 status = "waiting"
                 detail = " ".join(self.progress.split("  ")[:2])  # how far it got
             except (SystemExit, Exception) as exc:
-                status, detail = "failed", scrub(str(exc) or type(exc).__name__)
+                status, detail = "failed", " ".join(scrub(str(exc) or type(exc).__name__).split())
                 if path.is_dir() and self.message:
                     detail = f"{detail} {self.message}"
                 if "750 GB" in detail:
@@ -1795,7 +1813,7 @@ class Browser:
         with uploads.lock:
             items = list(uploads.items)
             self.chosen = max(0, min(self.chosen, len(items) - 1))
-            window = max(3, height - len(lines) - 7)
+            window = max(3, height - len(lines) - 10)
             start = max(0, min(self.chosen - window // 2, len(items) - window))
             for number, item in enumerate(items[start : start + window], start=start):
                 label = uploads.line(item)[: width - 4]
@@ -1805,7 +1823,7 @@ class Browser:
         lines.append("")
         for message in (uploads.holding, items[self.chosen]["detail"] if items else "", self.note):
             if message:
-                lines.append(message[:width])
+                lines += textwrap.wrap(message, max(20, width - 1))
         one = "resume" if items and items[self.chosen]["status"] == "paused" else "pause"
         every = "resume all" if uploads.paused else "pause all"
         lines += legend(
