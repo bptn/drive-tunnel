@@ -185,14 +185,14 @@ b_id = next(i for i, f in files.items() if f["name"] == "b" and f["mime"] == FOL
 names = lambda pid: sorted(f["name"] for f in files.values() if f["parent"] == pid)
 assert "solo file.bin" in names(b_id) and "My Folder" in names(b_id), names(b_id)
 assert d.load_config()["destination"]["folder_path"] == "a/b"
-assert "belong to your account" in out
+assert "belong to you, not a team" in out
 print("VIEW upload to My Drive OK", names(b_id))
 # the shared drive is the second choice, and says nothing about ownership
 saved = d.load_config()
 d.save_json(d.CONFIG_PATH, {"client_id": "x", "client_secret": "y"})
 (tmp / "for team.bin").write_bytes(b"team")
 out = session([b"\x1b[B", b"\r", paste(tmp / "for team.bin"), b"y", b"", b"", b"q"])
-assert "for team.bin" in names("team") and "for team.bin" not in names("root") and "belong to your account" not in out
+assert "for team.bin" in names("team") and "for team.bin" not in names("root") and "belong to you, not a team" not in out
 print("VIEW upload to shared drive OK")
 d.save_json(d.CONFIG_PATH, saved)
 # reopens in the same folder, takes an unbracketed drop, Left goes up
@@ -375,7 +375,7 @@ h.close()
 (d.APP_DIR / "queue.json").unlink()
 one, two = mk("view1.bin", 30_000_001), mk("view2.bin", 900)
 out = session([b"u", paste(one), b"y", paste(two), b"y", b"\t", b"", b"", b"", b"\x1b", b"q"])
-assert "view1.bin" in names(b_id) and "view2.bin" in names(b_id) and "choose files" in out and "retry failed" in out; print("QUEUE in the view OK")
+assert "view1.bin" in names(b_id) and "view2.bin" in names(b_id) and "choose files" in out and "fix or retry" in out; print("QUEUE in the view OK")
 
 # several files at once, and the new keys
 d.save_json(d.APP_DIR / "queue.json", [])
@@ -454,11 +454,24 @@ def answer(*keys):
     out = session([b"u", paste(local), b"y", b"", b"", *keys, b"", b"", b"q"])
     return local, out
 local, out = answer()
-assert files["clash"]["data"] == b"someone else" and "\x1b[7;31m" in out; print("CLASH nothing replaced, shown in red OK")
-local, out = answer(b"r", b"y")
-assert files["clash"]["data"] == b"someone else" and any(f["name"] == "taken (2).bin" and f["data"] == local.read_bytes() for f in files.values()) and "\x1b[7;32m" in out; print("CLASH copy OK")
+assert files["clash"]["data"] == b"someone else" and "\x1b[33mneeds attention" in out; print("CLASH nothing replaced, shown in red OK")
+local, out = answer(b"r", b"1")
+assert files["clash"]["data"] == b"someone else" and any(f["name"] == "taken (2).bin" and f["data"] == local.read_bytes() for f in files.values()) and "\x1b[32mdone" in out; print("CLASH copy OK")
 assert 'saved in Drive as "taken (2).bin"' in out; print("CLASH copy name shown OK")
-local, out = answer(b"r", b"r")
-assert files["clash"]["data"] == local.read_bytes(); print("CLASH replace when asked OK")
-local, out = answer(b"r", b"n")
+local, out = answer(b"r", b"2", b"2", b"2", b"n", b"3")
+assert files["clash"]["data"] == b"someone else"; print("CLASH 2 alone never replaces OK")
+local, out = answer(b"R", b"2", b"Y")
+assert files["clash"]["data"] == local.read_bytes(); print("CLASH replace when confirmed OK")
+# same name and size, different contents: not skipped
+same = b"z" * 1234
+def twin():
+    d.save_json(d.APP_DIR / "queue.json", [])
+    files["twin"] = {"name": "twin.bin", "parent": b_id, "mime": "application/octet-stream", "data": same}
+    return session([b"u", paste(fresh("twin.bin", bytes(reversed(range(256))) * 4 + b"q" * 210)), b"y", b"", b"", b"q"])
+out = twin()
+assert files["twin"]["data"] == same and "needs attention" in out and "1 to review" in out; print("SAME SIZE different contents is asked about OK")
+# "/" searches; letters are then only text, so q and u do not act
+out = session([b"/", b"u", b"q", b"\x1b", b"q"])
+assert "Search: uq" in out and "DRAG FILES" not in out.split("Search: uq")[0]; print("SEARCH with u and q OK")
+local, out = answer(b"r", b"3")
 assert files["clash"]["data"] == b"someone else" and "taken (2).bin" not in names(b_id); print("CLASH leave it OK")

@@ -23,7 +23,7 @@ Fixes:
 
 Ease of use:
 
-- A full-screen view: browse with the arrow keys, press `u`, drag a file or folder in, press `y`.
+- A full-screen view: browse with the arrow keys, press `U`, drag a file or folder in, press `Y`.
 - The current location stays visible in the folder picker.
 - **Drive Tunnel.command** opens the view with a double-click on a Mac.
 
