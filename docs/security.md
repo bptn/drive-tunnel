@@ -1,0 +1,41 @@
+# Security
+
+Drive Tunnel is a local program with a long-lived key to one Google account's Drive. The design keeps that key small, local, and easy to destroy. It does not make a lost laptop harmless. Disk encryption and a dedicated upload account do that.
+
+## What the tool does
+
+- OAuth 2.0 authorization-code flow with PKCE (S256) and a random `state` value. PKCE binds the browser reply to this process, so a stolen authorization code is not enough to mint a token.
+- The refresh token, the client secret, and unfinished upload sessions are stored in the user application-support directory, mode `0700` for the directory and `0600` for the files. On macOS that is `~/Library/Application Support/drive-tunnel/`. On Linux, `~/.config/drive-tunnel/`.
+- If those files are readable by anyone else, the tool tightens the mode before it talks to Google. If the directory is still loose, it stops.
+- Every Google URL has to be `https` and a `googleapis.com` or `accounts.google.com` host. An upload session URL from Google is checked the same way before any bytes are sent.
+- Tokens, authorization codes, and upload session URLs are not printed. Error text has `upload_id` redacted.
+- An upload refuses to start until a destination folder has been saved with `dest`. The path is printed before the send.
+- `sync` and `put` never delete Drive files. A same-size file is skipped. A different-size file is replaced in place rather than duplicated.
+- After a complete upload, the tool reads the local file again, computes MD5, and compares it to the checksum Google stored. A mismatch is a failed upload. The local file is never deleted by this tool.
+- `.DS_Store`, AppleDouble `._` files, and unfinished `.zip.partial` files are not uploaded.
+
+## What you have to do
+
+- Sign in with a work account that can write to the marketing shared drive and as little else as possible. The scope is `https://www.googleapis.com/auth/drive` because the folders already exist and were created by other people. The narrower `drive.file` scope cannot see those folders, so it cannot do this job. The wide scope is the dangerous part. The dedicated account is how you contain it.
+- Keep the OAuth consent screen Internal.
+- Do not commit `client_secret.json`, and do not put the Application Support directory in a sync folder or a dotfiles repo.
+- Turn on full-disk encryption before the first sign-in. The token is a password for Drive until you revoke it.
+- Lock the computer while an upload is running. The upload is authorized for as long as the token file is present.
+- Run `logout` on a machine you are giving away, and remove the app from the Google account's security page.
+- Do not run this on a shared login.
+
+## What it will not protect against
+
+- Malware running as you can read the token file and use it.
+- A Destination you confirm by mistake. The prompt shows the folder. It cannot know which event you meant.
+- Google's 750 GB daily cap, a full shared drive, or an administrator who disables third-party Drive access.
+- Someone with the external SSD. This tool does not encrypt the contractor files. They are already on that disk.
+
+## Scope choice
+
+| Scope | Can upload into an existing marketing folder? | Blast radius |
+| --- | --- | --- |
+| `drive.file` | No. It only sees files this app created. | Smaller, and the wrong tool for this job. |
+| `drive` | Yes. | Every Drive file that user can open. |
+
+That is why the setup guide asks for a dedicated uploader account and an Internal consent screen, not a narrower scope that cannot reach the folder.
