@@ -96,10 +96,17 @@ class NothingIsReplacedWithoutAsking(Base):
     def test_approval_covers_only_the_file_that_was_shown(self):
         sent = self.intercept_upload()
         newcomer = dict(self.drive_copy(b"other"), id="someone-new")
+        yes = frozenset({self.d.approval(self.big, "f", "there")})
         with self.assertRaises(self.d.Clash) as caught:
-            self.upload([newcomer], conflict="replace", approved=frozenset({"there"}))
-        self.assertEqual((sent, caught.exception.targets), ([], ["someone-new"]))
-        self.upload([newcomer, self.drive_copy(b"other")], conflict="replace", approved=frozenset({"there"}))
+            self.upload([newcomer], conflict="replace", approved=yes)
+        self.assertEqual(caught.exception.targets, [self.d.approval(self.big, "f", "someone-new")])
+        # the approved Drive file, renamed so that a different local file now meets it
+        other = self.file("other.bin", b"z" * 10)
+        with self.assertRaises(self.d.Clash):
+            self.d.upload_one(None, other, "f", False, True, existing=[self.drive_copy(b"other")],
+                              conflict="replace", approved=yes)
+        self.assertEqual(sent, [])
+        self.upload([newcomer, self.drive_copy(b"other")], conflict="replace", approved=yes)
         self.assertEqual(sent, [("big.bin", "there")])
 
     def test_a_session_saved_by_an_older_version_is_not_resumed(self):

@@ -621,12 +621,17 @@ class Clash(SystemExit):
 
     def __init__(self, message: str, failed_check: bool = False, targets: tuple = ()):
         super().__init__(message)
-        self.targets = list(targets)  # Drive ids that "replace" would overwrite
+        self.targets = list(targets)  # what "replace" would overwrite, as approval() writes it
         self.failed_check = failed_check  # replacing is not offered after a failed check
 
 
 class FolderFailed(SystemExit):
     """Some files in a folder failed. The message names one; it is not a limit refusal."""
+
+
+def approval(path: Path, parent_id: str, file_id: str) -> str:
+    """One yes to replacing: this local file, over that Drive file, in that folder. Nothing wider."""
+    return f"{path}|{parent_id}|{file_id}"
 
 
 class Refused(OSError):
@@ -988,9 +993,13 @@ def upload_one(
                 progress.set(path, total)
                 return "skipped"
         elif conflict == "replace" and not recheck and (
-            approved is None or any(item["id"] in approved for item in existing)
-        ):  # None: --different replace on the command line, which covers any file
-            replaced = next(item["id"] for item in existing if approved is None or item["id"] in approved)
+            # None: --different replace on the command line, which covers any file
+            allowed := [
+                item["id"] for item in existing
+                if approved is None or approval(path, parent_id, item["id"]) in approved
+            ]
+        ):
+            replaced = allowed[0]
         elif conflict == "skip":
             say(f"Left the one in Drive alone: {path.name}")
             progress.set(path, total)
@@ -999,7 +1008,7 @@ def upload_one(
             how = "Press r to choose." if SINK else "Run again with --different copy (or replace)."
             what = "does not match your file" if recheck else "is a different file"
             keep = " Do not delete the local file." if recheck else ""
-            raise Clash(f'"{path.name}" in Drive {what}. {how}{keep}', recheck, (existing[0]["id"],))
+            raise Clash(f'"{path.name}" in Drive {what}. {how}{keep}', recheck, (approval(path, parent_id, existing[0]["id"]),))
 
     key = session_key(path, parent_id, replaced or (name if name != path.name else "new"))
     session_uri = load_sessions().get(key)
@@ -1766,17 +1775,13 @@ def screen(lines: list) -> None:
 
 
 def drive_has(path: Path, item: dict, size: int) -> int:
-    """Bytes Drive confirms it holds for this queued file. 0 when unsure."""
-    sessions, folder_id, conflict = load_sessions(), item["folder_id"], item.get("conflict")
-    base = session_key(path, folder_id, "")
-    kinds = [key[len(base) :] for key in sessions if key.startswith(base)]
-    if conflict == "copy":
-        chosen = [kind for kind in kinds if kind.startswith(f"{path.stem} (")]
-    elif conflict == "replace":
-        chosen = [kind for kind in kinds if kind in item.get("approved", ())]
-    else:
-        chosen = []
-    uri = sessions.get(base + (chosen[0] if chosen else "new"))
+    """Bytes Drive confirms it holds for this queued file. 0 when unsure.
+
+    A copy or a replacement picks its session only once it sees what is in Drive, so it counts as 0.
+    """
+    if item.get("conflict"):
+        return 0
+    uri = load_sessions().get(session_key(path, item["folder_id"]))
     if not uri:
         return 0
     try:
