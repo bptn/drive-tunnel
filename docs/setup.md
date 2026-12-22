@@ -81,7 +81,7 @@ python3 drive_tunnel.py dest
 - Up and down move the highlight.
 - Enter opens the highlighted folder.
 - Escape goes back. At the drive list, Escape quits without changing the saved folder.
-- Press `/` to search the folders on screen. Backspace edits the search, Esc leaves it.
+- In this `dest` picker, type to filter the folders on screen; Backspace edits. In the full-screen view, press `/` first, and Esc leaves the search.
 - `u` saves the folder you are currently inside and opens the screen where you drag a file or folder in. Press `y` to upload it.
 
 After this first time, `python3 drive_tunnel.py` opens the same view. The commands in the next step do the same job by hand.

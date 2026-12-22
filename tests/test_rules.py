@@ -349,6 +349,8 @@ class Replacing(Base):
         self.assertEqual(self.answer(r, r, r, ("key", "QUIT")), "failed")
 
     def test_a_click_confirms_only_on_the_words(self):
+        os.environ["COLUMNS"] = "100"
+        self.addCleanup(os.environ.pop, "COLUMNS", None)
         click = lambda column, row: ("click", f"{column};{row}")
         # the question and both answers share row 1: 'Replace "big.bin" in Drive with yours?    y replace'
         self.assertEqual(self.answer(("key", "r"), click(3, 1), click(3, 4), ("key", "n"), ("key", "n")), "failed")
@@ -383,6 +385,26 @@ class SameSize(Base):
             d.SINK = d.Uploads(None)
             self.assertEqual(d.upload_one(None, self.big, "f", False, verify, existing=existing), "skipped")
             self.assertEqual(d.SINK.already_there(False), "already in Drive, contents not checked")
+
+    def test_a_mismatch_is_not_hidden_by_an_unchecked_twin(self):
+        sent = self.intercept_upload()
+        with self.assertRaises(self.d.Clash):
+            self.upload([self.drive_copy(b"y" * 1000), {"id": "other", "size": "1000"}])
+        self.assertEqual(sent, [])
+
+    def test_a_file_edited_while_being_checked_is_not_called_a_match(self):
+        d = self.d
+        real = d.md5_file
+
+        def edited(path):
+            digest = real(path)
+            os.utime(path, ns=(1, 1))
+            return digest
+
+        d.md5_file = edited
+        with self.assertRaises(SystemExit) as caught:
+            self.upload([self.drive_copy(self.big.read_bytes())])
+        self.assertIn("changed while", str(caught.exception))
 
     def test_a_folder_checked_only_in_part_says_so(self):
         uploads = self.d.Uploads(None)

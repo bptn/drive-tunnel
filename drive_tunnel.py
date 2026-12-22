@@ -1029,12 +1029,15 @@ def upload_one(
         if SINK:
             SINK.progress = ""
         if any(item["md5Checksum"] == local_md5 for item in comparable):
+            now = path.stat()  # edited while it was being read: the match says nothing about it now
+            if (now.st_size, now.st_mtime_ns) != (total, before.st_mtime_ns):
+                raise SystemExit(f"{path.name} changed while it was being checked. Upload it again.")
             if SINK:
                 SINK.verified.add(str(path))
             say(f"Checked {path.name}: the copy in Drive matches your original.", "green")
             progress.set(path, total)
             return "skipped"
-    if same and not recheck and (not verify or len(comparable) < len(same)):
+    if same and not recheck and not comparable:  # a known difference is never passed over
         if SINK:
             SINK.unchecked.add(str(path))
         say(f"Skipped {path.name}: already in Drive, same name and size (contents not checked)", "gray")
@@ -2061,7 +2064,9 @@ class Uploads:
                 elif self.unchecked:
                     detail = f"{plural(len(self.unchecked), 'file')} already in Drive, contents not checked"
                 item.pop("recheck", None)
-                detail = self.outcome() or detail  # what it ended up as in Drive
+                ended = self.outcome()  # what it ended up as in Drive
+                if ended:
+                    detail = f"{ended}; {detail}" if self.unchecked else ended
             except KeyboardInterrupt:
                 status = "waiting"
                 detail = " ".join(self.progress.split("  ")[:2])  # how far it got
@@ -2564,7 +2569,7 @@ class Browser:
         """Only y replaces. n or Esc goes back. Every other key, r included, does nothing."""
         targets = [target for each in items for target in each.get("targets") or ()]
         if len(targets) == 1:
-            name = Path(targets[0].split("|")[0]).name
+            name = Path(targets[0].rsplit("|", 2)[0]).name  # a file name may hold "|"
             question = f'Replace "{name}" in Drive with yours?'
         else:
             question = f"Replace {len(targets)} files in Drive with yours?"
