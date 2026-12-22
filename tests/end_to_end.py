@@ -262,6 +262,7 @@ assert os.waitpid(pid, 0)[1] == 0 and not any(f["name"] == "early.bin" for f in 
 class Keys:
     def __init__(self, *v): self.v = list(v)
     def next(self): return "key", self.v.pop(0)
+    next_action = next
     def wait(self, s): return True
 _screen = d.screen; d.screen = lambda lines: None
 for status, depth in ((404, 0), (500, 2)):
@@ -447,6 +448,7 @@ local, out = answer()
 assert files["clash"]["data"] == b"someone else" and "\x1b[7;31m" in out; print("CLASH nothing replaced, shown in red OK")
 local, out = answer(b"r", b"y")
 assert files["clash"]["data"] == b"someone else" and any(f["name"] == "taken (2).bin" and f["data"] == local.read_bytes() for f in files.values()) and "\x1b[7;32m" in out; print("CLASH copy OK")
+assert 'saved in Drive as "taken (2).bin"' in out; print("CLASH copy name shown OK")
 local, out = answer(b"r", b"r")
 assert files["clash"]["data"] == local.read_bytes(); print("CLASH replace when asked OK")
 local, out = answer(b"r", b"n")

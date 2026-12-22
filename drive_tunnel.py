@@ -26,7 +26,7 @@ import shlex
 import shutil
 import subprocess
 import sys
-import textwrap
+import unicodedata
 import tempfile
 import threading
 import time
@@ -989,6 +989,8 @@ def upload_one(
         if conflict == "copy":
             name, there = copy_name(auth, path, parent_id, total, local_md5)
             if there:
+                if SINK:
+                    SINK.copied.append(name)
                 say(f"Already on Drive as {name}, skipped: {path.name}")
                 progress.set(path, total)
                 return "skipped"
@@ -1076,6 +1078,10 @@ def upload_one(
             raise
     else:
         say(f"Uploaded {path.name} without the MD5 check.")
+    if SINK and name != path.name:
+        SINK.copied.append(name)
+    if SINK and replaced:
+        SINK.replaced.append(path.name)
     return "uploaded"
 
 
@@ -1674,6 +1680,17 @@ def split_input(data: bytes) -> tuple[list, bytes]:
                 break
             events.append(("drop", data[6:end].decode(errors="replace")))
             data = data[end + 6 :]
+        elif re.fullmatch(rb"\x1b\[<[0-9;]*", data):
+            break  # the rest of this mouse report has not arrived yet
+        elif mouse := re.match(rb"\x1b\[<(\d+);(\d+);(\d+)([Mm])", data):
+            button, column, row = (int(part) for part in mouse.groups()[:3])
+            if button == 0 and mouse.group(4) == b"M":
+                events.append(("click", f"{column};{row}"))
+            elif button in (64, 65):  # the wheel moves the highlight
+                events.append(("key", "UP" if button == 64 else "DOWN"))
+            else:  # still an event, so that reading it never waits for another
+                events.append(("none", ""))
+            data = data[mouse.end() :]
         elif data.startswith(b"\x1b"):
             match = re.match(rb"\x1b[\[O][0-9;]*[A-Za-z~]", data)
             if match:
@@ -1741,6 +1758,13 @@ class Keyboard:
             self.pending, self.tail = split_input(data)
         return self.pending.pop(0)
 
+    def next_action(self) -> tuple[str, str]:
+        """The next thing the person did, passing over mouse releases."""
+        while True:
+            event = self.next()
+            if event[0] != "none":
+                return event
+
 
 PICKER = """
 ObjC.import('AppKit');
@@ -1770,7 +1794,34 @@ def choose_in_finder() -> list:
     return [Path(line) for line in result.stdout.splitlines() if line and Path(line).exists()]
 
 
+def columns(text: str) -> int:
+    """How wide text is on screen. Some characters take two columns."""
+    return sum(
+        0 if unicodedata.combining(char) else 2 if unicodedata.east_asian_width(char) in "WF" else 1
+        for char in text
+    )
+
+
+def wrap(text: str, width: int) -> list:
+    """Break text into rows no wider than the window. Breaks at spaces, or inside a very long word."""
+    rows = [""]
+    for word in text.split(" "):
+        joined = f"{rows[-1]} {word}" if rows[-1] else word
+        if columns(joined) <= width:
+            rows[-1] = joined
+            continue
+        if rows[-1]:
+            rows.append("")
+        for char in word:
+            if columns(rows[-1] + char) > width:
+                rows.append("")
+            rows[-1] += char
+    return rows
+
+
 def screen(lines: list) -> None:
+    # Clicks are matched by row, so a frame must never scroll. Wrapping is switched off in the view.
+    lines = lines[: shutil.get_terminal_size().lines]
     frame = "\033[H" + "\033[K\n".join(lines) + "\033[K\033[J"
     if frame != getattr(LOCAL, "frame", None):
         LOCAL.frame = frame
@@ -1791,6 +1842,9 @@ def drive_has(path: Path, item: dict, size: int) -> int:
         return query_session(google_url(uri), size, quick=True)[0]
     except (SystemExit, SessionExpired, OSError, http.client.HTTPException):
         return 0
+
+
+VIEW_OPTIONS = "Click to view options"
 
 
 class Uploads:
@@ -1814,6 +1868,8 @@ class Uploads:
         self.progress = self.message = self.holding = self.trouble = ""
         self.doubted: set = set()  # files of the current item that failed their check
         self.verified: set = set()  # files of the current item that passed a second check
+        self.copied: list = []  # names used in Drive for numbered copies
+        self.replaced: list = []  # files of the current item that replaced one in Drive
         self.warning = ""
         self.held = None  # (item id, when to look again) while the daily limit is full
         self.changed: list = []  # Drive folders that gained files
@@ -1898,6 +1954,7 @@ class Uploads:
             self.current = item
             self.progress = self.message = ""
             self.doubted, self.verified, self.warning = set(), set(), ""
+            self.copied, self.replaced = [], []
             item["status"], item["detail"] = "uploading", ""
             self.save()
             return item
@@ -1938,6 +1995,7 @@ class Uploads:
                         rest = ", the rest not re-checked" if path.is_dir() else ""
                         detail = f"already in Drive, {len(self.verified)} checked by MD5{rest}"
                 item.pop("recheck", None)
+                detail = self.outcome() or detail  # what it ended up as in Drive
             except KeyboardInterrupt:
                 status = "waiting"
                 detail = " ".join(self.progress.split("  ")[:2])  # how far it got
@@ -1965,6 +2023,7 @@ class Uploads:
                 if self.warning:
                     detail = " ".join(f"{self.warning} {detail}".split())
                 item["status"], item["detail"] = status, detail
+                item["ended_at"] = time.time()
                 if self.doubted:
                     item["recheck"] = sorted(self.doubted | set(item.get("recheck") or ()))
                 self.current = None
@@ -1974,6 +2033,18 @@ class Uploads:
                     self.save()
                 except OSError as exc:
                     self.trouble = f"Could not save the queue: {exc}"
+
+    def outcome(self) -> str:
+        """What happened in Drive beyond a plain upload, in the words shown on the line."""
+        parts = []
+        if len(self.copied) == 1:
+            parts.append(f'saved in Drive as "{self.copied[0]}"')
+        elif self.copied:
+            parts.append(f"{len(self.copied)} saved in Drive as numbered copies")
+        if self.replaced:
+            count = len(self.replaced)
+            parts.append("replaced the file in Drive" if count == 1 else f"{count} files replaced in Drive")
+        return ", ".join(parts)
 
     @property
     def paused(self) -> bool:
@@ -2065,22 +2136,32 @@ class Uploads:
         text = ", ".join(f"{number} {status}" for status, number in count.items() if number) or "empty"
         return f"Queue: {text}    Sent in 24h: {sent_last_day() / 1e9:.0f} of {DAILY_LIMIT / 1e9:.0f} GB"
 
-    def line(self, item: dict, action: str = "") -> str:
+    def line(self, item: dict) -> str:
         name = Path(item["path"]).name + ("/" if Path(item["path"]).is_dir() else "")
         state = item["status"]
         if item is self.current:
             state = self.progress or self.message or "starting"
+        elif item.get("ask") and item["status"] == "failed":
+            folder = item["location"].split(" / ")[-1]
+            if item["ask"] == "check":
+                why = f'the copy in "{folder}" does not match yours. Keep your file.'
+            elif Path(item["path"]).is_dir():
+                why = f'"{folder}" already has files with some of these names.'
+            else:
+                why = f'"{folder}" already has a file with this name.'
+            state = f"needs attention | {why} {VIEW_OPTIONS}"
         elif item["detail"]:
             state = f"{state}: {item['detail']}"
-        if action and item.get("ask") and item["status"] == "failed":
-            if item["ask"] == "check":
-                why = "The Drive copy does not match yours. Keep your file."
-            elif Path(item["path"]).is_dir():
-                why = "Some file names are already taken in Drive."
-            else:
-                why = "Drive has a different file with this name."
-            state = f"needs your answer. {action}. {why}"
         return f"{name}  ({human(item['size'])})  {state}"
+
+    def rows_for(self, item: dict, width: int) -> list:
+        """The item as screen rows. One that needs a choice wraps, so what to do is never cut off."""
+        text = self.line(item)
+        if not (item.get("ask") and item["status"] == "failed") or item is self.current:
+            return [text[:width]]
+        # Non-breaking spaces keep the words to click together on one row.
+        whole = text.replace(VIEW_OPTIONS, VIEW_OPTIONS.replace(" ", "\xa0"))
+        return [underline(part.replace("\xa0", " "), VIEW_OPTIONS) for part in wrap(whole, max(24, width))]
 
 
 def tree_size(path: Path) -> tuple[int, int]:
@@ -2115,6 +2196,7 @@ class Browser:
         self.chosen = 0  # selected queue item on the upload screen
         self.quit_asked = False
         self.signed_out = False
+        self.clicks: dict = {}  # screen row -> what a click there does
         self.remove_asked = None
         self.account = account
         self.keyboard = keyboard
@@ -2150,6 +2232,7 @@ class Browser:
         who = f"Signed in as {self.account}"[: max(0, width - 15)]
         gap = " " * max(2, width - 1 - len("DRIVE TUNNEL") - len(who))
         head = [f"\033[1mDRIVE TUNNEL\033[0m{gap}\033[36m{who}\033[0m"]
+        self.clicks = {}
         head.append(self.tab_bar())
         if self.ready:
             self.draw_upload(head, width, height)
@@ -2166,7 +2249,7 @@ class Browser:
             f"\033[1;7m {name} \033[0m" if here else f"\033[2m {name} \033[0m"
             for name, here in (("FOLDERS", not self.ready), (queue_name, self.ready))
         ]
-        return "  ".join(tabs) + "   Tab switches"
+        return "Tabs:  " + "  ".join(tabs)
 
     def draw_upload(self, head: list, width: int, height: int) -> None:
         uploads = self.uploads
@@ -2188,20 +2271,22 @@ class Browser:
             window = max(3, height - len(lines) - 11)
             start = max(0, min(self.chosen - window // 2, len(items) - window))
             for number, item in enumerate(items[start : start + window], start=start):
-                action = "Press r to choose" if number == self.chosen else "Select it and press r"
-                action = action if item.get("ask") and item["status"] == "failed" else ""
-                label = underline(uploads.line(item, action)[: width - 4], action)
+                asking = item.get("ask") and item["status"] == "failed"
                 color = status_color(item["status"])
-                if number == self.chosen:
-                    lines.append(f" \033[7{';' + color if color else ''}m {label} \033[0m")
-                else:
-                    lines.append(f"  \033[{color}m{label}\033[0m" if color else f"  {label}")
+                for label in uploads.rows_for(item, width - 4):
+                    self.clicks[len(lines) + 1] = ("ask" if asking else "select", item)
+                    if number == self.chosen:
+                        lines.append(f" \033[7{';' + color if color else ''}m {label} \033[0m")
+                    else:
+                        lines.append(f"  \033[{color}m{label}\033[0m" if color else f"  {label}")
         if not items:
             lines.append("  Nothing queued yet.")
         lines.append("")
-        for message in (uploads.trouble, uploads.holding, items[self.chosen]["detail"] if items else "", self.note):
+        for message in (uploads.trouble, uploads.holding,
+                        items[self.chosen]["detail"] if items and not items[self.chosen].get("ask") else "",
+                        self.note):
             if message:
-                lines += textwrap.wrap(message, max(20, width - 1))
+                lines += wrap(message, max(20, width - 1))
         if items:
             lines.append(f"Selected goes to: {items[self.chosen]['location']}"[:width])
         one = "resume" if items and items[self.chosen]["status"] == "paused" else "pause"
@@ -2217,14 +2302,19 @@ class Browser:
     def draw_folders(self, head: list, rows: list, width: int, height: int) -> None:
         uploads = self.uploads
         below = ["", uploads.summary()[:width]]
+        asking_rows: dict = {}
         with uploads.lock:  # what is running and how the latest ones went, without leaving this screen
             running = [item for item in uploads.items if item["status"] == "uploading"]
-            ended = [item for item in uploads.items if item["status"] in ("done", "failed")]
+            ended = sorted(  # newest last, wherever it sits in the queue
+                (item for item in uploads.items if item["status"] in ("done", "failed")),
+                key=lambda item: item.get("ended_at", 0),
+            )
             for item in running + ended[-4:]:
                 color = status_color(item["status"])
-                action = "Press Tab, select it, then r" if item.get("ask") and item["status"] == "failed" else ""
-                label = underline(uploads.line(item, action)[: width - 2], action)
-                below.append(f"  \033[{color}m{label}\033[0m" if color else f"  {label}")
+                for label in uploads.rows_for(item, width - 2):
+                    if item.get("ask") and item["status"] == "failed":
+                        asking_rows[len(below)] = item
+                    below.append(f"  \033[{color}m{label}\033[0m" if color else f"  {label}")
         if uploads.holding:
             below.append(uploads.holding[:width])
         below.append("")
@@ -2254,6 +2344,8 @@ class Browser:
                 lines.append(f"  {label}" if folder else f"  \033[2m{label}\033[0m")
         if not rows:
             lines.append("  (empty)")
+        for offset, item in asking_rows.items():
+            self.clicks[len(lines) + offset + 1] = ("ask", item)
         screen(lines + below)
 
     def queue_key(self, value: str) -> None:
@@ -2318,19 +2410,29 @@ class Browser:
             ]
         path = Path(item["path"])
         copy = "new copies marked (2)" if path.is_dir() else f'"{path.stem} (2){path.suffix}"'
-        lines = [item["detail"].replace(" Press r to choose.", ""), "", "What do you want to do?", ""]
-        lines.append(f"y  Keep both. Upload yours as {copy}.")
+        choices = [("y", "Keep both. Yours is saved as a numbered copy.")]
         if differs:
-            lines.append("r  Replace what is in Drive with yours.")
-        lines.append("n  Do nothing for now.")
-        if others:
-            lines += ["", f"Your answer also covers {len(others)} more like this."]
+            choices.append(("r", "Replace what is in Drive with yours."))
+        choices.append(("n", "Do nothing for now."))
+        scope = f"Your answer also covers {len(others)} more like this." if others else ""
+        lines = ["What do you want to do? Click a choice, or press its letter.", scope]
+        rows = {}
+        for letter, text in choices:
+            rows[len(lines) + 1] = letter
+            lines.append(f"{letter}  \033[4m{text}\033[24m")
+        width = max(20, shutil.get_terminal_size().columns - 1)
+        lines.append("")
+        lines += wrap(item["detail"].replace(" Press r to choose.", ""), width)
+        lines += wrap(f"A copy would be named {copy}.", width)
         screen(lines)
         while not self.keyboard.idle(0.3):  # a held or pasted key must not answer
             self.keyboard.next()
-        kind, value = self.keyboard.next()
+        kind, value = self.keyboard.next_action()
+        clicked = kind == "click"
+        if clicked:
+            kind, value = "key", rows.get(int(value.split(";")[1]), "n")
         choice = {"y": "copy", "r": "replace" if differs else ""}.get(value, "") if kind == "key" else ""
-        if choice and self.keyboard.idle(0.1):
+        if choice and (clicked or self.keyboard.idle(0.1)):
             for each in [item, *others]:
                 uploads.retry(each, choice)
 
@@ -2347,12 +2449,15 @@ class Browser:
             screen(
                 [f"Signed in as \033[1;36m{self.account}\033[0m", "",
                  "s  switch to another account", "o  sign out and close", "n  stay as you are", "",
-                 f"Signing out, or switching to someone else, removes the queue ({unfinished} unfinished),",
-                 "the saved folder and half-finished uploads from this computer.",
-                 "Files already in Drive are not touched."]
+                 *wrap(
+                     f"Signing out, or switching to someone else, removes the queue ({unfinished} unfinished), "
+                     "the saved folder and half-finished uploads from this computer. "
+                     "Files already in Drive are not touched.",
+                     max(20, shutil.get_terminal_size().columns - 1),
+                 )]
             )
             self.keyboard.discard_keys()
-            kind, value = self.keyboard.next()
+            kind, value = self.keyboard.next_action()
             if kind != "key" or value not in ("s", "o") or not self.keyboard.idle(0.1):
                 return
             if value == "o":
@@ -2395,8 +2500,15 @@ class Browser:
     def confirm(self, paths: list) -> bool:
         """Show what will be sent. More drops add to the list."""
         while True:
-            lines = ["\033[1mAdd these to the queue?\033[0m", ""]
+            width = max(20, shutil.get_terminal_size().columns - 1)
             sizes = [tree_size(path) for path in paths]
+            lines = ["\033[1mAdd these to the queue?\033[0m    y upload    n cancel", ""]
+            into = wrap(self.location(), width - 6)
+            lines.append(f"Into: \033[1;36m{into[0]}\033[0m")
+            lines += [f"      \033[1;36m{part}\033[0m" for part in into[1:]]
+            if sent_last_day() + sum(size for _count, size in sizes) > DAILY_LIMIT:
+                lines.append("This passes today's 750 GB limit. Some items will wait.")
+            lines.append("")
             for path, (count, size) in list(zip(paths, sizes))[:12]:
                 if path.is_dir():
                     lines.append(f"  {path.name}/  ({count} files, {human(size)})")
@@ -2404,10 +2516,6 @@ class Browser:
                     lines.append(f"  {path.name}  ({human(size)})")
             if len(paths) > 12:
                 lines.append(f"  and {len(paths) - 12} more")
-            lines += ["", f"Into: \033[1;36m{self.location()}\033[0m"]
-            if sent_last_day() + sum(size for _count, size in sizes) > DAILY_LIMIT:
-                lines.append("This passes today's 750 GB limit. Some items will wait.")
-            lines += ["", "y upload    n cancel"]
             screen(lines)
             self.keyboard.discard_keys()
             kind, value = self.keyboard.next()
@@ -2433,8 +2541,31 @@ class Browser:
         added = self.uploads.add(paths, folder["id"], self.location())
         self.note = f"Added {added}. You can keep adding." if added else "Already in the queue."
 
+    def click(self, value: str) -> None:
+        column, row = (int(part) for part in value.split(";"))
+        if row == 2:  # the tab bar
+            start = len("Tabs:  ")
+            if start < column <= start + len(" FOLDERS "):
+                self.ready, self.typed = False, ""
+            elif column > start + len(" FOLDERS   "):
+                self.ready, self.typed = True, ""
+            return
+        action, item = self.clicks.get(row, ("", None))
+        with self.uploads.lock:
+            if item not in self.uploads.items:
+                return
+            self.chosen = self.uploads.items.index(item)
+        if action == "ask" and item.get("ask") and item["status"] == "failed":
+            self.ask(item)
+
     def handle(self, kind: str, value: str, rows: list) -> bool:
         """Act on one event. False means quit."""
+        if kind == "none":
+            return True
+        if kind == "click":
+            self.note = ""
+            self.click(value)
+            return True
         if kind in ("drop", "piece"):
             whole = kind == "drop" and value  # a marked paste arrives complete
             paths = dropped_paths(value) if whole else dropped_paths(self.typed + value)
@@ -2540,8 +2671,9 @@ class Browser:
                     # The saved folder was moved or deleted since last time.
                     self.stack, self.index, self.note, self.ready = [], 0, scrub(str(exc)), False
                     continue
-                screen([scrub(str(exc)), "", "Press any key to try again, Left to go up, q to quit."])
-                _kind, value = self.keyboard.next()
+                message = wrap(scrub(str(exc)), max(20, shutil.get_terminal_size().columns - 1))
+                screen([*message, "", "Press any key to try again, Left to go up, q to quit."])
+                _kind, value = self.keyboard.next_action()
                 if value in ("q", "QUIT"):
                     return
                 if value in ("LEFT", "ESC") and self.stack:
@@ -2629,7 +2761,8 @@ def command_start(_args, ready: bool = False) -> None:
     browser.ready = ready
     if uploads.paused:
         browser.note = "Paused from last time. Press Tab, then Space for one file or p for all."
-    eprint("\033[?1049h\033[?2004h\033[?25l", end="")  # own screen, bracketed paste, no cursor
+    # own screen, bracketed paste, no cursor, clicks reported
+    eprint("\033[?1049h\033[?2004h\033[?25l\033[?1000h\033[?1006h\033[?7l", end="")
     try:
         tty.setcbreak(fd)
         SINK = uploads
@@ -2638,7 +2771,7 @@ def command_start(_args, ready: bool = False) -> None:
     finally:
         STOP.set()
         termios.tcsetattr(fd, termios.TCSADRAIN, saved)
-        eprint("\033[?25h\033[?2004l\033[?1049l", end="")
+        eprint("\033[?7h\033[?1006l\033[?1000l\033[?25h\033[?2004l\033[?1049l", end="")
         if uploads.current:
             eprint("Stopping the upload safely...")
         uploads.close()

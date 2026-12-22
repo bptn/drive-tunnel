@@ -229,6 +229,8 @@ class Accounts(Base):
             def next(self):
                 return "key", self.pending.pop(0)
 
+            next_action = next
+
         return Keys()
 
     def view(self, *keys):
@@ -292,6 +294,8 @@ class Questions(Base):
             def next(self):
                 return self.events.pop(0)
 
+            next_action = next
+
         d.load_config = lambda: {}
         keys = Keys()
         browser = d.Browser(None, "a", keys, uploads)
@@ -318,7 +322,7 @@ class FolderScreen(Base):
         browser.draw_folders([], [], 100, 40)
         self.assertTrue(any("\033[32m" in line and "big.bin" in line for line in frames))
         self.assertTrue(any("\033[31m" in line and "other.bin" in line for line in frames))
-        self.assertTrue(any("\033[4mPress Tab, select it, then r\033[24m" in line for line in frames))
+        self.assertTrue(any("\033[4mClick to view options\033[24m" in line for line in frames))
 
 
 class Tabs(Base):
@@ -329,6 +333,160 @@ class Tabs(Base):
         self.assertIn("\033[1;7m FOLDERS ", browser.tab_bar())
         browser.ready = True
         self.assertIn("\033[1;7m QUEUE (0) ", browser.tab_bar())
+
+
+class Mouse(Base):
+    def test_clicks_releases_and_the_wheel_are_read(self):
+        events, tail = self.d.split_input(b"\x1b[<0;7;12M\x1b[<0;7;12m\x1b[<65;1;1M")
+        self.assertEqual(events, [("click", "7;12"), ("none", ""), ("key", "DOWN")])
+
+    def test_clicking_a_red_line_then_a_choice(self):
+        d = self.d
+        d.load_config, frames = lambda: {}, []
+        d.screen = lambda lines: frames.append(lines)
+        uploads = d.Uploads(None)
+        long_name = self.file("a very long file name that would push the action off.bin", b"1")
+        uploads.items = [self.queued(long_name, status="failed", ask="differs", detail="x", targets=["t"])]
+
+        class Keys:
+            def idle(self, seconds):
+                return True
+
+            def next_action(self):
+                row = next(n for n, line in enumerate(frames[-1], 1) if line.startswith("y  "))
+                return "click", f"3;{row}"
+
+        browser = d.Browser(None, "a", Keys(), uploads)
+        browser.draw_folders([], [], 80, 40)
+        row = next(n for n, line in enumerate(frames[-1], 1) if "Click to view options" in line)
+        browser.handle("click", f"5;{row}", [])
+        self.assertEqual((uploads.items[0]["status"], uploads.items[0]["conflict"]), ("waiting", "copy"))
+
+    def test_choices_keep_their_rows_and_a_release_does_not_cancel(self):
+        d = self.d
+        d.load_config, frames = lambda: {}, []
+        d.screen = lambda lines: frames.append(lines)
+        uploads = d.Uploads(None)
+        wide = self.file("\u6f22" * 60 + ".bin", b"1")
+        uploads.items = [self.queued(wide, status="failed", ask="differs", detail="y " * 300, targets=["t"])]
+
+        class Keys:
+            answered = False
+
+            def idle(self, seconds):
+                return not self.answered  # the release is waiting behind the click
+
+            def next_action(self):
+                self.answered = True
+                return "click", "3;3"
+
+        d.Browser(None, "a", Keys(), uploads).ask(uploads.items[0])
+        self.assertTrue(frames[-1][2].startswith("y  "))
+        self.assertTrue(frames[-1][3].startswith("r  "))
+        self.assertEqual(uploads.items[0]["conflict"], "copy")
+
+    def test_half_a_mouse_report_waits_for_the_rest(self):
+        events, tail = self.d.split_input(b"\x1b[<0;120;3")
+        self.assertEqual((events, tail), ([], b"\x1b[<0;120;3"))
+        self.assertEqual(self.d.split_input(tail + b"4M")[0], [("click", "120;34")])
+
+    def test_tabs_can_be_clicked(self):
+        d = self.d
+        d.load_config = lambda: {}
+        browser = d.Browser(None, "a", None, d.Uploads(None))
+        browser.handle("click", "22;2", [])
+        self.assertTrue(browser.ready)
+        browser.handle("click", "10;2", [])
+        self.assertFalse(browser.ready)
+
+
+class Outcome(Base):
+    def test_the_line_says_the_name_used_in_drive(self):
+        d = self.d
+        self.intercept_upload()
+        d.SINK = d.Uploads(None)
+        self.upload([self.drive_copy(b"other")], conflict="copy")
+        self.assertEqual(d.SINK.outcome(), 'saved in Drive as "big (2).bin"')
+
+    def test_the_line_says_when_a_file_was_replaced(self):
+        d = self.d
+        self.intercept_upload()
+        d.SINK = d.Uploads(None)
+        self.upload([self.drive_copy(b"other")], conflict="replace")
+        self.assertEqual(d.SINK.outcome(), "replaced the file in Drive")
+
+
+class Wording(Base):
+    def test_the_folder_is_named_and_the_action_comes_last_and_whole(self):
+        d = self.d
+        item = self.queued(self.big, status="failed", ask="differs", location="Team / Event Films")
+        uploads = d.Uploads(None)
+        for width in (40, 70, 200):
+            rows = uploads.rows_for(item, width)
+            self.assertTrue(rows[-1].endswith("\033[4mClick to view options\033[24m"), rows)
+        self.assertIn('"Event Films" already has a file with this name.', uploads.line(item))
+
+
+class ShortWindows(Base):
+    def test_wide_characters_wrap_by_columns(self):
+        d = self.d
+        rows = d.wrap("\u6f22" * 50 + " end", 30)
+        self.assertTrue(all(d.columns(row) <= 30 for row in rows), rows)
+        self.assertEqual("".join(rows).replace(" ", ""), "\u6f22" * 50 + "end")
+
+    def test_destination_and_keys_come_before_a_long_file_list(self):
+        d = self.d
+        d.load_config, frames = lambda: {}, []
+        d.screen = lambda lines: frames.append(lines)
+
+        class Keys:
+            def discard_keys(self):
+                pass
+
+            def next(self):
+                return "key", "n"
+
+        browser = d.Browser(None, "a", Keys(), d.Uploads(None))
+        browser.stack = [{"id": "f", "name": "Event Films"}]
+        browser.confirm([self.file(f"{n}.bin", b"1") for n in range(12)])
+        top = "\n".join(frames[-1][:4])
+        self.assertIn("y upload", top)
+        self.assertIn("Event Films", top)
+
+    def test_the_scope_of_an_answer_is_above_the_choices(self):
+        d = self.d
+        d.load_config, frames = lambda: {}, []
+        d.screen = lambda lines: frames.append(lines)
+        uploads = d.Uploads(None)
+        uploads.items = [
+            self.queued(self.big, status="failed", ask="differs", detail="x"),
+            self.queued(self.file("b.bin", b"1"), status="failed", ask="differs", detail="x", id="2"),
+        ]
+
+        class Keys:
+            def idle(self, seconds):
+                return True
+
+            def next_action(self):
+                return "key", "n"
+
+        d.Browser(None, "a", Keys(), uploads).ask(uploads.items[0])
+        self.assertIn("also covers 1 more", frames[-1][1])
+
+
+class Latest(Base):
+    def test_the_one_that_just_finished_is_shown_even_if_it_is_first_in_the_queue(self):
+        d = self.d
+        d.load_config, frames = lambda: {}, []
+        d.screen = lambda lines: frames.extend(lines)
+        uploads = d.Uploads(None)
+        names = [self.file(f"{n}.bin", b"1") for n in range(6)]
+        uploads.items = [self.queued(path, status="done", ended_at=n) for n, path in enumerate(names)]
+        uploads.items[0]["ended_at"] = 99
+        d.Browser(None, "a", None, uploads).draw_folders([], [], 100, 40)
+        shown = [line for line in frames if ".bin" in line]
+        self.assertIn("0.bin", shown[-1])
+        self.assertEqual(len(shown), 4)
 
 
 class Input(Base):
