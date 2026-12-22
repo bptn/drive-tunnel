@@ -322,7 +322,7 @@ class FolderScreen(Base):
         browser.draw_folders([], [], 100, 40)
         self.assertTrue(any("\033[32m" in line and "big.bin" in line for line in frames))
         self.assertTrue(any("\033[31m" in line and "other.bin" in line for line in frames))
-        self.assertTrue(any("\033[4mClick to choose\033[24m" in line for line in frames))
+        self.assertTrue(any("\033[4mClick to view options\033[24m" in line for line in frames))
 
 
 class Tabs(Base):
@@ -358,7 +358,7 @@ class Mouse(Base):
 
         browser = d.Browser(None, "a", Keys(), uploads)
         browser.draw_folders([], [], 80, 40)
-        row = next(n for n, line in enumerate(frames[-1], 1) if "Click to choose" in line)
+        row = next(n for n, line in enumerate(frames[-1], 1) if "Click to view options" in line)
         browser.handle("click", f"5;{row}", [])
         self.assertEqual((uploads.items[0]["status"], uploads.items[0]["conflict"]), ("waiting", "copy"))
 
@@ -414,6 +414,79 @@ class Outcome(Base):
         d.SINK = d.Uploads(None)
         self.upload([self.drive_copy(b"other")], conflict="replace")
         self.assertEqual(d.SINK.outcome(), "replaced the file in Drive")
+
+
+class Wording(Base):
+    def test_the_folder_is_named_and_the_action_comes_last_and_whole(self):
+        d = self.d
+        item = self.queued(self.big, status="failed", ask="differs", location="Team / Event Films")
+        uploads = d.Uploads(None)
+        for width in (40, 70, 200):
+            rows = uploads.rows_for(item, width)
+            self.assertTrue(rows[-1].endswith("\033[4mClick to view options\033[24m"), rows)
+        self.assertIn('"Event Films" already has a file with this name.', uploads.line(item))
+
+
+class ShortWindows(Base):
+    def test_wide_characters_wrap_by_columns(self):
+        d = self.d
+        rows = d.wrap("\u6f22" * 50 + " end", 30)
+        self.assertTrue(all(d.columns(row) <= 30 for row in rows), rows)
+        self.assertEqual("".join(rows).replace(" ", ""), "\u6f22" * 50 + "end")
+
+    def test_destination_and_keys_come_before_a_long_file_list(self):
+        d = self.d
+        d.load_config, frames = lambda: {}, []
+        d.screen = lambda lines: frames.append(lines)
+
+        class Keys:
+            def discard_keys(self):
+                pass
+
+            def next(self):
+                return "key", "n"
+
+        browser = d.Browser(None, "a", Keys(), d.Uploads(None))
+        browser.stack = [{"id": "f", "name": "Event Films"}]
+        browser.confirm([self.file(f"{n}.bin", b"1") for n in range(12)])
+        top = "\n".join(frames[-1][:4])
+        self.assertIn("y upload", top)
+        self.assertIn("Event Films", top)
+
+    def test_the_scope_of_an_answer_is_above_the_choices(self):
+        d = self.d
+        d.load_config, frames = lambda: {}, []
+        d.screen = lambda lines: frames.append(lines)
+        uploads = d.Uploads(None)
+        uploads.items = [
+            self.queued(self.big, status="failed", ask="differs", detail="x"),
+            self.queued(self.file("b.bin", b"1"), status="failed", ask="differs", detail="x", id="2"),
+        ]
+
+        class Keys:
+            def idle(self, seconds):
+                return True
+
+            def next_action(self):
+                return "key", "n"
+
+        d.Browser(None, "a", Keys(), uploads).ask(uploads.items[0])
+        self.assertIn("also covers 1 more", frames[-1][1])
+
+
+class Latest(Base):
+    def test_the_one_that_just_finished_is_shown_even_if_it_is_first_in_the_queue(self):
+        d = self.d
+        d.load_config, frames = lambda: {}, []
+        d.screen = lambda lines: frames.extend(lines)
+        uploads = d.Uploads(None)
+        names = [self.file(f"{n}.bin", b"1") for n in range(6)]
+        uploads.items = [self.queued(path, status="done", ended_at=n) for n, path in enumerate(names)]
+        uploads.items[0]["ended_at"] = 99
+        d.Browser(None, "a", None, uploads).draw_folders([], [], 100, 40)
+        shown = [line for line in frames if ".bin" in line]
+        self.assertIn("0.bin", shown[-1])
+        self.assertEqual(len(shown), 4)
 
 
 class Input(Base):
