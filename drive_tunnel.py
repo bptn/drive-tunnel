@@ -1006,9 +1006,11 @@ def upload_one(
             return "skipped"
         else:
             how = "Press r to choose." if SINK else "Run again with --different copy (or replace)."
-            what = "does not match your file" if recheck else "is a different file"
-            keep = " Do not delete the local file." if recheck else ""
-            raise Clash(f'"{path.name}" in Drive {what}. {how}{keep}', recheck, (approval(path, parent_id, existing[0]["id"]),))
+            said = (
+                f'The copy of "{path.name}" in Drive does not match yours. Keep your file.'
+                if recheck else f'Drive already has a different file named "{path.name}". Nothing was changed.'
+            )
+            raise Clash(f"{said} {how}", recheck, (approval(path, parent_id, existing[0]["id"]),))
 
     key = session_key(path, parent_id, replaced or (name if name != path.name else "new"))
     session_uri = load_sessions().get(key)
@@ -1597,7 +1599,8 @@ def sync_tree(
         if len(clashes) == 1:
             raise Clash(str(clashes[0]), failed_check, targets)
         how = "Press r to choose." if SINK else "Run again with --different copy (or replace)."
-        raise Clash(f"{len(clashes)} files are different in Drive. {how}", failed_check, targets)
+        said = f"Drive already has different files with {len(clashes)} of these names. Nothing was replaced."
+        raise Clash(f"{said} {how}", failed_check, targets)
     if failures:
         raise SystemExit(f"{len(failures)} files did not upload.")
     return counts
@@ -2062,13 +2065,21 @@ class Uploads:
         text = ", ".join(f"{number} {status}" for status, number in count.items() if number) or "empty"
         return f"Queue: {text}    Sent in 24h: {sent_last_day() / 1e9:.0f} of {DAILY_LIMIT / 1e9:.0f} GB"
 
-    def line(self, item: dict) -> str:
+    def line(self, item: dict, action: str = "") -> str:
         name = Path(item["path"]).name + ("/" if Path(item["path"]).is_dir() else "")
         state = item["status"]
         if item is self.current:
             state = self.progress or self.message or "starting"
         elif item["detail"]:
             state = f"{state}: {item['detail']}"
+        if action and item.get("ask") and item["status"] == "failed":
+            if item["ask"] == "check":
+                why = "The Drive copy does not match yours. Keep your file."
+            elif Path(item["path"]).is_dir():
+                why = "Some file names are already taken in Drive."
+            else:
+                why = "Drive has a different file with this name."
+            state = f"not uploaded. {action}. {why}"
         return f"{name}  ({human(item['size'])})  {state}"
 
 
@@ -2177,7 +2188,9 @@ class Browser:
             window = max(3, height - len(lines) - 11)
             start = max(0, min(self.chosen - window // 2, len(items) - window))
             for number, item in enumerate(items[start : start + window], start=start):
-                label = uploads.line(item)[: width - 4]
+                action = "Press r to choose" if number == self.chosen else "Select it and press r"
+                action = action if item.get("ask") and item["status"] == "failed" else ""
+                label = underline(uploads.line(item, action)[: width - 4], action)
                 color = status_color(item["status"])
                 if number == self.chosen:
                     lines.append(f" \033[7{';' + color if color else ''}m {label} \033[0m")
@@ -2209,10 +2222,9 @@ class Browser:
             ended = [item for item in uploads.items if item["status"] in ("done", "failed")]
             for item in running + ended[-4:]:
                 color = status_color(item["status"])
-                label = uploads.line(item)[: width - 2]
+                action = "Press Tab, then r" if item.get("ask") and item["status"] == "failed" else ""
+                label = underline(uploads.line(item, action)[: width - 2], action)
                 below.append(f"  \033[{color}m{label}\033[0m" if color else f"  {label}")
-            if any(item.get("ask") and item["status"] == "failed" for item in ended):
-                below.append("A file needs your answer: press Tab, select it, then r."[:width])
         if uploads.holding:
             below.append(uploads.holding[:width])
         below.append("")
@@ -2305,11 +2317,12 @@ class Browser:
                 if differs and other is not item and other["status"] == "failed" and other.get("ask") == "differs"
             ]
         path = Path(item["path"])
-        copy = "copies, numbered (2)" if path.is_dir() else f'"{path.stem} (2){path.suffix}"'
-        lines = [item["detail"].replace(" Press r to choose.", ""), "", f"y  upload yours as {copy}"]
+        copy = "new copies marked (2)" if path.is_dir() else f'"{path.stem} (2){path.suffix}"'
+        lines = [item["detail"].replace(" Press r to choose.", ""), "", "What do you want to do?", ""]
+        lines.append(f"y  Keep both. Upload yours as {copy}.")
         if differs:
-            lines.append("r  replace what is in Drive")
-        lines.append("n  leave it")
+            lines.append("r  Replace what is in Drive with yours.")
+        lines.append("n  Do nothing for now.")
         if others:
             lines += ["", f"Your answer also covers {len(others)} more like this."]
         screen(lines)
@@ -2534,6 +2547,11 @@ class Browser:
                 if value in ("LEFT", "ESC") and self.stack:
                     self.stack.pop()
                     self.index, self.ready = 0, False
+
+
+def underline(label: str, words: str) -> str:
+    """Mark what to do. Underlining works with or without color."""
+    return label.replace(words, f"\033[4m{words}\033[24m", 1) if words else label
 
 
 def status_color(status: str) -> str:
