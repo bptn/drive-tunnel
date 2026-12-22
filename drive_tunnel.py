@@ -606,9 +606,9 @@ class SessionExpired(Exception):
 class NoRoom(SystemExit):
     """The rest of a file does not fit under today's limit."""
 
-    def __init__(self, needed: int):
+    def __init__(self, needed: int, path: Path):
         super().__init__("Waiting: the next file does not fit under the 750 GB daily limit yet.")
-        self.needed = needed
+        self.needed, self.path = needed, path
 
 
 class Mismatch(SystemExit):
@@ -981,7 +981,7 @@ def upload_one(
                 if reserve:
                     reserve(path, total, 0)
                 elif SINK and sent_last_day() and sent_last_day() + total > DAILY_LIMIT:
-                    raise NoRoom(total)
+                    raise NoRoom(total, path)
                 say(f"Google expired the upload session for {path.name}. Starting it again.")
     progress.set(path, total)
     drop_session(key)
@@ -1001,8 +1001,13 @@ def upload_one(
                 "Rename or remove the copy in Drive first. Do not delete the local file."
             )
     if hasher:
-        hasher.catch_up(total)
-        verify_remote(auth, finished.get("id", ""), path, total, hasher.digest.hexdigest())
+        try:
+            hasher.catch_up(total)
+            verify_remote(auth, finished.get("id", ""), path, total, hasher.digest.hexdigest())
+        except BaseException:
+            if SINK:
+                SINK.doubted.add(str(path))  # sent but not proven: do not skip it by size later
+            raise
     else:
         say(f"Uploaded {path.name} without the MD5 check.")
     return "uploaded"
@@ -1449,6 +1454,7 @@ def sync_tree(
     claimed: dict = {}  # path: (size, where this run started)
     budget = threading.Lock()
     limit = None
+    broken = False  # something failed that waiting will not fix
 
     def reserve(path: Path, size: int, start: int) -> None:
         with budget:
@@ -1459,7 +1465,7 @@ def sync_tree(
             )
             used = sent_last_day() + unsent
             if used and used + size - start > DAILY_LIMIT:
-                raise NoRoom(size - start)
+                raise NoRoom(size - start, path)
             claimed[path] = (size, start)
 
     def work(path: Path) -> str:
@@ -1484,10 +1490,13 @@ def sync_tree(
             except (SystemExit, Exception) as exc:
                 failures.append(pending[future])
                 if "750 GB" in str(exc):
-                    if limit is None or isinstance(limit, NoRoom):
+                    ours = isinstance(exc, NoRoom)
+                    if limit is None or (isinstance(limit, NoRoom) and (not ours or exc.needed < limit.needed)):
                         limit = exc  # a refusal from Google outranks our own estimate
                     for other in pending:
                         other.cancel()
+                else:
+                    broken = True
                 say(f"FAILED {pending[future].relative_to(root)}: {scrub(str(exc))}")
     except BaseException:
         STOP.set()
@@ -1498,7 +1507,7 @@ def sync_tree(
         f"Done. Uploaded {counts['uploaded']}, skipped {counts['skipped']}, failed {len(failures)}. "
         "Files already on Drive were left in place."
     )
-    if limit:
+    if limit and not (broken and isinstance(limit, NoRoom)):
         raise limit
     if failures:
         raise SystemExit(f"{len(failures)} files did not upload.")
@@ -1696,10 +1705,8 @@ class Uploads:
         for item in self.items:
             if item["status"] in ("waiting", "uploading"):
                 item["status"] = "paused"
-            if item.get("recheck") is True:
-                path = Path(item["path"])
-                files = iter_local_files(path) if path.is_dir() else [path]
-                item["recheck"] = sorted(str(name) for name in files)
+            if item.get("recheck") is True:  # from an unreleased version: no file names to go on
+                del item["recheck"]
         self.lock = threading.RLock()
         self.wake = threading.Event()
         self.current = None
@@ -1756,7 +1763,11 @@ class Uploads:
         path = Path(item["path"])
         try:
             if path.is_dir():
-                return room_at(item.get("need", 1))  # each file is budgeted as the folder uploads
+                need = item.get("need", 1)  # each file is budgeted as the folder uploads
+                if "need_file" in item:
+                    blocked = Path(item["need_file"])
+                    need = min(need, blocked.stat().st_size) if blocked.is_file() else 1
+                return room_at(need)
             size = path.stat().st_size
         except OSError:
             return 0  # unplugged: the upload itself reports it
@@ -1830,7 +1841,7 @@ class Uploads:
                 detail = " ".join(self.progress.split("  ")[:2])  # how far it got
             except NoRoom as exc:
                 status, detail = "waiting", str(exc)
-                item["need"] = exc.needed
+                item["need"], item["need_file"] = exc.needed, str(exc.path)
             except (SystemExit, Exception) as exc:
                 status, detail = "failed", " ".join(scrub(str(exc) or type(exc).__name__).split())
                 if path.is_dir() and self.message:
@@ -1869,6 +1880,7 @@ class Uploads:
         with self.lock:
             if item["status"] == "paused":
                 item["status"] = "waiting"
+                item.pop("need", None), item.pop("need_file", None)
             elif item["status"] in ("waiting", "uploading"):
                 item["status"] = "paused"
                 if item is self.current:
@@ -1888,6 +1900,7 @@ class Uploads:
                 for item in self.items:
                     if item["status"] == "paused":
                         item["status"] = "waiting"
+                        item.pop("need", None), item.pop("need_file", None)
             else:
                 self.hold_all()
                 if self.current:
@@ -1917,6 +1930,7 @@ class Uploads:
         with self.lock:
             if item["status"] == "failed":
                 item["status"], item["detail"] = "waiting", ""
+                item.pop("need", None), item.pop("need_file", None)
                 self.save()
         self.wake.set()
 
