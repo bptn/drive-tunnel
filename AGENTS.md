@@ -49,3 +49,12 @@ Everything is in `drive_tunnel.py`.
 - One branch per feature, small pull requests.
 - Nearly all code is in one file, so pull before you start and avoid two agents editing it at once.
 - Update this file and the docs when behavior changes.
+
+## Handing off between agents
+
+Pass work through this repository, not through copy and paste.
+
+- Write review findings or questions in `docs/reviews/YYYY-MM-DD-agent-name.md`.
+- For each finding, give the file and line, what goes wrong, and a suggested fix.
+- Commit on your own branch, such as `review/grok`, push it, and tell the user the branch name.
+- The repository is public. The user's naming rules contain private names: do not commit them or quote them.
