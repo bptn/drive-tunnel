@@ -2554,7 +2554,7 @@ class Browser:
             if not changes:
                 lines.append("  Nothing to rename.")
         if self.typed:
-            lines.append(f"Received: {self.typed}"[:width])
+            lines.append(printable(f"Received: {self.typed}")[:width])
         if self.disk and self.plan is not None and any(item["action"] == "rename" for item in changes):
             self.clicks[len(lines) + 1] = ("organize", ("rename",))
             lines.append("\033[4mRename these folders\033[24m")
@@ -2562,7 +2562,7 @@ class Browser:
             self.clicks[len(lines) + 1] = ("organize", ("undo",))
             lines.append("\033[4mPut the old names back\033[24m")
         if self.note:
-            lines.append(self.note[:width])
+            lines.append(printable(self.note)[:width])
         lines.append("Zip is not on this screen yet. Open Uploads and drop a folder to upload it.")
         screen(lines)
 

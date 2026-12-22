@@ -576,6 +576,10 @@ def apply_plan(root: Path, plan: dict) -> list:
             source = root / item["path"]
             old_name = source.name
             target = source.parent / item["new_name"]
+            # Looked at again now: earlier renames take time, and only the previewed folder may move.
+            parent = settled(root, Path(item["path"]).parent.as_posix())
+            if not parent or not is_folder(parent / old_name, item["identity"]):
+                raise SystemExit(f"{item['path']} changed since the preview.")
             entry = {
                 "parent": target.parent.relative_to(root).as_posix(),
                 "old": old_name,
@@ -664,16 +668,25 @@ def undo_actions(root: Path, actions: list) -> list:
             blocked.append(action)
             stuck.append(here)
             continue
-        if old_path.is_symlink() and os.readlink(old_path) == action["new"]:
+        shortcut = old_path.is_symlink() and os.readlink(old_path) == action["new"]
+        if shortcut:
             old_path.unlink()
         if os.path.lexists(old_path):  # something else has taken the old name
             blocked.append(action)
             stuck.append(here)
             continue
+        try:
+            new_path.rename(old_path)
+        except OSError:  # locked, say: old project paths must keep working
+            if shortcut and not os.path.lexists(old_path):
+                os.symlink(action["new"], old_path)
+                hide(old_path)
+            blocked.append(action)
+            stuck.append(here)
+            continue
         note_name = action.get("readme") or ""
-        if note_name == folder_note_name(action["new"]) and unchanged(new_path / note_name, action.get("sha")):
-            (new_path / note_name).unlink()
-        new_path.rename(old_path)
+        if note_name == folder_note_name(action["new"]) and unchanged(old_path / note_name, action.get("sha")):
+            (old_path / note_name).unlink()
     return blocked
 
 

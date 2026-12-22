@@ -192,7 +192,7 @@ class Apply(unittest.TestCase):
             self.assertTrue(shortcut.is_symlink())
             self.assertEqual(shortcut.resolve(), new_folder.resolve())
             note = new_folder / "Northstar_2024_Baycity_Video_RawFootage_README.txt"
-            drive_note = root / f"{root.name}_Drive_README.txt"
+            drive_note = root / organize.drive_note_name(root)
             self.assertTrue(note.is_file())
             self.assertTrue(note.read_text().startswith("Northstar_2024_Baycity_Video_RawFootage\n"))
             self.assertTrue(drive_note.is_file())
@@ -415,6 +415,31 @@ class Recovery(unittest.TestCase):
         self.disk.rename(moved)
         self.assertEqual(organize.undo(moved), [])
         self.assertTrue((moved / "Northstar 2024").is_dir())
+
+    def test_a_folder_swapped_during_apply_is_not_moved(self):
+        (self.disk / "Harbor 2025").mkdir()
+        plan = organize.build_plan(self.disk, RULES)
+        later = self.disk / [item["path"] for item in plan["changes"]][-1]
+        real = os.symlink
+
+        def swap(target, link, *args, **kwargs):
+            real(target, link, *args, **kwargs)
+            if later.is_dir() and not later.is_symlink() and not (self.disk.parent / "aside").exists():
+                later.rename(self.disk.parent / "aside")
+                later.mkdir()
+
+        with mock.patch.object(organize.os, "symlink", side_effect=swap):
+            with self.assertRaises(SystemExit):
+                organize.apply_plan(self.disk, plan)
+        self.assertTrue(later.is_dir() and not later.is_symlink())
+        self.assertEqual(len([p for p in self.disk.iterdir() if p.is_dir()]), 2)
+
+    def test_a_folder_that_cannot_move_back_keeps_its_shortcut(self):
+        new = self.apply()
+        with mock.patch.object(organize.Path, "rename", side_effect=PermissionError("locked")):
+            self.assertEqual(len(organize.undo(self.disk)), 1)
+        self.assertTrue(self.old.is_symlink() and new.is_dir())
+        self.assertEqual(organize.undo(self.disk), [])
 
     def test_rules_must_hold_only_words(self):
         path = self.disk / "rules.json"
