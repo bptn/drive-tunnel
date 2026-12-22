@@ -567,6 +567,29 @@ class OrganizeScreen(Base):
         self.assertEqual(saved["events"], ["Northstar"])
         self.assertEqual(saved["locations"], ["Baycity"])
 
+    def test_q_quits_organize_after_a_search_or_a_partial_drop(self):
+        browser = self.browser()
+        browser.search = "nope"
+        browser.handle("piece", "hello", [])
+        self.assertEqual(browser.typed, "")
+        browser.handle("piece", "/not/there/yet", [])
+        self.assertEqual(browser.typed, "/not/there/yet")
+        self.assertFalse(browser.handle("key", "q", []))
+
+    def test_escape_clears_a_partial_drop(self):
+        browser = self.browser()
+        browser.handle("piece", "/not/there/yet", [])
+        browser.handle("key", "ESC", [])
+        self.assertEqual(browser.typed, "")
+
+    def test_a_bad_rules_file_stays_on_screen(self):
+        self.d.APP_DIR.mkdir(parents=True, exist_ok=True)
+        (self.d.rules_path()).write_text("[]")
+        frames = []
+        self.d.screen = lambda lines: frames.append(lines)
+        self.browser().draw([])
+        self.assertTrue(any("JSON object" in line for line in frames[-1]))
+
     def test_a_drive_is_not_renamed_before_the_word_list(self):
         disk = self.event()
         browser = self.browser()

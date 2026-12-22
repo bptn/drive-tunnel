@@ -2406,6 +2406,8 @@ class Browser:
                 lines.append(("  " + text)[:width])
             if not changes:
                 lines.append("  Nothing to rename.")
+        if self.typed:
+            lines.append(f"Received: {self.typed}"[:width])
         if self.disk and self.plan is not None and any(item["action"] == "rename" for item in changes):
             self.clicks[len(lines) + 1] = ("organize", ("rename",))
             lines.append("\033[4mRename these folders\033[24m")
@@ -2433,8 +2435,8 @@ class Browser:
             return
         try:
             self.plan = organize.build_plan(path, rules)
-        except SystemExit as exc:
-            self.note = str(exc)
+        except (SystemExit, OSError) as exc:
+            self.note = str(exc)[:180]
             return
         self.disk = path
         self.plan_index = 0
@@ -2468,6 +2470,10 @@ class Browser:
                 self.note = f"Could not find: {value.strip()[-60:]}"
             else:
                 self.typed += value
+                # A drag arrives as a real path. Anything else must not stick and block quit.
+                if not self.typed.lstrip().startswith(("/", "~", "'", '"')):
+                    self.typed = ""
+                    self.note = "Drop a folder, or the naming-steps text file."
             return True
         self.typed = ""
         texts = [path for path in paths if path.is_file() and path.suffix.lower() in {".txt", ".json"}]
@@ -2841,7 +2847,10 @@ class Browser:
                 self.enqueue(paths)
             return True
         self.note = ""
-        if value == "QUIT" or (value == "q" and not self.typed and (self.ready or not self.search)):
+        # On Organize, q quits even after a folder search or a half-received drop.
+        if value == "QUIT" or (
+            value == "q" and (self.organizing or not self.typed) and (self.ready or self.organizing or not self.search)
+        ):
             if self.uploads.current and not self.quit_asked and value == "q":
                 self.quit_asked = True
                 self.note = "An upload is running. Press q again to quit. It continues next time."
@@ -2856,6 +2865,7 @@ class Browser:
             elif value == "DOWN":
                 self.plan_index += 1
             elif value in ("LEFT", "ESC"):
+                self.typed = ""
                 self.disk, self.plan = None, None
                 self.note = "Drop a drive, or click its name."
             return True

@@ -135,6 +135,27 @@ class Plan(unittest.TestCase):
         item = self.names()["northstar_2024_baycity_video"]
         self.assertEqual(item["action"], "needs-decision")
 
+    def test_a_renamed_raw_folder_is_left_alone(self):
+        self.folder("Northstar 2024 Baycity footage")
+        organize.apply_plan(self.root, organize.build_plan(self.root, RULES))
+        again = [item for item in organize.build_plan(self.root, RULES)["changes"] if item["action"] == "rename"]
+        self.assertEqual(again, [])
+
+    def test_a_rules_file_must_be_an_object(self):
+        path = self.root / "rules.json"
+        path.write_text("[]")
+        with self.assertRaises(SystemExit):
+            organize.load_rules(path)
+
+    def test_an_unreadable_folder_does_not_raise(self):
+        locked = self.root / "locked"
+        locked.mkdir()
+        locked.chmod(0)
+        try:
+            self.assertEqual(organize.file_kinds(locked), set())
+        finally:
+            locked.chmod(0o700)
+
     def test_other_files_do_not_include_video(self):
         self.folder("Northstar 2024 Baycity footage")
         plan = organize.build_plan(self.root, RULES)

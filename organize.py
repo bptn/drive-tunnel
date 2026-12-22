@@ -21,7 +21,7 @@ ADOBE_PREFIXES = ("Adobe Premiere Pro", "Adobe After Effects", "Premiere Compose
 # Three digits, then a letter or underscore. A year such as 2024 must not match.
 CARD_NAME = re.compile(r"^\d{3}[_A-Z][_A-Z0-9]*$")
 KIND_LABELS = {"RawFootage", "Edited"}
-RAW_WORDS = ("rushes", "footage", "original", "raw")
+RAW_WORDS = ("rawfootage", "rushes", "footage", "original", "raw")
 EDITED_WORDS = ("exported", "edited", "recap", "outro", "sizzle", "edit")
 PLAN_NAME = ".drive-tunnel-organize-plan.json"
 UNDO_NAME = ".drive-tunnel-organize-undo.json"
@@ -32,7 +32,12 @@ def eprint(message: str) -> None:
 
 
 def load_rules(path: Path) -> dict:
-    raw = json.loads(path.read_text())
+    try:
+        raw = json.loads(path.read_text())
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"Could not read the rules file: {exc}") from None
+    if not isinstance(raw, dict):
+        raise SystemExit("The rules file must be a JSON object.")
     required = ("events", "locations", "content_types", "components", "contractors")
     missing = [key for key in required if not isinstance(raw.get(key), list)]
     if missing:
@@ -146,7 +151,11 @@ def file_kinds(directory: Path) -> set:
     kinds = set()
     if directory.is_symlink() or not directory.is_dir():
         return kinds
-    for name in os.listdir(directory):
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return kinds
+    for name in names:
         path = directory / name
         if path.is_symlink() or not path.is_file():
             continue

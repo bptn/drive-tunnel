@@ -5,6 +5,10 @@ Branch: `organizer` at `633b2c6`.
 Code under review: `fb2ce55` and `633b2c6`.
 Not a product change. Findings only.
 
+## Follow-up
+
+Issues 1–3 were fixed after this review. `rawfootage` stays on the folder after a rename. `q` quits from Organize, and Esc clears a half-received drop. A bad rules file or an unreadable folder shows a message. Suggestions 4–6 are still open.
+
 ## Summary
 
 `python3 -m unittest tests.test_organize tests.test_rules` passes (57 tests). Earlier blockers 1–7 from `docs/reviews/2026-12-22-antigravity.md` are fixed in `fb2ce55`: `hide()` now uses `os.lchflags` so renamed folders stay visible in Finder, `apply_plan` records each rename immediately and cleans up on rollback, duplicate sibling rename targets and case-only renames are skipped, directory symlinks are ignored and an existing undo file blocks a second apply, `CARD_NAME` no longer matches 4-digit years, mixed-media subfolders keep the parent untyped, and `.zip.partial` files are no longer deleted. Issue 8 is only partially fixed: multi-event/multi-city detection and filtering `KIND_LABELS` out of `components` work, but `RawFootage` is still unrecognized by `kind_word`, causing a regression on every `..._RawFootage` folder. In the new Organize tab (`633b2c6`), the rules file stays out of git (`APP_DIR / "organize_rules.json"` mode `0600` and `.gitignore`), no user files or folders are deleted, both Rename and Undo wait for an explicit `y` or click on Yes (defaulting to No), and uploads stay closed when there is no Google sign-in. Three bugs block merging: `RawFootage` folders are immediately proposed for stripping after rename, `q` and partial `"piece"` drops break on the Organize tab, and malformed rules JSON or unreadable subfolders raise uncaught exceptions.
