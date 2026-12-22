@@ -489,6 +489,92 @@ class Latest(Base):
         self.assertEqual(len(shown), 4)
 
 
+class OrganizeScreen(Base):
+    def rules(self):
+        self.d.APP_DIR.mkdir(parents=True, exist_ok=True)
+        self.d.save_organize_rules(
+            {
+                "events": ["Northstar"],
+                "locations": ["Baycity"],
+                "content_types": ["Video"],
+                "components": ["Day1"],
+                "contractors": ["CameraOne"],
+                "shared_words": ["logo"],
+            }
+        )
+
+    def event(self):
+        folder = self.tmp / "SSD" / "Northstar 2024 Baycity footage"
+        folder.mkdir(parents=True)
+        (folder / "clip.MOV").write_bytes(b"frame")
+        return folder.parent
+
+    def browser(self):
+        self.d.load_config = lambda: {}
+        browser = self.d.Browser(None, "not signed in", None, self.d.Uploads(None))
+        browser.organizing = True
+        browser.uploads_open = False
+        return browser
+
+    def test_organize_tab_is_a_click_and_uploads_stay_closed(self):
+        browser = self.browser()
+        browser.tab_bar()
+        start, end, key = browser.tab_spans[2]
+        self.assertEqual(key, "organize")
+        browser.organizing = False
+        browser.handle("click", f"{start};2", [])
+        self.assertTrue(browser.organizing)
+        browser.handle("click", "22;2", [])
+        self.assertTrue(browser.organizing)
+        self.assertFalse(browser.ready)
+
+    def test_clicking_a_drive_plans_and_rename_is_a_click(self):
+        self.rules()
+        disk = self.event()
+        self.d.connected_disks = lambda: [disk]
+        frames = []
+        self.d.screen = lambda lines: frames.append(lines)
+
+        class Keys:
+            def discard_keys(self):
+                pass
+
+            def idle(self, seconds):
+                return True
+
+            def next_action(self):
+                return "click", "4;3"
+
+        browser = self.d.Browser(None, "not signed in", Keys(), self.d.Uploads(None))
+        browser.organizing = True
+        browser.uploads_open = False
+        browser.draw([])
+        row = next(number for number, line in enumerate(frames[-1], 1) if "SSD" in line)
+        browser.handle("click", f"2;{row}", [])
+        self.assertTrue(any(item["action"] == "rename" for item in browser.plan["changes"]))
+        browser.draw([])
+        row = next(number for number, line in enumerate(frames[-1], 1) if "Rename these folders" in line)
+        browser.handle("click", f"2;{row}", [])
+        self.assertTrue((disk / "Northstar_2024_Baycity_Video_RawFootage").is_dir())
+        self.assertTrue((disk / "Northstar 2024 Baycity footage").is_symlink())
+
+    def test_a_dropped_text_file_becomes_the_word_list(self):
+        browser = self.browser()
+        path = self.file("steps.txt", b"")
+        path.write_text("Event: Northstar.\nLocation: Baycity.\nContentType: Video.\n")
+        browser.handle("drop", str(path), [])
+        saved = self.d.load_organize_rules()
+        self.assertEqual(saved["events"], ["Northstar"])
+        self.assertEqual(saved["locations"], ["Baycity"])
+
+    def test_a_drive_is_not_renamed_before_the_word_list(self):
+        disk = self.event()
+        browser = self.browser()
+        browser.handle("drop", str(disk), [])
+        self.assertIsNone(browser.plan)
+        self.assertTrue((disk / "Northstar 2024 Baycity footage").is_dir())
+
+
 class Input(Base):
     def test_a_bad_paste_does_not_stick_to_the_next_drop(self):
         d = self.d

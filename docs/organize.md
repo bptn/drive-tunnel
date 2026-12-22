@@ -8,6 +8,19 @@ Nothing is renamed until you read the plan and answer `y`. A hidden shortcut kee
 
 The word lists (which events, cities, and contractors exist) come from a rules file on your computer. This repository stays public, so those lists are not stored here. `organize_rules.example.json` is only a shape, with made-up words.
 
+## In Drive Tunnel
+
+Open Drive Tunnel. Click the **ORGANIZE** tab.
+
+1. Drop the naming-steps text file once. It is saved on this computer and is not uploaded.
+2. Click the drive, or drop the drive or a folder onto the window.
+3. Read the plan. `skip` means that folder is left alone.
+4. Click **Rename these folders**, then click **Yes**.
+
+Old names stay as hidden shortcuts. Click **Put the old names back**, then **Yes**, to undo. To upload, open **Queue** and drop the folder. Zip is not a button yet.
+
+If this computer has no Google sign-in, Drive Tunnel opens on Organize. Uploads stay closed until you sign in.
+
 ## Commands
 
 ```bash

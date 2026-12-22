@@ -42,6 +42,8 @@ On a Mac that is already signed in ([setup](docs/setup.md), once), double-click 
 2. Press `u` in the folder you want, then drag a file or folder from Finder into the window.
 3. Check the list and destination, then press `y`.
 
+Click **ORGANIZE** to rename folders on a plugged-in drive. Drop the naming-steps text file once, click the drive or drop it, then click **Rename these folders** and **Yes**. Nothing is deleted. Open **Queue** and drop a folder when you want it in Drive. If this Mac is not signed in, the window opens on Organize and uploads stay closed. Details are in [docs/organize.md](docs/organize.md).
+
 To select several at once, press `o` on the upload screen and pick them in the Finder window.
 
 Items go into a queue and upload one at a time while you keep adding more. The upload screen shows the queue and lists its keys: `Space` pause or resume the selected item, `p` pause or resume all, `u`/`d` or `Shift`+arrows change the order, `x` remove, `r` retry a failed item (it asks first if the name is taken in Drive), failed items show in red and finished ones in green (the folder screen shows the latest results too), `c` clear finished, `s` switch account or sign out, `Tab` or `Esc` back to the folders. While one item is paused, the next one uploads. You can click the tabs, a red line to see your choices, and a choice; to select text with the mouse, hold `Option` or `Shift` (depends on the terminal).

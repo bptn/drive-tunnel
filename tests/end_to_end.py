@@ -203,6 +203,7 @@ import argparse
 _start = d.command_start
 pid, fd = pty.fork()
 if pid == 0:
+    os.environ.update(LINES="30", COLUMNS="100")
     d.command_dest(argparse.Namespace(show=None)); os._exit(0)
 out = b""
 for key in [b"\r", b"\r", b"\r", b"u", paste(tmp / "after dest.bin"), b"y", b"", b"", b"q", None]:

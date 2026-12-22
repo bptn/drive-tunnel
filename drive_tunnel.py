@@ -59,6 +59,10 @@ CONFIG_PATH = APP_DIR / "config.json"
 TOKEN_PATH = APP_DIR / "token.json"
 SESSION_PATH = APP_DIR / "sessions.json"
 
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import organize  # noqa: E402  the folder planner, used by the Organize screen
+
 
 STATE_LOCK = threading.RLock()  # token.json and sessions.json
 PRINT_LOCK = threading.Lock()
@@ -324,6 +328,41 @@ def forget_work() -> None:
     config = load_config()
     if config.pop("destination", None) is not None:
         save_json(CONFIG_PATH, config)
+
+
+def connected_disks() -> list:
+    """External volumes. The internal disk is not offered as a click."""
+    volumes = Path("/Volumes")
+    if not volumes.is_dir():
+        return []
+    found = []
+    for path in sorted(volumes.iterdir()):
+        if path.name.startswith(".") or path.name == "Macintosh HD":
+            continue
+        try:
+            if path.is_dir() and not path.is_symlink():
+                found.append(path)
+        except OSError:
+            continue
+    return found
+
+
+def rules_path() -> Path:
+    return APP_DIR / "organize_rules.json"
+
+
+def load_organize_rules():
+    path = rules_path()
+    if not path.is_file():
+        return None
+    return organize.load_rules(path)
+
+
+def save_organize_rules(rules: dict) -> None:
+    APP_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = rules_path()
+    path.write_text(json.dumps(rules, indent=2) + "\n")
+    os.chmod(path, 0o600)
 
 
 def use_account(email: str) -> None:
@@ -2207,6 +2246,12 @@ class Browser:
             if dest["folder_id"] != dest["drive_id"]:
                 self.stack.append({"id": dest["folder_id"], "name": dest.get("folder_path") or "folder"})
         self.ready = False  # True shows the upload screen: drop area and queue
+        self.organizing = False  # True shows the disk organizer: click or drop a drive
+        self.uploads_open = True  # False until this computer has a Google sign-in
+        self.disk = None
+        self.plan = None
+        self.plan_index = 0
+        self.tab_spans: list = []
         self.typed = ""  # a dropped path that is arriving in pieces
         self.index = 0
         self.search = ""
@@ -2234,22 +2279,46 @@ class Browser:
         head = [f"\033[1mDRIVE TUNNEL\033[0m{gap}\033[36m{who}\033[0m"]
         self.clicks = {}
         head.append(self.tab_bar())
-        if self.ready:
+        if self.organizing:
+            self.draw_organize(head, width, height)
+        elif self.ready:
             self.draw_upload(head, width, height)
         else:
             self.draw_folders(head, rows, width, height)
 
+    def show_tab(self, which: str) -> None:
+        if which != "organize" and not self.uploads_open:
+            self.organizing, self.ready = True, False
+            self.note = "Uploads need a sign-in. You can organize a disk on this screen."
+            return
+        self.organizing = which == "organize"
+        self.ready = which == "queue"
+        self.typed = ""
+
     def tab_bar(self) -> str:
-        """The two screens by name, with the one you are on highlighted."""
+        """The screens by name, with the one you are on highlighted. Clicks use visible columns."""
         with self.uploads.lock:
             count = len(self.uploads.items)
             failed = sum(item["status"] == "failed" for item in self.uploads.items)
         queue_name = f"QUEUE ({count}, {failed} failed)" if failed else f"QUEUE ({count})"
-        tabs = [
-            f"\033[1;7m {name} \033[0m" if here else f"\033[2m {name} \033[0m"
-            for name, here in (("FOLDERS", not self.ready), (queue_name, self.ready))
+        specs = [
+            ("folders", "FOLDERS", not self.ready and not self.organizing),
+            ("queue", queue_name, self.ready),
+            ("organize", "ORGANIZE", self.organizing),
         ]
-        return "Tabs:  " + "  ".join(tabs)
+        visible = "Tabs:  "
+        rendered = visible
+        self.tab_spans = []
+        for key, name, here in specs:
+            if self.tab_spans:
+                visible += "  "
+                rendered += "  "
+            label = f" {name} "
+            start = len(visible) + 1
+            visible += label
+            self.tab_spans.append((start, len(visible), key))
+            rendered += f"\033[1;7m{label}\033[0m" if here else f"\033[2m{label}\033[0m"
+        return rendered
 
     def draw_upload(self, head: list, width: int, height: int) -> None:
         uploads = self.uploads
@@ -2298,6 +2367,187 @@ class Browser:
             width,
         )
         screen(lines)
+
+    def draw_organize(self, head: list, width: int, height: int) -> None:
+        """Click a plugged-in drive, or drop one. Rename only after a click on Yes."""
+        lines = head + [""]
+        try:
+            rules = load_organize_rules()
+        except SystemExit as exc:
+            rules = None
+            self.note = str(exc)
+        if rules is None:
+            lines.append("Drop your naming-steps text file here once. It stays on this computer.")
+        else:
+            lines.append("Word list is saved on this computer.")
+        lines.append("Drop a drive or a folder, or click one.")
+        for path in connected_disks():
+            label = path.name[: max(1, width - 4)]
+            self.clicks[len(lines) + 1] = ("organize", ("disk", path))
+            if self.disk and Path(self.disk) == path:
+                lines.append(f" \033[7m {label} \033[0m")
+            else:
+                lines.append(f"  {label}")
+        if len(lines) == len(head) + 3:
+            lines.append("  No external drive is plugged in. You can still drop a folder.")
+        lines.append("")
+        changes = [item for item in (self.plan or {}).get("changes", []) if item["action"] in {"rename", "needs-decision"}]
+        if self.disk and self.plan is not None:
+            ready = sum(item["action"] == "rename" for item in changes)
+            lines.append(f"Plan for {Path(self.disk).name}: {ready} folders can be renamed."[:width])
+            window = max(3, height - len(lines) - 8)
+            start = max(0, min(self.plan_index, max(0, len(changes) - window)))
+            self.plan_index = start
+            for item in changes[start : start + window]:
+                if item["action"] == "rename":
+                    text = f"rename  {item['path']}  ->  {item['new_name']}"
+                else:
+                    text = f"skip    {item['path']}"
+                lines.append(("  " + text)[:width])
+            if not changes:
+                lines.append("  Nothing to rename.")
+        if self.disk and self.plan is not None and any(item["action"] == "rename" for item in changes):
+            self.clicks[len(lines) + 1] = ("organize", ("rename",))
+            lines.append("\033[4mRename these folders\033[24m")
+        if self.disk and (Path(self.disk) / organize.UNDO_NAME).is_file():
+            self.clicks[len(lines) + 1] = ("organize", ("undo",))
+            lines.append("\033[4mPut the old names back\033[24m")
+        if self.note:
+            lines.append(self.note[:width])
+        lines.append("Zip is not on this screen yet. Open Queue and drop a folder to upload it.")
+        screen(lines)
+
+    def use_disk(self, path: Path, keep_note: bool = False) -> None:
+        path = Path(path)
+        if path.is_symlink() or not path.is_dir():
+            self.note = "Drop a folder, or click a drive."
+            return
+        try:
+            rules = load_organize_rules()
+        except SystemExit as exc:
+            self.note = str(exc)
+            return
+        if rules is None:
+            self.disk, self.plan = path, None
+            self.note = "Drop the naming-steps text file first. Then drop the drive again."
+            return
+        try:
+            self.plan = organize.build_plan(path, rules)
+        except SystemExit as exc:
+            self.note = str(exc)
+            return
+        self.disk = path
+        self.plan_index = 0
+        if not keep_note:
+            ready = sum(item["action"] == "rename" for item in self.plan["changes"])
+            self.note = f"{ready} folders can be renamed. Nothing changes until you click Rename, then Yes."
+
+    def import_rules_file(self, path: Path) -> None:
+        try:
+            if path.suffix.lower() == ".json":
+                rules = organize.load_rules(path)
+            else:
+                rules = organize.lists_from_text(path.read_text())
+        except (OSError, UnicodeError, json.JSONDecodeError, SystemExit) as exc:
+            self.note = str(exc)[:180]
+            return
+        if not rules.get("events"):
+            self.note = "That file has no event list."
+            return
+        save_organize_rules(rules)
+        self.note = "Word list saved on this computer."
+        if self.disk:
+            self.use_disk(self.disk)
+
+    def organize_receive(self, kind: str, value: str) -> bool:
+        whole = kind == "drop" and value
+        paths = dropped_paths(value) if whole else dropped_paths(self.typed + value)
+        if not paths:
+            if whole:
+                self.typed = ""
+                self.note = f"Could not find: {value.strip()[-60:]}"
+            else:
+                self.typed += value
+            return True
+        self.typed = ""
+        texts = [path for path in paths if path.is_file() and path.suffix.lower() in {".txt", ".json"}]
+        folders = [path for path in paths if path.is_dir() and not path.is_symlink()]
+        for path in texts:
+            self.import_rules_file(path)
+        if folders:
+            self.use_disk(folders[0])
+        elif not texts:
+            self.note = "Drop a folder, or the naming-steps text file."
+        return True
+
+    def yes_no(self, title: str) -> bool:
+        width = max(20, shutil.get_terminal_size().columns - 1)
+        lines = [title[:width], "", "y  Yes", "n  No"]
+        screen(lines)
+        self.keyboard.discard_keys()
+        kind, value = self.keyboard.next_action()
+        clicked = kind == "click"
+        if clicked:
+            try:
+                row = int(value.split(";")[1])
+            except (IndexError, ValueError):
+                return False
+            value = {3: "y", 4: "n"}.get(row, "")
+            kind = "key"
+        return kind == "key" and value in ("y", "Y") and (clicked or self.keyboard.idle(0.1))
+
+    def organize_apply(self) -> None:
+        if not self.disk or not self.plan:
+            self.note = "Drop a drive first."
+            return
+        ready = sum(item["action"] == "rename" for item in self.plan["changes"])
+        if ready == 0:
+            self.note = "Nothing is ready to rename."
+            return
+        if not self.yes_no(f"Rename {ready} folders on {Path(self.disk).name}? Files are not deleted."):
+            self.note = "Cancelled. No folders were renamed."
+            return
+        try:
+            organize.apply_plan(Path(self.disk), self.plan)
+        except (SystemExit, OSError) as exc:
+            self.note = str(exc)[:180]
+            return
+        self.note = "Renamed. The old names are hidden shortcuts. Open Queue and drop a folder to upload."
+        self.use_disk(self.disk, keep_note=True)
+
+    def organize_undo(self) -> None:
+        if not self.disk:
+            return
+        undo_path = Path(self.disk) / organize.UNDO_NAME
+        if not undo_path.is_file():
+            self.note = "This disk has no organizer undo record."
+            return
+        if not self.yes_no(f"Put the renamed folders on {Path(self.disk).name} back?"):
+            self.note = "Cancelled. Names were left as they are."
+            return
+        try:
+            record = json.loads(undo_path.read_text())
+            organize.undo_actions(Path(self.disk), record["actions"])
+            root_note = record.get("root_readme") or ""
+            if root_note:
+                note = Path(self.disk) / root_note
+                if note.is_file() and not note.is_symlink():
+                    note.unlink()
+            undo_path.unlink()
+        except (OSError, json.JSONDecodeError, KeyError) as exc:
+            self.note = str(exc)[:180]
+            return
+        self.note = "Folders restored."
+        self.use_disk(self.disk, keep_note=True)
+
+    def organize_click(self, item: tuple) -> None:
+        kind = item[0]
+        if kind == "disk":
+            self.use_disk(item[1])
+        elif kind == "rename":
+            self.organize_apply()
+        elif kind == "undo":
+            self.organize_undo()
 
     def draw_folders(self, head: list, rows: list, width: int, height: int) -> None:
         uploads = self.uploads
@@ -2544,13 +2794,16 @@ class Browser:
     def click(self, value: str) -> None:
         column, row = (int(part) for part in value.split(";"))
         if row == 2:  # the tab bar
-            start = len("Tabs:  ")
-            if start < column <= start + len(" FOLDERS "):
-                self.ready, self.typed = False, ""
-            elif column > start + len(" FOLDERS   "):
-                self.ready, self.typed = True, ""
+            self.tab_bar()
+            for start, end, key in self.tab_spans:
+                if start <= column <= end:
+                    self.show_tab(key)
+                    return
             return
         action, item = self.clicks.get(row, ("", None))
+        if action == "organize":
+            self.organize_click(item)
+            return
         with self.uploads.lock:
             if item not in self.uploads.items:
                 return
@@ -2567,6 +2820,8 @@ class Browser:
             self.click(value)
             return True
         if kind in ("drop", "piece"):
+            if self.organizing:
+                return self.organize_receive(kind, value)
             whole = kind == "drop" and value  # a marked paste arrives complete
             paths = dropped_paths(value) if whole else dropped_paths(self.typed + value)
             if not paths and whole:
@@ -2593,6 +2848,17 @@ class Browser:
                 return True
             return False
         self.quit_asked = False
+        if self.organizing:
+            if value == "\t":
+                self.show_tab("queue")
+            elif value == "UP":
+                self.plan_index = max(0, self.plan_index - 1)
+            elif value == "DOWN":
+                self.plan_index += 1
+            elif value in ("LEFT", "ESC"):
+                self.disk, self.plan = None, None
+                self.note = "Drop a drive, or click its name."
+            return True
         if value == "\t":
             self.ready, self.typed = not self.ready, ""
             return True
@@ -2658,7 +2924,7 @@ class Browser:
             try:
                 while self.uploads.changed:  # show what has just arrived in Drive
                     self.cache.pop(self.uploads.changed.pop(), None)
-                rows = [] if self.ready else self.rows()
+                rows = [] if self.ready or self.organizing else self.rows()
                 if not self.ready:
                     self.index = min(self.index, max(0, len(rows) - 1))
                 self.draw(rows)
@@ -2741,15 +3007,22 @@ def command_start(_args, ready: bool = False) -> None:
     if not sys.stdin.isatty():
         raise SystemExit("The full-screen view needs a terminal. Use put or sync instead.")
     lock = only_window()
+    organizing = False
     if not load_json(TOKEN_PATH, {}).get("refresh_token"):
         if "client_id" not in load_config():
-            raise SystemExit("This computer is not set up yet. Follow docs/setup.md once, then open this again.")
-        input("You are signed out. Press Enter to sign in with your browser, or Ctrl-C to leave. ")
-        token = sign_in(load_client())
-        keep_sign_in(token, account_of(token))
-    auth = Auth()
-    account = signed_in_email(auth)
-    use_account(account)
+            # Organizing a disk does not need Google. Uploads stay closed until sign-in.
+            auth, account, organizing = None, "not signed in", True
+        else:
+            input("You are signed out. Press Enter to sign in with your browser, or Ctrl-C to leave. ")
+            token = sign_in(load_client())
+            keep_sign_in(token, account_of(token))
+            auth = Auth()
+            account = signed_in_email(auth)
+            use_account(account)
+    else:
+        auth = Auth()
+        account = signed_in_email(auth)
+        use_account(account)
     keep_awake()
 
     fd = sys.stdin.fileno()
@@ -2758,8 +3031,12 @@ def command_start(_args, ready: bool = False) -> None:
     global SINK
     uploads = Uploads(auth)
     browser = Browser(auth, account, Keyboard(fd), uploads)
-    browser.ready = ready
-    if uploads.paused:
+    browser.ready = ready and not organizing
+    browser.organizing = organizing
+    browser.uploads_open = not organizing
+    if organizing:
+        browser.note = "Drop a drive, or click its name. Uploads need a sign-in."
+    elif uploads.paused:
         browser.note = "Paused from last time. Press Tab, then Space for one file or p for all."
     # own screen, bracketed paste, no cursor, clicks reported
     eprint("\033[?1049h\033[?2004h\033[?25l\033[?1000h\033[?1006h\033[?7l", end="")
