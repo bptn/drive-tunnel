@@ -732,8 +732,6 @@ class Progress:
         with self.lock:
             self.positions[path] = position
             self.moved += sent
-            if SINK:
-                SINK.stored = sum(self.positions.values())
             now = time.time()
             if now - self.drawn < 0.5 or not sys.stderr.isatty():
                 return
@@ -833,8 +831,17 @@ def md5_file(path: Path) -> str:
     digest = hashlib.md5()
     with path.open("rb") as handle:
         for block in iter(lambda: handle.read(1024 * 1024), b""):
+            if STOP.is_set():
+                raise KeyboardInterrupt
             digest.update(block)
     return digest.hexdigest()
+
+
+def doubted(path: Path, message: str) -> "Mismatch":
+    """Note a file whose Drive copy cannot be trusted, so the queue checks it again."""
+    if SINK:
+        SINK.doubted.add(str(path))
+    return Mismatch(message)
 
 
 def verify_remote(auth: Auth, file_id: str, path: Path, total: int, local_md5: str) -> None:
@@ -852,7 +859,8 @@ def verify_remote(auth: Auth, file_id: str, path: Path, total: int, local_md5: s
     data = json.loads(payload.decode() or "{}")
     remote_size = int(data.get("size", -1))
     if remote_size != total:
-        raise Mismatch(
+        raise doubted(
+            path,
             f"Size mismatch for {path.name}: local {total}, Drive {remote_size}. Do not delete the local file."
         )
     remote_md5 = data.get("md5Checksum")
@@ -860,7 +868,8 @@ def verify_remote(auth: Auth, file_id: str, path: Path, total: int, local_md5: s
         say(f"Size matched for {path.name}. Drive did not return an MD5.")
         return
     if local_md5 != remote_md5:
-        raise Mismatch(
+        raise doubted(
+            path,
             f"MD5 mismatch for {path.name}. Drive has a different file. Do not delete the local copy."
         )
     say(f"Verified {path.name}: size and MD5 match.")
@@ -891,6 +900,7 @@ def upload_one(
     existing: list | None = None,
     progress: Progress | None = None,
     recheck: bool = False,
+    reserve=None,
 ) -> str:
     if not path.is_file():
         raise SystemExit(f"Not a file: {path}")
@@ -940,6 +950,8 @@ def upload_one(
             drop_session(key)
 
     if finished is None:
+        if reserve:
+            reserve(path, total, already)  # raises if the day's limit has no room for the rest
         for restart in (False, True):
             if session_uri is None:
                 session_uri = start_session(auth, path, parent_id, file_id)
@@ -965,7 +977,8 @@ def upload_one(
         if hasher:
             fresh.catch_up(total)
         if not hasher or fresh.digest.digest() != hasher.digest.digest():
-            raise Mismatch(
+            raise doubted(
+                path,
                 f"{path.name} may have changed while it was being uploaded, so the Drive copy may not match. "
                 "Uploading again would skip it because the size is the same. "
                 "Rename or remove the copy in Drive first. Do not delete the local file."
@@ -1390,7 +1403,7 @@ def put(args) -> None:
 
 
 def sync_tree(
-    auth: Auth, root: Path, files: list, parent_id: str, jobs: int, verify: bool, recheck: bool = False
+    auth: Auth, root: Path, files: list, parent_id: str, jobs: int, verify: bool, recheck: frozenset = frozenset()
 ) -> dict:
     # Folders first, one at a time, so two workers never create the same one.
     folder_ids = {Path("."): parent_id}
@@ -1416,23 +1429,27 @@ def sync_tree(
     counts = {"uploaded": 0, "skipped": 0}
     failures = []
 
-    claimed: dict = {}  # sizes of the files being sent now
+    claimed: dict = {}  # path: (size, where this run started)
     budget = threading.Lock()
-    limit = mismatch = None
+    limit = None
+
+    def reserve(path: Path, size: int, start: int) -> None:
+        with budget:
+            unsent = sum(
+                max(0, total - max(begun, progress.positions.get(other, 0)))
+                for other, (total, begun) in claimed.items()
+            )
+            used = sent_last_day() + unsent
+            if used and used + size - start > DAILY_LIMIT:
+                raise SystemExit("Stopped before passing the 750 GB daily limit. Press p to try again later.")
+            claimed[path] = (size, start)
 
     def work(path: Path) -> str:
         target = folder_ids[path.parent.relative_to(root)]
-        there = listings[target].get(path.name, [])
-        size = path.stat().st_size
-        if SINK and not any(int(item.get("size", -1)) == size for item in there):
-            with budget:
-                used = sent_last_day() + sum(claimed.values())
-                if used and used + size > DAILY_LIMIT:
-                    raise SystemExit("Stopped before passing the 750 GB daily limit. Press p to try again later.")
-                claimed[path] = size
         try:
             return upload_one(
-                auth, path, target, False, verify, existing=there, progress=progress, recheck=recheck
+                auth, path, target, False, verify, existing=listings[target].get(path.name, []),
+                progress=progress, recheck=str(path) in recheck, reserve=reserve if SINK else None,
             )
         finally:
             with budget:
@@ -1448,8 +1465,6 @@ def sync_tree(
                 counts[future.result()] += 1
             except (SystemExit, Exception) as exc:
                 failures.append(pending[future])
-                if isinstance(exc, Mismatch):
-                    mismatch = exc
                 if "750 GB" in str(exc):
                     limit = exc
                     for other in pending:
@@ -1466,8 +1481,6 @@ def sync_tree(
     )
     if limit:
         raise SystemExit(str(limit))
-    if mismatch:
-        raise Mismatch(f"{len(failures)} files did not upload. {mismatch}")
     if failures:
         raise SystemExit(f"{len(failures)} files did not upload.")
     return counts
@@ -1642,6 +1655,17 @@ def screen(lines: list) -> None:
         eprint(frame, end="")
 
 
+def drive_has(path: Path, folder_id: str, size: int) -> int:
+    """Bytes Drive confirms it holds for this exact file. 0 when unsure."""
+    uri = load_sessions().get(session_key(path, folder_id))
+    if not uri:
+        return 0
+    try:
+        return query_session(google_url(uri), size)[0]
+    except (SystemExit, SessionExpired, OSError, http.client.HTTPException):
+        return 0
+
+
 class Uploads:
     """Files waiting to go up. One item at a time, on its own thread, saved between runs."""
 
@@ -1659,13 +1683,15 @@ class Uploads:
         self.closing = False
         self.frozen = False  # nothing new starts while the account is changing
         self.progress = self.message = self.holding = self.trouble = ""
-        self.stored = 0  # bytes of the current item that have gone
+        self.doubted: set = set()  # files of the current item that failed their check
+        self.held = None  # (item id, when to look again) while the daily limit is full
         self.changed: list = []  # Drive folders that gained files
         self.thread = threading.Thread(target=self.work, daemon=True)
 
     def save(self) -> None:
         with STATE_LOCK:
             save_json(self.path, self.items)
+            self.trouble = ""
 
     def add(self, paths: list, folder_id: str, location: str) -> int:
         added = 0
@@ -1679,12 +1705,14 @@ class Uploads:
                 if queued:
                     continue
                 size = tree_size(path)[1]
-                doubted = any(
-                    item.get("recheck") and item["path"] == str(path) and item["folder_id"] == folder_id
+                earlier = sorted({
+                    name
                     for item in self.items
-                )
+                    if item["path"] == str(path) and item["folder_id"] == folder_id
+                    for name in item.get("recheck") or ()
+                })
                 self.items.append(
-                    {"recheck": doubted,
+                    {"recheck": earlier,
                      "id": secrets.token_hex(6), "path": str(path), "folder_id": folder_id,
                      "location": location, "size": size, "status": "waiting", "detail": ""}
                 )
@@ -1693,30 +1721,47 @@ class Uploads:
         self.wake.set()
         return added
 
+    def next_waiting(self):
+        if self.closing or self.frozen:
+            return None
+        return next((item for item in self.items if item["status"] == "waiting"), None)
+
+    def when_it_fits(self, item: dict) -> float:
+        """0 to start now. Called without the lock: it may read the disk or ask Drive."""
+        path = Path(item["path"])
+        try:
+            if path.is_dir():
+                return room_at(1)  # each file is budgeted as the folder uploads
+            size = path.stat().st_size
+        except OSError:
+            return 0  # unplugged: the upload itself reports it
+        later = room_at(size)
+        if later <= time.time():
+            return later
+        return room_at(size - drive_has(path, item["folder_id"], size))
+
     def take(self):
         with self.lock:
-            self.holding = ""
-            if self.closing or self.frozen:
-                return None
-            item = next((item for item in self.items if item["status"] == "waiting"), None)
+            item = self.next_waiting()
             if not item:
+                self.holding, self.held = "", None
                 return None
-            try:
-                size = tree_size(Path(item["path"]))[1]
-            except OSError:
-                size = item["size"]  # unplugged: the upload itself reports it
-            if size != item["size"]:
-                item["size"] = size
-                item.pop("stored", None)
-            later = room_at(max(0, size - item.get("stored", 0)))
+            if self.held and self.held[0] == item["id"] and time.time() < self.held[1]:
+                return None
+        later = self.when_it_fits(item)
+        with self.lock:
+            if item is not self.next_waiting():
+                return None  # paused, moved or removed meanwhile
             if later > time.time():
                 clock = time.strftime("%a %H:%M", time.localtime(later))
                 self.holding = f"Daily 750 GB limit: the next item starts about {clock}."
+                self.held = (item["id"], min(later, time.time() + 300))
                 return None
+            self.holding, self.held = "", None
             STOP.clear()
             self.current = item
             self.progress = self.message = ""
-            self.stored = 0
+            self.doubted = set()
             item["status"], item["detail"] = "uploading", ""
             self.save()
             return item
@@ -1725,7 +1770,6 @@ class Uploads:
         while not self.closing:
             try:
                 item = self.take()
-                self.trouble = ""
             except OSError as exc:
                 with self.lock:
                     if self.current:
@@ -1733,7 +1777,13 @@ class Uploads:
                 self.trouble = f"Could not save the queue: {exc}"
                 item = None
             if not item:
-                self.wake.wait(1)
+                if self.trouble:
+                    try:
+                        self.save()
+                    except OSError:
+                        pass  # still broken; the warning stays up
+                if self.wake.wait(1):
+                    self.held = None  # something changed: look again
                 self.wake.clear()
                 continue
             status, detail = "done", ""
@@ -1742,22 +1792,17 @@ class Uploads:
                 if not path.exists():
                     raise SystemExit("Not found. Plug the drive in, then retry.")
                 item["size"] = tree_size(path)[1]
-                recheck = item.get("recheck", False)
+                recheck = frozenset(item.get("recheck") or ())
                 if upload_dropped(self.auth, item["folder_id"], path, recheck) == "skipped":
                     detail = "checked, matches Drive" if recheck else "already in Drive, not re-checked"
                 item.pop("recheck", None)
             except KeyboardInterrupt:
-                item["stored"] = max(item.get("stored", 0), self.stored)
                 status = "waiting"
                 detail = " ".join(self.progress.split("  ")[:2])  # how far it got
             except (SystemExit, Exception) as exc:
                 status, detail = "failed", " ".join(scrub(str(exc) or type(exc).__name__).split())
                 if path.is_dir() and self.message:
                     detail = f"{detail} {self.message}"
-                item["stored"] = max(item.get("stored", 0), self.stored)
-                if isinstance(exc, Mismatch):
-                    item["recheck"] = True
-                    item.pop("stored", None)
                 if "750 GB" in detail:
                     status = "paused"
                     self.hold_all()
@@ -1769,6 +1814,8 @@ class Uploads:
                 if status == "waiting" and item["status"] == "paused":
                     status = "paused"  # interrupted because the user paused it
                 item["status"], item["detail"] = status, detail
+                if self.doubted:
+                    item["recheck"] = sorted(self.doubted | set(item.get("recheck") or ()))
                 self.current = None
                 self.changed.append(item["folder_id"])
                 STOP.clear()
@@ -2294,10 +2341,10 @@ def legend(keys: list, width: int) -> list:
     return lines
 
 
-def upload_dropped(auth: Auth, parent_id: str, path: Path, recheck: bool = False) -> str:
+def upload_dropped(auth: Auth, parent_id: str, path: Path, recheck: frozenset = frozenset()) -> str:
     """A file goes into the folder. A folder arrives as a folder of the same name."""
     if path.is_file():
-        return upload_one(auth, path, parent_id, False, verify=True, recheck=recheck)
+        return upload_one(auth, path, parent_id, False, verify=True, recheck=str(path) in recheck)
     files = list(iter_local_files(path))
     if not files:
         say(f"Nothing to upload in {path.name}.")
