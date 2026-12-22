@@ -603,6 +603,14 @@ class SessionExpired(Exception):
     pass
 
 
+class NoRoom(SystemExit):
+    """The rest of a file does not fit under today's limit."""
+
+    def __init__(self, needed: int):
+        super().__init__("Waiting: the next file does not fit under the 750 GB daily limit yet.")
+        self.needed = needed
+
+
 class Mismatch(SystemExit):
     """The copy in Drive may not be the file on this computer."""
 
@@ -624,10 +632,11 @@ def finished_info(payload: bytes) -> dict:
         return {}
 
 
-def query_session(session_uri: str, total: int):
+def query_session(session_uri: str, total: int, quick: bool = False):
     """Ask how far an upload got. Returns (stored_bytes, finished_file_or_None)."""
     status, headers, payload = request(
-        session_uri, "PUT", None, {"Content-Range": f"bytes */{total}", "Content-Length": "0"}, retry=True
+        session_uri, "PUT", None, {"Content-Range": f"bytes */{total}", "Content-Length": "0"},
+        retry=not quick, timeout=10 if quick else 120,
     )
     if status in (200, 201):
         return total, finished_info(payload)
@@ -841,6 +850,7 @@ def doubted(path: Path, message: str) -> "Mismatch":
     """Note a file whose Drive copy cannot be trusted, so the queue checks it again."""
     if SINK:
         SINK.doubted.add(str(path))
+        SINK.warning = message
     return Mismatch(message)
 
 
@@ -920,6 +930,8 @@ def upload_one(
     if same and recheck:  # an earlier check failed, so the size alone is not enough
         local = md5_file(path)
         if any(item.get("md5Checksum") == local for item in same):
+            if SINK:
+                SINK.verified.add(str(path))
             say(f"Verified {path.name}: size and MD5 match.")
             progress.set(path, total)
             return "skipped"
@@ -965,6 +977,11 @@ def upload_one(
                 session_uri = None
                 if restart:
                     raise SystemExit(f"Google expired the upload session for {path.name} twice.")
+                progress.set(path, 0)  # all of it has to go again
+                if reserve:
+                    reserve(path, total, 0)
+                elif SINK and sent_last_day() and sent_last_day() + total > DAILY_LIMIT:
+                    raise NoRoom(total)
                 say(f"Google expired the upload session for {path.name}. Starting it again.")
     progress.set(path, total)
     drop_session(key)
@@ -1435,13 +1452,14 @@ def sync_tree(
 
     def reserve(path: Path, size: int, start: int) -> None:
         with budget:
+            claimed.pop(path, None)
             unsent = sum(
                 max(0, total - max(begun, progress.positions.get(other, 0)))
                 for other, (total, begun) in claimed.items()
             )
             used = sent_last_day() + unsent
             if used and used + size - start > DAILY_LIMIT:
-                raise SystemExit("Stopped before passing the 750 GB daily limit. Press p to try again later.")
+                raise NoRoom(size - start)
             claimed[path] = (size, start)
 
     def work(path: Path) -> str:
@@ -1466,7 +1484,8 @@ def sync_tree(
             except (SystemExit, Exception) as exc:
                 failures.append(pending[future])
                 if "750 GB" in str(exc):
-                    limit = exc
+                    if limit is None or isinstance(limit, NoRoom):
+                        limit = exc  # a refusal from Google outranks our own estimate
                     for other in pending:
                         other.cancel()
                 say(f"FAILED {pending[future].relative_to(root)}: {scrub(str(exc))}")
@@ -1480,7 +1499,7 @@ def sync_tree(
         "Files already on Drive were left in place."
     )
     if limit:
-        raise SystemExit(str(limit))
+        raise limit
     if failures:
         raise SystemExit(f"{len(failures)} files did not upload.")
     return counts
@@ -1661,7 +1680,7 @@ def drive_has(path: Path, folder_id: str, size: int) -> int:
     if not uri:
         return 0
     try:
-        return query_session(google_url(uri), size)[0]
+        return query_session(google_url(uri), size, quick=True)[0]
     except (SystemExit, SessionExpired, OSError, http.client.HTTPException):
         return 0
 
@@ -1677,6 +1696,10 @@ class Uploads:
         for item in self.items:
             if item["status"] in ("waiting", "uploading"):
                 item["status"] = "paused"
+            if item.get("recheck") is True:
+                path = Path(item["path"])
+                files = iter_local_files(path) if path.is_dir() else [path]
+                item["recheck"] = sorted(str(name) for name in files)
         self.lock = threading.RLock()
         self.wake = threading.Event()
         self.current = None
@@ -1684,6 +1707,8 @@ class Uploads:
         self.frozen = False  # nothing new starts while the account is changing
         self.progress = self.message = self.holding = self.trouble = ""
         self.doubted: set = set()  # files of the current item that failed their check
+        self.verified: set = set()  # files of the current item that passed a second check
+        self.warning = ""
         self.held = None  # (item id, when to look again) while the daily limit is full
         self.changed: list = []  # Drive folders that gained files
         self.thread = threading.Thread(target=self.work, daemon=True)
@@ -1731,7 +1756,7 @@ class Uploads:
         path = Path(item["path"])
         try:
             if path.is_dir():
-                return room_at(1)  # each file is budgeted as the folder uploads
+                return room_at(item.get("need", 1))  # each file is budgeted as the folder uploads
             size = path.stat().st_size
         except OSError:
             return 0  # unplugged: the upload itself reports it
@@ -1761,7 +1786,7 @@ class Uploads:
             STOP.clear()
             self.current = item
             self.progress = self.message = ""
-            self.doubted = set()
+            self.doubted, self.verified, self.warning = set(), set(), ""
             item["status"], item["detail"] = "uploading", ""
             self.save()
             return item
@@ -1777,11 +1802,12 @@ class Uploads:
                 self.trouble = f"Could not save the queue: {exc}"
                 item = None
             if not item:
-                if self.trouble:
-                    try:
-                        self.save()
-                    except OSError:
-                        pass  # still broken; the warning stays up
+                with self.lock:
+                    if self.trouble and not (self.frozen or self.closing):
+                        try:
+                            self.save()
+                        except OSError:
+                            pass  # still broken; the warning stays up
                 if self.wake.wait(1):
                     self.held = None  # something changed: look again
                 self.wake.clear()
@@ -1794,11 +1820,17 @@ class Uploads:
                 item["size"] = tree_size(path)[1]
                 recheck = frozenset(item.get("recheck") or ())
                 if upload_dropped(self.auth, item["folder_id"], path, recheck) == "skipped":
-                    detail = "checked, matches Drive" if recheck else "already in Drive, not re-checked"
+                    detail = "already in Drive, not re-checked"
+                    if self.verified:
+                        rest = ", the rest not re-checked" if path.is_dir() else ""
+                        detail = f"already in Drive, {len(self.verified)} checked by MD5{rest}"
                 item.pop("recheck", None)
             except KeyboardInterrupt:
                 status = "waiting"
                 detail = " ".join(self.progress.split("  ")[:2])  # how far it got
+            except NoRoom as exc:
+                status, detail = "waiting", str(exc)
+                item["need"] = exc.needed
             except (SystemExit, Exception) as exc:
                 status, detail = "failed", " ".join(scrub(str(exc) or type(exc).__name__).split())
                 if path.is_dir() and self.message:
@@ -1813,6 +1845,8 @@ class Uploads:
             with self.lock:
                 if status == "waiting" and item["status"] == "paused":
                     status = "paused"  # interrupted because the user paused it
+                if self.warning:
+                    detail = " ".join(f"{self.warning} {detail}".split())
                 item["status"], item["detail"] = status, detail
                 if self.doubted:
                     item["recheck"] = sorted(self.doubted | set(item.get("recheck") or ()))
