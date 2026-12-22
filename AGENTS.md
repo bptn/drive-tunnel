@@ -30,6 +30,7 @@ Everything is in `drive_tunnel.py`.
 - `sync_tree` creates folders first, then uploads files in parallel. `STOP` ends the workers.
 - `Uploads` is the queue: one worker thread, saved to `queue.json`. While it runs, `SINK` sends messages and progress to the screen instead of printing.
 - `sign_in`, `keep_sign_in` and `sign_out` handle accounts, from the command line and from `s` in the view. `Uploads.frozen` holds the queue while the account changes.
+- The view reports mouse clicks. `Browser.clicks` maps screen rows to actions, so lines must not wrap.
 - `Browser` is the full-screen view. `run_picker` is the older `dest` picker, which leads into it.
 - A folder dropped into the view arrives as a folder. `sync` uploads only its contents.
 

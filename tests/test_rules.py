@@ -229,6 +229,8 @@ class Accounts(Base):
             def next(self):
                 return "key", self.pending.pop(0)
 
+            next_action = next
+
         return Keys()
 
     def view(self, *keys):
@@ -292,6 +294,8 @@ class Questions(Base):
             def next(self):
                 return self.events.pop(0)
 
+            next_action = next
+
         d.load_config = lambda: {}
         keys = Keys()
         browser = d.Browser(None, "a", keys, uploads)
@@ -318,7 +322,7 @@ class FolderScreen(Base):
         browser.draw_folders([], [], 100, 40)
         self.assertTrue(any("\033[32m" in line and "big.bin" in line for line in frames))
         self.assertTrue(any("\033[31m" in line and "other.bin" in line for line in frames))
-        self.assertTrue(any("\033[4mPress Tab, select it, then r\033[24m" in line for line in frames))
+        self.assertTrue(any("\033[4mClick to choose\033[24m" in line for line in frames))
 
 
 class Tabs(Base):
@@ -329,6 +333,59 @@ class Tabs(Base):
         self.assertIn("\033[1;7m FOLDERS ", browser.tab_bar())
         browser.ready = True
         self.assertIn("\033[1;7m QUEUE (0) ", browser.tab_bar())
+
+
+class Mouse(Base):
+    def test_clicks_releases_and_the_wheel_are_read(self):
+        events, tail = self.d.split_input(b"\x1b[<0;7;12M\x1b[<0;7;12m\x1b[<65;1;1M")
+        self.assertEqual(events, [("click", "7;12"), ("none", ""), ("key", "DOWN")])
+
+    def test_clicking_a_red_line_then_a_choice(self):
+        d = self.d
+        d.load_config, frames = lambda: {}, []
+        d.screen = lambda lines: frames.append(lines)
+        uploads = d.Uploads(None)
+        long_name = self.file("a very long file name that would push the action off.bin", b"1")
+        uploads.items = [self.queued(long_name, status="failed", ask="differs", detail="x", targets=["t"])]
+
+        class Keys:
+            def idle(self, seconds):
+                return True
+
+            def next_action(self):
+                row = next(n for n, line in enumerate(frames[-1], 1) if line.startswith("y  "))
+                return "click", f"3;{row}"
+
+        browser = d.Browser(None, "a", Keys(), uploads)
+        browser.draw_folders([], [], 80, 40)
+        row = next(n for n, line in enumerate(frames[-1], 1) if "Click to choose" in line)
+        browser.handle("click", f"5;{row}", [])
+        self.assertEqual((uploads.items[0]["status"], uploads.items[0]["conflict"]), ("waiting", "copy"))
+
+    def test_tabs_can_be_clicked(self):
+        d = self.d
+        d.load_config = lambda: {}
+        browser = d.Browser(None, "a", None, d.Uploads(None))
+        browser.handle("click", "22;2", [])
+        self.assertTrue(browser.ready)
+        browser.handle("click", "10;2", [])
+        self.assertFalse(browser.ready)
+
+
+class Outcome(Base):
+    def test_the_line_says_the_name_used_in_drive(self):
+        d = self.d
+        self.intercept_upload()
+        d.SINK = d.Uploads(None)
+        self.upload([self.drive_copy(b"other")], conflict="copy")
+        self.assertEqual(d.SINK.outcome(), 'saved in Drive as "big (2).bin"')
+
+    def test_the_line_says_when_a_file_was_replaced(self):
+        d = self.d
+        self.intercept_upload()
+        d.SINK = d.Uploads(None)
+        self.upload([self.drive_copy(b"other")], conflict="replace")
+        self.assertEqual(d.SINK.outcome(), "replaced the file in Drive")
 
 
 class Input(Base):
