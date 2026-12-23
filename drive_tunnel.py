@@ -3201,9 +3201,12 @@ class Browser:
         try:
             if only:
                 chosen = (only.name, organize.identity(only))
-            elif keep_note and self.only:  # it may have a new name now, or have moved to the shared folder
+            elif keep_note and self.only:  # it may have a new name now
                 chosen = next(((one.name, self.only[1]) for one in path.iterdir() if one.is_dir() and not one.is_symlink()
-                               and organize.identity(one) == self.only[1]), (organize.SHARED_HOME, self.only[1]))
+                               and organize.identity(one) == self.only[1]), ())
+                if not chosen:  # it moved to the shared folder, which holds more than was chosen
+                    self.disk, self.plan, self.only = None, None, ()
+                    return
             else:
                 chosen = ()
             self.working(f"Reading {printable(chosen[0] if chosen else path.name)}\u2026")
@@ -3231,7 +3234,7 @@ class Browser:
         save_organize_rules(rules)
         self.note = "Word list saved on this computer."
         if self.disk:
-            self.use_disk(self.disk)
+            self.use_disk(self.disk, only=Path(self.disk) / self.only[0] if self.only else None)
 
     def organize_receive(self, kind: str, value: str) -> bool:
         whole = kind == "drop" and value
@@ -3297,7 +3300,7 @@ class Browser:
         if not self.yes_no(f"{organize.counted(ready, 'Rename', 'move').capitalize()} in {self.organizing_what()}? No files are deleted."):
             self.note = "Cancelled. Nothing was changed."
             return
-        if not self.hold_uploads():
+        if not self.hold_uploads(Path(self.disk) / (self.only[0] if self.only else "")):
             return
         name = self.organizing_what()
         self.result = []
@@ -3317,16 +3320,21 @@ class Browser:
     def organize_undo(self) -> None:
         if not self.disk:
             return
-        record = organize.find_undo(Path(self.disk))[1]
-        if not record:
+        if not organize.find_undo(Path(self.disk))[1]:
             self.note = "This computer has no undo record for this disk."
             return
-        latest = record["actions"][0]  # the newest change in the whole folder, which may not be the one chosen
-        which = f" The last change was {latest['old']}." if self.only else ""
-        if not self.yes_no(f"Put the old folder names back in {Path(self.disk).name}?{which}"):
+        try:
+            record = organize.read_undo(Path(self.disk))[1]
+        except SystemExit as exc:
+            self.note = str(exc)
+            return
+        names = [f"{one['new']}  ->  {one['old']}" for one in record["actions"]]  # it may be more than the folder chosen
+        rest = [f"and {len(names) - 8} more"] if len(names) > 8 else []
+        if not self.yes_no(f"Put the old folder names back in {Path(self.disk).name}?",
+                           (f"This undoes the last round, {plural(len(names), 'change')}:", *names[:8], *rest)):
             self.note = "Cancelled. Names were left as they are."
             return
-        if not self.hold_uploads():
+        if not self.hold_uploads(Path(self.disk)):
             return
         name = Path(self.disk).name
         self.result = []
@@ -3355,6 +3363,9 @@ class Browser:
         if not rules:
             return []
         disk = Path(self.disk)
+        if self.only:
+            whole = not self.plan.get("inside_event") and organize.is_event_folder(self.only[0], rules)
+            return [disk / self.only[0]] if whole else []
         if disk.parent != Path("/Volumes") and organize.is_event_folder(disk.name, rules):
             return [disk]
         if self.plan.get("inside_event"):
@@ -3454,13 +3465,13 @@ class Browser:
             worker.join()
         return state["outcome"]
 
-    def hold_uploads(self) -> bool:
+    def hold_uploads(self, folder: Path) -> bool:
         """Folders must not move while one of them is being read for an upload."""
         with self.uploads.lock:
             if self.uploads.current:
                 self.note = "An upload is running. Pause it on the UPLOADS tab first."
                 return False
-            disk = Path(self.disk).resolve()
+            disk = folder.resolve()
             for item in self.uploads.items:  # paused or failed ones would resume on the old names
                 source = Path(item["path"]).resolve()
                 if item["status"] != "done" and (source == disk or disk in source.parents or source in disk.parents):

@@ -638,9 +638,9 @@ def event_above(root: Path, rules: dict) -> dict:
 def build_plan(root: Path, rules: dict, only: str = "") -> dict:
     """What would change inside `root`. With `only`, just that folder in it and everything below."""
     if any(part in CARD_ROOTS or part.startswith(ADOBE_PREFIXES) or RECORDS.search(part) or CARD_NAME.match(part)
-           or TEMPLATE.search(part) for part in (root / only).parts):
+           for part in (root / only).parts) or any(TEMPLATE.search(part) for part in root.parts):
         raise SystemExit("This is a camera card, template, editing or copy-log folder. Choose the event folder above it.")
-    counts = count_media(root)
+    counts = count_media(root / only)
     changes = []
     inherited_by = {Path("."): event_above(root, rules)}
     if root.name.startswith("Shared_"):
@@ -901,7 +901,8 @@ def apply_plan(root: Path, plan: dict) -> list:
     follows = earlier_path.name if earlier else ""
     if earlier and not finished(root, earlier):  # a finished one is fine: undo takes the newest first
         raise SystemExit("An earlier rename or undo on this disk did not finish. Put the old names back first.")
-    before = count_media(root)
+    only = plan.get("only", "")
+    before = count_media(root / only)
     if (before["mov"], before["mxf"], before["mp4"]) != (
         plan["counts"]["mov"],
         plan["counts"]["mxf"],
@@ -964,7 +965,12 @@ def apply_plan(root: Path, plan: dict) -> list:
                 entry["readme"], entry["sha"] = note_name, digest(text)
                 save_undo(root, record, done, "", follows)
         root_readme = write_root_readme(root, plan)
-        after = count_media(root)
+        after = count_media(root / only)
+        if only:  # it may have a new name, and parts of it may have moved out
+            now = [target_of(root, item) for item in renames if item["path"] == only] or [root / only]
+            now += [root / item["to"] for item in renames if item.get("to") and item["path"] != only]
+            found = [count_media(place) for place in now if place.is_dir()]
+            after = {key: sum(one[key] for one in found) for key in before}
         if (before["mov"], before["mxf"], before["mp4"]) != (after["mov"], after["mxf"], after["mp4"]):
             raise SystemExit("Media counts changed.")
         save_undo(root, record, done, root_readme, follows, unfinished=False)
