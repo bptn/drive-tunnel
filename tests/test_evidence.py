@@ -128,7 +128,14 @@ class EvidenceTests(unittest.TestCase):
         self.assertNotIn("Northstar", evidence.choices_for(named, "Northstar_2025_Baycity"))
         self.assertIsNone(evidence._inferred(["recipe_recipe_recipe.txt"]))
         slides = ["water_slide_01.mov", "water_slide_02.mov", "water_slide_03.mov"]
-        self.assertNotIn("Presentations", evidence.choices_for(slides))
+        self.assertEqual(evidence.choices_for(slides), list(evidence.STARTING))
+        self.assertEqual(evidence.choices_for([f"gopr_hero_0{i}.mp4" for i in range(1, 4)]), list(evidence.STARTING))
+        notes = [f"notes_please_print_0{i}.txt" for i in range(1, 4)]
+        self.assertNotIn("Notes", evidence.choices_for(notes))
+        self.assertFalse(evidence.check(notes, reply("Notes", notes), list(evidence.STARTING) + ["Notes"])["ok"])
+        mixed = ["Patel_01.mov", "Patel_02.mov", "patel_03.mov", "patel_04.mov", "patel_05.mov"]
+        self.assertNotIn("Patel", evidence.choices_for(mixed))
+        self.assertEqual(evidence.spelling("Pate\u0301l")["ask"], ["Patel"])
         panel = evidence.check(
             ["panel_audience_q_01.mov", "panel_audience_q_02.mov", "panel_audience_q_03.mov"],
             reply("Panel", ["panel_audience_q_01.mov"]),
@@ -147,7 +154,7 @@ class EvidenceTests(unittest.TestCase):
         self.assertIsNone(evidence.check(buttons, reply("Panel", buttons), evidence.STARTING)["suggestion"])
         self.assertFalse(evidence.check(buttons, reply("Panel", buttons), evidence.STARTING)["ok"])
         slides = ["water_slide_01.mov", "pool_slide_02.mov", "park_slide_03.mov"]
-        self.assertNotIn("Slide", evidence.choices_for(slides))
+        self.assertEqual(evidence.choices_for(slides), list(evidence.STARTING))
         self.assertNotIn("Northstar", evidence.choices_for(
             ["northstar_01.mov", "northstar_02.mov", "northstar_03.mov"], "events.northstar"))
         self.assertEqual(evidence.spelling("PATEL")["fixes"], [])

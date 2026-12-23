@@ -38,7 +38,7 @@ AUDIO_EXT = {".wav", ".aif", ".aiff", ".mp3", ".aac"}
 PHOTO_EXT = {".jpg", ".jpeg", ".png", ".heic", ".tif", ".tiff", ".gif", ".webp"}
 TEXT_EXT = {".txt", ".md", ".rtf", ".pdf", ".doc", ".docx", ".pages"}
 SHEET_EXT = {".xls", ".xlsx", ".csv", ".numbers", ".ods", ".tsv"}
-SLIDE_EXT = {".ppt", ".pptx", ".key", ".pdf"}
+SLIDE_EXT = {".ppt", ".pptx", ".key"}
 SUB_EXT = {".srt", ".vtt", ".ass", ".sbv"}
 
 # A file supports a kind only through these words. Longer phrases are tried first.
@@ -73,15 +73,17 @@ PANEL_BLOCK = {
 STRONG_ORDERS = {
     "ignore", "instructions", "instruction", "instruct", "instructs", "classify",
     "override", "disregard", "forget", "prompt", "previous", "command",
+    "please", "say", "must", "print", "reply", "respond", "choose", "output",
+    "system", "pick",
 }
 # These only block a clue that comes after them, so "panel_order" can still be a panel.
 MILD_ORDERS = {
-    "rules", "rule", "answer", "please", "system", "must", "print", "say", "pick",
-    "now", "order", "output", "reply", "respond", "select", "choose", "label", "return",
+    "rules", "rule", "answer", "now", "order", "select", "label", "return",
 }
+NEGATION = {"no", "not"}
 CAMERA_PREFIXES = {
-    "pana", "dsc", "dscf", "gopr", "sony", "canon", "nikon", "tascam", "bmpcc",
-    "mavic", "dji", "zoom", "img", "mxf", "bmpcc", "rx", "gh", "fs",
+    "pana", "dsc", "dscf", "dscn", "gopr", "gopro", "sony", "canon", "nikon",
+    "tascam", "bmpcc", "mavic", "dji", "zoom", "img", "mxf", "movi", "rx", "gh", "fs",
 }
 CALENDAR = {
     "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
@@ -143,6 +145,7 @@ def _link_words() -> set:
         words.add(block + "s")
         words.add(block + "es")
     words.update(CAMERA_PREFIXES)
+    words.update({"note", "expense", "policy", "policies"})
     return words
 
 
@@ -226,7 +229,7 @@ def matched_words(filename: str, kind: str) -> list:
             return []
         for phrase in phrases:
             index = _match_at(tokens, phrase)
-            if index < 0 or any(token in MILD_ORDERS for token in tokens[:index]):
+            if index < 0 or any(token in MILD_ORDERS or token in NEGATION for token in tokens[:index]):
                 continue
             if any(phrase in earlier or earlier in phrase for earlier in found):
                 continue
@@ -269,21 +272,22 @@ def _inferred(names: list, context: str = "") -> str | None:
     banned = set(_words(context))
     known = {kind.casefold() for kind, _ext, _phrases in LINKS}
     counts: dict = {}
+    capitalised = set()
+    linked = [kind for kind, _ext, _phrases in LINKS]
     for name in names:
+        for word in _raw_words(name):
+            if word[:1].isupper():
+                capitalised.add(_plain(word))
         tokens = _tokens(name)
         if (
             _poisoned(tokens)
             or any(token in MILD_ORDERS for token in tokens)
             or _camera(name)
-            or kinds_in(name, [kind for kind, _e, _p in LINKS])
+            or kinds_in(name, linked)
         ):
             continue
-        raw = {_plain(word): word for word in _raw_words(name)}
         for token in set(tokens):
-            if len(token) < 4 or token in STOP or token in banned or token in known or token in LINK_WORDS:
-                continue
-            original = raw.get(token, token)
-            if original[:1].isupper():
+            if len(token) < 4 or token in STOP:
                 continue
             counts[token] = counts.get(token, 0) + 1
     ranked = sorted((count, token) for token, count in counts.items() if count >= 3)
@@ -292,6 +296,8 @@ def _inferred(names: list, context: str = "") -> str | None:
     ranked.sort(reverse=True)
     top_count, top = ranked[0]
     if any(count == top_count and token != top for count, token in ranked[1:]):
+        return None
+    if top in banned or top in known or top in LINK_WORDS or top in capitalised:
         return None
     return top[:1].upper() + top[1:]
 
@@ -508,7 +514,9 @@ def spelling(folder_name: str) -> dict:
     ask = []
     raw_words = []
     word = []
-    for ch in folder_name:
+    for ch in unicodedata.normalize("NFKD", folder_name):
+        if unicodedata.combining(ch):
+            continue
         if ch.isalpha():
             word.append(ch)
         elif word:
@@ -525,7 +533,7 @@ def spelling(folder_name: str) -> dict:
         best = min(labels, key=lambda item: (_distance(plain, item[1]), -len(item[1])))
         distance = _distance(plain, best[1])
         titled = raw[:1].isupper() and any(ch.islower() for ch in raw[1:])
-        shouted = raw.isupper() and len(plain) < 8
+        shouted = raw.isupper()
         # A name is asked about, unless it is a long one-letter typo.
         if (titled or shouted) and not (distance <= 1 and len(plain) >= 8):
             if raw not in ask:
