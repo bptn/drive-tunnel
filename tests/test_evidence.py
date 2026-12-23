@@ -363,6 +363,37 @@ class Folders(unittest.TestCase):
         self.assertNotEqual(rows["Harbor 2024"]["status"], "strong")
         self.assertEqual(rows["Harbor 2024/CameraOne/x"]["status"], "ask")
 
+    def test_a_question_inside_does_not_hold_up_the_event_folder(self):
+        self.put("Harbor 2024 Baycity/Day 1/a", numbered("sarah"))
+        self.put("Harbor 2024 Baycity/Day 1/b", numbered("interview"))
+        self.put("Harbor 2024 Baycity/Interviews/c", numbered("cooking"))
+        rows = self.rows()
+        self.assertEqual(rows["Harbor 2024 Baycity/Day 1/a"]["status"], "ask")
+        self.assertEqual([rows[path]["status"] for path in ("Harbor 2024 Baycity", "Harbor 2024 Baycity/Day 1")],
+                         ["nothing", "nothing"])
+
+    def test_unclear_words_make_a_written_subject_weak(self):
+        self.put("Harbor 2024/Interviews", numbered("crowd"))
+        self.put("Harbor 2024/one/Interviews", ["crowd_01.mov"] + numbered("PANA33"))
+        rows = self.rows()
+        self.assertEqual((rows["Harbor 2024/Interviews"]["status"], rows["Harbor 2024/Interviews"]["why"]),
+                         ("weak", "The folder's own name says so, but 4 files mention crowd."))
+        self.assertEqual(rows["Harbor 2024/one/Interviews"]["status"], "strong")
+
+    def test_files_that_name_two_days_are_weak_or_a_question(self):
+        self.put("Harbor 2024/a", numbered("day1_x", 18) + numbered("day2_x", 2))
+        self.put("Harbor 2024/b", numbered("day1_x", 6) + numbered("day2_x", 4))
+        rows = self.rows({**RULES, "components": ["Day1", "Day2"]})
+        self.assertEqual((rows["Harbor 2024/a"]["status"], rows["Harbor 2024/a"]["suggested"]), ("weak", "Harbor_2024_Video_Day1_a"))
+        self.assertEqual(rows["Harbor 2024/b"]["why"], "The files name more than one day: Day1 and Day2.")
+
+    def test_a_card_knows_which_camera_the_folder_above_is_for(self):
+        self.put("Harbor 2024/A Cam/card 1", numbered("BCam_broll"))
+        self.put("Harbor 2024/A Cam/card 2", numbered("ACam_broll", 20))
+        rows = self.rows()
+        self.assertEqual(rows["Harbor 2024/A Cam/card 1"]["why"], "The folder above says camera A, but 4 of its files say camera B.")
+        self.assertEqual(rows["Harbor 2024/A Cam/card 2"]["status"], "strong")
+
     def test_a_missing_event_is_asked_for_and_notes_do_not_count(self):
         self.put("finals", numbered("keynote", 3) + ["shot list.txt", "order.csv"])
         row = self.rows()["finals"]

@@ -437,6 +437,8 @@ def handed_down(name: str, facts: dict, inherited: dict, rules: dict) -> dict:
     if other_event(facts, inherited):
         for key in FROM_ABOVE:
             context.pop(key, None)
+        if context.get("event") != inherited.get("event") and inherited.get("event") and not facts["years"]:
+            context.pop("year", None)
     if facts["locations"]:
         context["location"] = facts["location"]
     elif not context.get("location") and context.get("event"):
@@ -591,6 +593,8 @@ def propose(path: Path, root: Path, rules: dict, inherited: dict, found: dict | 
     facts = own_facts(name, rules)
     if other_event(facts, inherited):
         inherited = {key: value for key, value in inherited.items() if key not in FROM_ABOVE}
+        if facts["event"] and inherited.get("event") and facts["event"] != inherited["event"]:
+            inherited.pop("year", None)  # Harbor inside Northstar 2024 need not be from 2024
     guess = inherited.get("guess", {})
     if path.name in SHARED_KINDS and not inherited.get("shared") and not inherited.get("event"):
         return shared_row(relative, relative.name)  # named before there was one place for these
