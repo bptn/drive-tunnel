@@ -1,5 +1,7 @@
 # AI organizer: brief for review
 
+> The first idea, kept for the record. The owner has since decided differently: see [ai-organizer-plan.md](ai-organizer-plan.md).
+
 A proposal. Nothing here is built. Reviewers: see [Questions](#questions-for-reviewers). Builders: see [Work packages](#work-packages).
 
 This repository is public. Use made-up names only (Northstar, Harbor, Baycity).
