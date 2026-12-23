@@ -944,6 +944,72 @@ class OrganizeScreen(Base):
         browser.handle("key", "z", [])
         self.assertIn("already has a zip", browser.result[1])
 
+    def test_c_compresses_what_is_highlighted_in_the_list(self):
+        browser, disk, frames = self.zipping()
+        folder = next(disk.iterdir())
+        (disk / "loose clip.mov").write_bytes(b"loose")
+        (disk / "$RECYCLE.BIN").mkdir()
+        browser.back()
+        browser.trail = [disk]
+        browser.draw([])
+        self.assertIn("compress", frames[-1])
+        self.assertIn("loose clip.mov", frames[-1])
+        self.assertNotIn("RECYCLE", frames[-1])
+        browser.handle("key", "c", [])  # the top row is the drive itself
+        self.assertIn("highlight what to compress", browser.note)
+        browser.handle("key", "DOWN", [])
+        browser.handle("key", "C", [])
+        browser.draw([])
+        self.assertIn("Done. Compressed 1 folder", frames[-1])
+        browser.handle("key", "DOWN", [])
+        browser.handle("key", "\n", [])  # a file does not open
+        self.assertEqual(browser.trail, [disk])
+        browser.handle("key", "c", [])
+        browser.draw([])
+        self.assertIn("Done. Compressed 1 file", frames[-1])
+        self.assertEqual(sorted(path.name for path in disk.glob("*.zip")), [f"{folder.name}.zip", "loose clip.mov.zip"])
+        self.assertTrue(folder.is_dir() and (disk / "loose clip.mov").is_file())
+        browser.trail, browser.cursor = [], 0
+        browser.compress_highlighted()
+        self.assertIn("Open a drive", browser.note)
+
+    def listed(self):
+        browser, disk, frames = self.zipping()
+        browser.back()
+        browser.trail = [disk]
+        return browser, disk, frames
+
+    def test_the_list_shows_sizes(self):
+        browser, disk, frames = self.listed()
+        (next(disk.iterdir()) / "more.MOV").write_bytes(b"x" * 3000)
+        (disk / "loose clip.mov").write_bytes(b"x" * 2048)
+        (disk / "$100 footage").mkdir()
+        os.mkfifo(disk / "pipe")
+        browser.draw([])
+        browser.measuring.join()
+        browser.draw([])
+        rows = {line.strip(): line for line in frames[-1].splitlines()}
+        self.assertTrue(any("Northstar" in row and "2.9 KB" in row for row in rows))
+        self.assertTrue(any("loose clip.mov" in row and "2.0 KB" in row for row in rows))
+        self.assertTrue(any("$100 footage/" in row and "0 B" in row for row in rows))
+        self.assertNotIn("pipe", frames[-1])
+        ends = {len(row) for row in rows if row.endswith(("KB", " B"))}  # sizes line up
+        self.assertEqual(len(ends), 1)
+
+    def test_c_acts_on_the_row_that_was_drawn(self):
+        browser, disk, _frames = self.listed()
+        shown = next(disk.iterdir())
+        browser.draw([])
+        browser.handle("key", "DOWN", [])
+        (disk / "A new folder").mkdir()  # now sorts above it
+        browser.handle("key", "c", [])
+        self.assertEqual([path.name for path in disk.glob("*.zip")], [f"{shown.name}.zip"])
+        browser.draw([])
+        browser.cursor = 1
+        (disk / "A new folder").rmdir()
+        browser.handle("key", "c", [])
+        self.assertIn("no longer there", browser.note)
+
     def test_only_an_event_folder_itself_gets_a_zip(self):
         browser, disk, _frames = self.zipping()
         event = next(path for path in disk.iterdir() if path.is_dir())

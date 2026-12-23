@@ -2410,6 +2410,9 @@ class Browser:
         self.result: list = []  # what the last rename or undo did; stays until another folder is chosen
         self.trail: list = []  # folders opened on the organize screen, while choosing one
         self.cursor = 0
+        self.listed: tuple = ()  # the open folder and its rows, as last drawn
+        self.sizes: dict = {}  # folder on that list: its size, or None if it can't be measured
+        self.measuring: threading.Thread | None = None
         self.uploads_open = True  # False until this computer has a Google sign-in
         self.disk = None
         self.plan = None
@@ -2603,7 +2606,7 @@ class Browser:
         if self.note:
             lines.append(printable(self.note)[:width])
         lines.append("")
-        lines += legend([("R", "rename"), ("Z", "compress"), ("U", "put names back"), ("Esc", "choose another"), ("Tab", "folders"),
+        lines += legend([("R", "rename"), ("C", "compress"), ("U", "put names back"), ("Esc", "choose another"), ("Tab", "folders"),
                          ("Q", "quit")], width)
         screen(lines)
 
@@ -2614,43 +2617,116 @@ class Browser:
             return [(path.name, path, False) for path in [*mine, *connected_disks()] if path.is_dir()]
         here = self.trail[-1]
         try:
-            inside = sorted((path for path in here.iterdir()
-                             if not path.name.startswith(".") and not path.is_symlink() and path.is_dir()),
-                            key=lambda path: path.name.casefold())
+            seen = sorted((path for path in here.iterdir()
+                           if not path.name.startswith(".") and path.name.lower() not in organize.SYSTEM_DIRS
+                           and not path.is_symlink()), key=lambda path: path.name.casefold())
         except OSError:
-            inside = []
+            seen = []
             self.note = "That folder can't be opened."
+        folders, files = [], []
+        for path in seen:
+            if path.is_dir():
+                folders.append(path)
+            elif path.is_file():
+                files.append(path)
         return [(f"Organize the folders inside {here.name}", here, True),
-                *((f"{path.name}/", path, False) for path in inside)]
+                *((f"{path.name}/", path, False) for path in folders),
+                *((path.name, path, False) for path in files)]
+
+    def listing(self) -> list:
+        """The rows on screen, so a key always acts on what is highlighted, not on what has just arrived."""
+        return self.listed[1] if self.listed and self.listed[0] == self.trail else self.places()
+
+    def measure_folders(self, folders: list) -> None:
+        """Work out folder sizes in the background. A slow disk must not hold up the keys."""
+        if self.measuring and self.measuring.is_alive():
+            return
+        missing, sizes = [path for path in folders if path not in self.sizes], self.sizes
+
+        def work() -> None:
+            for path in missing:
+                size = compress.folder_size(path, lambda: self.sizes is not sizes)
+                if self.sizes is not sizes:  # another folder was opened
+                    return
+                sizes[path] = size
+
+        if missing:
+            self.measuring = threading.Thread(target=work, daemon=True)
+            self.measuring.start()
+
+    def size_label(self, path: Path, folder: bool) -> str:
+        if folder:
+            size = self.sizes.get(path, "")
+            return "\u2026" if size == "" else "" if size is None else human(size)
+        try:
+            return human(path.stat().st_size)
+        except OSError:
+            return ""
 
     def draw_places(self, lines: list, width: int, height: int) -> None:
         rows = self.places()
+        if not self.listed or self.listed[0] != self.trail:
+            self.sizes = {}
+        self.listed = (list(self.trail), rows)
+        if self.trail:
+            self.measure_folders([path for label, path, _plan_it in rows if label.endswith("/")])
         lines.append(clip(printable(" / ".join(path.name for path in self.trail)), width)
                      if self.trail else "Choose what to organize:")
-        room = max(3, height - len(lines) - 5)
+        below = []
+        if self.result:
+            below = ["", paint(clip(printable(self.result[0]), width), "green" if self.result[0].startswith("Done") else "yellow")]
+            below += [clip(printable(f"  {line}"), width) for line in self.result[1:4]]
+        if self.typed:
+            below.append(printable(f"Received: {self.typed}")[:width])
+        if self.note:
+            below += painted(self.note, width - 1)
+        below.append("")
+        keys = [("\u2191\u2193", "move"), ("Enter", "open"), ("\u2190", "back"), ("O", "Finder window")]
+        if self.trail:
+            keys.append(("C", "compress"))
+        below += legend([*keys, ("Tab", "folders"), ("Q", "quit")], width)
+        room = max(3, height - len(lines) - len(below))
         self.cursor = max(0, min(self.cursor, len(rows) - 1))
         start = max(0, min(self.cursor - room // 2, len(rows) - room))
+        most = max((columns(printable(label)) for label, _path, plan_it in rows if not plan_it), default=0)
+        name_width = max(1, min(most, width - 16))  # sizes line up beside the names
         for index, (label, path, plan_it) in enumerate(rows[start : start + room], start=start):
             text = clip(printable(label), max(1, width - 4))
+            if self.trail and not plan_it:
+                text = clip(text, name_width)
+                text += " " * (name_width - columns(text)) + f"  {self.size_label(path, label.endswith('/')):>9}"
             self.clicks[len(lines) + 1] = ("organize", ("place", index))
-            lines.append(f" \033[7m {text} \033[0m" if index == self.cursor else f"  {text}")
-        if self.typed:
-            lines.append(printable(f"Received: {self.typed}")[:width])
-        if self.note:
-            lines.append(printable(self.note)[:width])
-        lines.append("")
-        lines += legend([("\u2191\u2193", "move"), ("Enter", "open"), ("\u2190", "back"), ("O", "Finder window"),
-                         ("Tab", "folders"), ("Q", "quit")], width)
-        screen(lines)
+            if index == self.cursor:
+                lines.append(f" \033[7m {text} \033[0m")
+            else:
+                lines.append(f"  {text}" if plan_it or not self.trail or label.endswith("/") else f"  \033[2m{text}\033[0m")
+        screen(lines + below)
+
+    def compress_highlighted(self) -> None:
+        """C on the folder list: one zip beside the highlighted folder or file."""
+        rows = self.listing()
+        self.result = []
+        _label, path, plan_it = rows[max(0, min(self.cursor, len(rows) - 1))] if rows else ("", None, True)
+        if plan_it or not self.trail:  # never a whole drive, or all of Documents, by accident
+            self.note = "Open a drive or folder, then highlight what to compress and press C."
+            return
+        if path.is_symlink() or not (path.is_dir() or path.is_file()):
+            self.note = f"{path.name} is no longer there."
+            return
+        self.compress_these([path])
+        self.sizes = {}  # a zip may have been made inside one of these
 
     def open_place(self) -> None:
-        rows = self.places()
+        rows = self.listing()
         if not rows:
             return
         _label, path, plan_it = rows[max(0, min(self.cursor, len(rows) - 1))]
         if plan_it:
             self.use_disk(path)
+        elif not path.is_dir():
+            self.note = "That is a file. Press C to compress it." if path.is_file() else f"{path.name} is no longer there."
         else:
+            self.result = []
             self.trail.append(path)
             self.cursor, self.note = 0, ""
 
@@ -2660,6 +2736,7 @@ class Browser:
         if self.disk:
             self.disk, self.plan, self.result = None, None, []
         elif self.trail:
+            self.result = []
             left = self.trail.pop()
             self.cursor = next((n for n, row in enumerate(self.places()) if row[1] == left), 0)
 
@@ -2839,7 +2916,11 @@ class Browser:
         if any(item["action"] == "rename" for item in self.plan["changes"]):
             self.note = "Rename the folders first, so the zips and what is inside them get the right names."
             return
-        self.working("Measuring the folders\u2026")
+        self.compress_these(folders)
+
+    def compress_these(self, folders: list) -> None:
+        """Ask, then make a checked zip beside each folder or file."""
+        self.working("Measuring\u2026")
         ready, skipped, size = [], [], 0
         for folder in folders:
             reason, bytes_in = compress.measure(folder)
@@ -2852,7 +2933,7 @@ class Browser:
             self.result = ["Nothing was compressed.", *skipped]
             return
         what = f"{ready[0].name} ({human(size)})" if len(ready) == 1 else f"{len(ready)} folders ({human(size)})"
-        if not self.yes_no(f"Compress {what}? A zip takes about the same space. The folders stay."):
+        if not self.yes_no(f"Compress {what}? A zip takes about the same space. {'The original stays' if len(ready) == 1 else 'The folders stay'}."):
             self.note = "Cancelled. Nothing was compressed."
             return
         done, lines = 0, []
@@ -2862,10 +2943,11 @@ class Browser:
             done += outcome.startswith("zipped")
             if self.zip_stopped:  # even if this one had just finished
                 break
-        first = (f"Done. Compressed {plural(done, 'folder')}." if done == len(ready)
-                 else f"Compressed {done} of {plural(len(ready), 'folder')}.")
+        what = "file" if ready[0].is_file() else "folder"  # a file is only ever compressed on its own
+        first = (f"Done. Compressed {plural(done, what)}." if done == len(ready)
+                 else f"Compressed {done} of {plural(len(ready), what)}.")
         self.result = [first, *lines, *skipped]
-        self.note = "The original folders are still here. To upload a zip, open UPLOADS and drag it in." if done else ""
+        self.note = "Nothing was deleted. To upload a zip, open UPLOADS and drag it in." if done else ""
 
     def zip_one(self, folder: Path, which: str) -> str:
         """Zip in the background while showing how far it is. Esc, twice, stops it."""
@@ -3335,8 +3417,11 @@ class Browser:
                 self.show_tab("folders")
             elif value in ("o", "O"):
                 self.organize_choose()
-            elif value in ("z", "Z"):
-                self.organize_zip()
+            elif value in ("c", "C", "z", "Z"):
+                if self.plan is None:
+                    self.compress_highlighted()
+                else:
+                    self.organize_zip()
             elif value in ("r", "R"):
                 self.organize_apply()
             elif value in ("u", "U"):

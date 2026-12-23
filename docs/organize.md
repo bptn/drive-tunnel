@@ -23,13 +23,17 @@ If this computer has no Google sign-in, Drive Tunnel opens on Organize. Uploads 
 
 ## Compress
 
-After renaming, press `Z` or click **Compress into zip files**, then **Yes**. Each event folder gets one zip beside it with the same name. If you chose an event folder itself, that folder gets the zip.
+The list shows the size of each folder and file. Folder sizes are worked out in the background, so `…` means it is still measuring.
+
+To compress one thing, highlight any folder or file in the list, press `C`, then **Yes**. To see what is inside a drive, open it first; a whole drive is never compressed.
+
+To compress every event folder, organize the drive, then press `C` or click **Compress into zip files**, then **Yes**. Each event folder gets one zip beside it with the same name. If you chose an event folder itself, that folder gets the zip.
 
 - Files are stored, not recompressed, so a zip is about the size of its folder. `.DS_Store` and `._` files are left out, and shortcuts stay shortcuts.
 - A folder is skipped if it already has a zip, or if the disk would have less than 2 GB left.
 - Every file in the zip is compared with the original, byte for byte. The zip gets its name only if all of them match. Until then it ends in `.zip.partial`.
 - Esc, twice, stops it and removes the unfinished zip.
-- The original folder always stays.
+- The original always stays.
 
 ## Commands
 
