@@ -352,15 +352,11 @@ def part_subjects(part: dict) -> list:
 
 
 def only_strays(clear_subject: str, pieces: list) -> bool:
-    """True when every other subject in `pieces` is a single stray clip."""
-    saw = False
-    for part in pieces:
-        if not any(subject != clear_subject for subject in part_subjects(part)):
-            continue
-        saw = True
-        if not one_stray(part):
-            return False
-    return saw
+    """True when the other subject is one stray clip in all, even if the clips sit in different cards."""
+    others = [part for part in pieces if any(subject != clear_subject for subject in part_subjects(part))]
+    if not others or any(part["status"] in ("strong", "mixed", "ask") for part in others):
+        return False
+    return sum(part.get("clear", 0) for part in others) <= 1 and all(part.get("share", 1) < 0.5 for part in others)
 
 
 def from_the_files(clear_subject: str, pieces: list, where: str) -> dict | None:
@@ -368,10 +364,10 @@ def from_the_files(clear_subject: str, pieces: list, where: str) -> dict | None:
     questions = [part for part in pieces if part["status"] == "ask"]
     if questions:
         return questions[0]
+    if only_strays(clear_subject, pieces):
+        return None
     others = []
     for part in pieces:
-        if one_stray(part):
-            continue
         for subject in part_subjects(part):
             if subject != clear_subject and subject not in others:
                 others.append(subject)
@@ -525,27 +521,31 @@ def look_inside(top: Path, words: Words, above: dict | None = None) -> dict:
         context = f"{over} {folder.name}"
         known = handed(folder, inherited, words)
         formats = Counter(kind for kind in map(format_of, names) if kind)
+        # Pieces stay separate through folders that do not name a subject, such as Day 1 or a camera card.
+        # A folder that names a subject reports one answer, so it is not said back to itself.
         parts = [decide(names, words, over)] if counted(names) else []
         every = list(names)
         for child in inside:
-            answer, held, below = visit(child, context, known)
+            _child, held, below, child_parts = visit(child, context, known)
             formats.update(held)
             every += below
-            if answer and (held or answer["subject"]):  # a folder of notes has no say in what was filmed
-                parts.append(answer)
+            if held or any(part.get("subject") or part["status"] == "ask" for part in child_parts):
+                parts += child_parts  # a folder of notes has no say in what was filmed
+        stated = any(sure for sure, _word in words.clues(organize.spelled(folder.name, words.rules)[0])[0].values())
         if not parts:
-            return None, formats, every
+            return None, formats, every, []
         answer = own_name(folder, together(parts), formats, words, known["subject above"], parts)
         if len(parts) > 1 and answer["status"] != "ask" and organize.own_facts(folder.name, words.rules)["event"] \
                 and not any(sure for sure, _word in words.clues(folder.name)[0].values()):
             # An event folder is not named for one subject because that is all it holds today.
             answer = result("nothing", why="The folders inside are named one by one.")
         # The folder above hears what is really in here, not its own subject said back to it.
-        upward = own_name(folder, together(parts), formats, words, []) if known["subject above"] else answer
+        upward = own_name(folder, together(parts), formats, words, [], parts) if known["subject above"] else answer
+        reported = [upward] if stated else parts
         adds, status, question, odd = placed(every, known, folder, words, len(parts) > 1)
         if question:
             answers[folder] = {**answer, "status": "ask", "subject": None, "why": question, "odd": odd, "adds": {}}
-            return upward, formats, every
+            return upward, formats, every, reported
         shown = dict(answer, adds=dict(adds))
         if answer["subject"]:
             shown["adds"]["subject"] = answer["subject"]
@@ -563,7 +563,7 @@ def look_inside(top: Path, words: Words, above: dict | None = None) -> dict:
         if answer["status"] == "ask" and "word" not in answer:  # the folder and its files disagree: answer that first
             shown["adds"] = {}
         answers[folder] = shown
-        return upward, formats, every
+        return upward, formats, every, reported
 
     visit(top, "", above or {})
     return answers

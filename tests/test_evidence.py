@@ -290,6 +290,29 @@ class Folders(unittest.TestCase):
         self.assertEqual(rows["Harbor 2025/Interviews"]["status"], "strong")
         self.assertEqual(rows["Harbor 2025/Interviews"]["subject"], "Interviews")
 
+    def test_a_folder_in_between_does_not_hide_a_disagreement(self):
+        self.put("Harbor 2024/Interviews/Day 1/A Cam", ["PANA3319.mov"])
+        self.put("Harbor 2024/Interviews/Day 1/B Cam", numbered("broll"))
+        self.put("Northstar 2025/Interviews/Day 1/A Cam", numbered("interview"))
+        self.put("Northstar 2025/Interviews/Day 1/B Cam", numbered("cooking"))
+        self.put("Harbor 2025/Interviews/Day 1/one", ["broll_01.mov"] + [f"PANA{number}.mov" for number in range(8)])
+        self.put("Harbor 2025/Interviews/Day 1/two", numbered("interview"))
+        self.put("Northstar 2024/Interviews/A", ["broll_01.mov"] + [f"PANA{number}.mov" for number in range(8)])
+        self.put("Northstar 2024/Interviews/B", ["broll_02.mov"] + [f"PANA{number}.mov" for number in range(8)])
+        self.put("Harbor 2026/Interviews/Talking Head/card 1", ["PANA3319.mov"])
+        self.put("Harbor 2026/Interviews/Talking Head/card 2", numbered("broll"))
+        rows = self.rows()
+        self.assertEqual(rows["Harbor 2024/Interviews"]["status"], "ask")
+        self.assertNotEqual(rows["Harbor 2024"]["status"], "strong")
+        self.assertEqual(rows["Northstar 2025/Interviews"]["status"], "ask")
+        self.assertIn("cooking", rows["Northstar 2025/Interviews"]["why"])
+        self.assertNotEqual(rows["Northstar 2025"]["status"], "strong")
+        self.assertEqual((rows["Harbor 2025/Interviews"]["status"], rows["Harbor 2025/Interviews"]["subject"]),
+                         ("strong", "Interviews"))
+        self.assertEqual(rows["Northstar 2024/Interviews"]["status"], "ask")
+        self.assertEqual(rows["Harbor 2026/Interviews"]["status"], "ask")
+        self.assertNotEqual(rows["Harbor 2026"]["status"], "strong")
+
     def test_the_subject_above_is_used_and_a_disagreement_is_asked_about(self):
         self.put("Harbor 2024/Interviews/card 1", ["PANA3319.mov"])
         self.put("Harbor 2024/Interviews/card 2", numbered("broll"))
