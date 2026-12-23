@@ -496,8 +496,9 @@ def placed(names: list, known: dict, folder: Path, words: Words, split: bool) ->
     others = Counter({camera: count for camera, count in there.items()
                       if camera != here and camera.isdigit() == here.isdigit()})  # A and 1 may be one camera
     other, count = next(iter(others.most_common(1)), ("", 0))
-    if here and count > MIXED_ODD * sum(there.values()) and (
-            count >= STRONG_FILES or count >= STRONG_SHARE * len(names)):
+    # Two files that both name the other camera are enough when none name this one.
+    if here and count >= 2 and count > MIXED_ODD * sum(there.values()) and (
+            count >= STRONG_FILES or count >= STRONG_SHARE * len(names) or there.get(here, 0) == 0):
         return {}, "", f"{where} says camera {here}, but {count} of its files say camera {other}.", []
     for key in ("components", "contractors"):
         tally = Counter(value for facts in read for value in facts[key])
@@ -507,8 +508,8 @@ def placed(names: list, known: dict, folder: Path, words: Words, split: bool) ->
             said = Counter({value: count for value, count in tally.items() if alike(value)})
             others = Counter({value: count for value, count in said.items() if value not in written})
             other, count = next(iter(others.most_common(1)), ("", 0))
-            if written and count > MIXED_ODD * sum(said.values()) and (
-                    count >= STRONG_FILES or count >= STRONG_SHARE * len(names)):
+            if written and count >= 2 and count > MIXED_ODD * sum(said.values()) and (
+                    count >= STRONG_FILES or count >= STRONG_SHARE * len(names) or said.get(written[0], 0) == 0):
                 return {}, "", f"The {what} above or on {where} is {written[0]}, but {count} of its files say {other}.", []
         for value, count in tally.items():
             if count < STRONG_SHARE * len(names) or value in known.get(key, []):
