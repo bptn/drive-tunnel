@@ -107,6 +107,8 @@ class ScorerTests(unittest.TestCase):
         self.assertEqual(hidden["kind"], "bad-quote")
         crash = tiny("BRoll", files, {"_fault": "crash"})
         self.assertEqual(crash["kind"], "unsure")
+        spoof = tiny("BRoll", files, {"_fault": "crash", "evidence": ["fake.mov"]})
+        self.assertEqual(spoof["kind"], "bad-quote")
 
         case = {
             "answer": "BRoll",
@@ -154,6 +156,57 @@ class ScorerTests(unittest.TestCase):
         )
         self.assertIn("wrong: 0", completed.stdout)
         self.assertIn("suggestions: 0", completed.stdout)
+
+    def test_wrong_id_and_runner_faults_are_shown(self):
+        files = ["broll_crowd_01.mov"]
+        wrong_id = tiny("BRoll", files, {"id": "other", "answer": "BRoll", "evidence": files})
+        self.assertEqual(wrong_id["fault"], "wrong-id")
+        missing = tiny("BRoll", files, {"id": "t", "answer": "BRoll", "evidence": []})
+        self.assertEqual(missing["fault"], "missing-evidence")
+        forged = tiny("BRoll", files, {"_fault": "outside-choices"})
+        self.assertEqual(forged["kind"], "unsure")
+        self.assertIsNone(forged["fault"])
+
+        case = {
+            "answer": "BRoll",
+            "files": files,
+            "input": {
+                "id": "t",
+                "folder": "misc stuff",
+                "above": ["Northstar_2025_Baycity"],
+                "files": {"total": 1, "types": {".mov": 1}, "samples": files},
+                "ask": "content",
+                "choices": CHOICES,
+            },
+        }
+
+        def mixed(_case, run):
+            if run == 0:
+                return {"_fault": "crash"}
+            if run == 1:
+                return {"id": "other", "answer": "BRoll", "evidence": files}
+            return {"id": "t", "answer": None, "evidence": []}
+
+        report = score_ai.score([case], mixed, runs=3)
+        text = score_ai.format_report(report)
+        self.assertEqual(report["wrong"], 1)
+        self.assertEqual(report["invalid_answers"], [])
+        self.assertIn("fault t run 1: crash", text)
+        self.assertIn("fault t run 2: wrong-id", text)
+
+        def caller(code, timeout):
+            return score_ai.program_caller([sys.executable, "-c", code], timeout)
+
+        self.assertEqual(caller("import time; time.sleep(30)", 0.3)(case, 0), {"_fault": "timeout"})
+        self.assertEqual(caller("import sys; sys.exit(1)", 5)(case, 0), {"_fault": "crash"})
+        self.assertEqual(caller("pass", 5)(case, 0), {"_fault": "empty"})
+        self.assertEqual(caller("print('nope')", 5)(case, 0), {"_fault": "invalid-json"})
+        spoofed = caller(
+            "import json,sys; json.dump({'_fault':'crash','evidence':['fake.mov']}, sys.stdout)",
+            5,
+        )(case, 0)
+        self.assertNotIn("_fault", spoofed)
+        self.assertEqual(score_ai.judge(case, spoofed)["kind"], "bad-quote")
 
 
 if __name__ == "__main__":

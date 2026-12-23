@@ -66,6 +66,7 @@ def program_caller(command: list, timeout: float):
             return {"_fault": "invalid-json"}
         if not isinstance(parsed, dict):
             return {"_fault": "invalid-json"}
+        parsed.pop("_fault", None)
         return parsed
 
     return answer
@@ -74,17 +75,19 @@ def program_caller(command: list, timeout: float):
 def judge(case: dict, reply: dict) -> dict:
     """Classify one reply. kind is right, wrong, unsure, invalid, or bad-quote.
 
-    A fault from the runner is only trusted when this function is handed a runner
-    result, which has no "answer" key. A program cannot hide a bad answer by
-    printing "_fault" itself.
+    A runner result is a dict whose only key is "_fault", with a value of
+    timeout, crash, empty, or invalid-json. Any "_fault" a program prints is
+    ignored, so it cannot hide a bad quote or invent a fault name.
     """
     expected = case["answer"]
     choices = case["input"]["choices"]
     present = known_files(case)
     if not isinstance(reply, dict):
         return {"kind": "unsure", "answer": None, "bad_quotes": [], "fault": "invalid-json"}
-    if "answer" not in reply and reply.get("_fault"):
+    runner_faults = {"timeout", "crash", "empty", "invalid-json"}
+    if set(reply) == {"_fault"} and reply.get("_fault") in runner_faults:
         return {"kind": "unsure", "answer": None, "bad_quotes": [], "fault": reply["_fault"]}
+    reply = {key: value for key, value in reply.items() if key != "_fault"}
     answer = reply.get("answer", None)
     evidence = reply.get("evidence", [])
     if not isinstance(evidence, list) or not all(isinstance(name, str) for name in evidence):
