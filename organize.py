@@ -18,13 +18,14 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
-MEDIA = {".mov", ".mxf", ".mp4"}
+import filetypes
+
 SKIP_FILES = {".ds_store", ".drive-tunnel-organize-plan.json", ".drive-tunnel-organize-undo.json"}
-CARD_ROOTS = {"DCIM", "PRIVATE", "XDROOT", "SONY"}
+CARD_ROOTS = {"DCIM", "PRIVATE", "XDROOT", "SONY", "AVCHD", "BDMV"}
 ADOBE_PREFIXES = ("Adobe Premiere Pro", "Adobe After Effects", "Premiere Composer Files")
 # Three digits, then a letter or underscore. A year such as 2024 must not match.
-# Six or more digits alone is a folder a camera or recorder made.
-CARD_NAME = re.compile(r"^(\d{3}[_A-Z][_A-Z0-9]*|\d{6,})$")
+# Six or more digits alone is a folder a camera or recorder made. RDM and RDC folders are one RED card or clip.
+CARD_NAME = re.compile(r"^(\d{3}[_A-Z][_A-Z0-9]*|\d{6,}|.+\.(RDM|RDC))$")
 # What is inside a template or project package finds its files by folder name.
 TEMPLATE = re.compile(r"(?<![A-Za-z])templates?(?![A-Za-z])", re.IGNORECASE)
 SPEED_TEST = re.compile(r"disk[ _-]?speed[ _-]?test([ _-]?temp)?[ _-]?\d*(\.(tmp|dat|bin))?", re.IGNORECASE)
@@ -195,15 +196,18 @@ def comma_words(blob: str) -> list:
 
 
 def count_media(root: Path) -> dict:
-    counts = {"mov": 0, "mxf": 0, "mp4": 0, "files": 0}
+    """MOV, MXF and MP4 one by one, every other video, photo and sound file as "media", and the rest as "files"."""
+    counts = {"mov": 0, "mxf": 0, "mp4": 0, "media": 0, "files": 0}
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [name for name in dirnames if name not in {".Trashes", ".Spotlight-V100", ".fseventsd"}]
         for name in filenames:
             if name.lower() in SKIP_FILES or name.startswith("._") or name.endswith("_README.txt"):
                 continue
-            ext = Path(name).suffix.lower()
-            if ext in MEDIA:
+            ext = filetypes.extension(name)
+            if ext[1:] in ("mov", "mxf", "mp4"):
                 counts[ext[1:]] += 1
+            elif ext in filetypes.MEDIA:
+                counts["media"] += 1
             else:
                 counts["files"] += 1
     return counts
@@ -266,15 +270,9 @@ def kind_word(name: str) -> str | None:
     return None
 
 
-def kind_of(filename: str) -> str | None:
-    ext = Path(filename).suffix.lower()
-    if ext in MEDIA:
-        return "Video"
-    if ext in {".jpg", ".jpeg", ".png", ".heic", ".tif", ".tiff"}:
-        return "Photos"
-    if ext in {".wav", ".aif", ".aiff", ".mp3", ".aac"}:
-        return "Audio"
-    return None
+def media_counts(counts: dict) -> dict:
+    """The counts that must be the same before and after a rename."""
+    return {key: count for key, count in counts.items() if key != "files"}
 
 
 def file_kinds(directory: Path) -> Counter:
@@ -287,7 +285,7 @@ def file_kinds(directory: Path) -> Counter:
     except OSError:
         return kinds
     for name in names:
-        kind = None if name.startswith("._") else kind_of(name)
+        kind = None if name.startswith("._") else filetypes.format_of(name)
         path = directory / name
         if kind and not path.is_symlink() and path.is_file():
             kinds[kind] += 1
@@ -693,7 +691,8 @@ def counted(items: list, rename: str, move: str) -> str:
 def render(plan: dict) -> str:
     lines = [
         f"Media before: {plan['counts']['mov']} MOV, {plan['counts']['mxf']} MXF, "
-        f"{plan['counts']['mp4']} MP4, {plan['counts']['files']} other files.",
+        f"{plan['counts']['mp4']} MP4, {plan['counts']['media']} other video, photo and sound files, "
+        f"{plan['counts']['files']} other files.",
         "No folder will be deleted. Camera files stay under their current names.",
         "",
     ]
@@ -904,12 +903,8 @@ def apply_plan(root: Path, plan: dict) -> list:
         raise SystemExit("An earlier rename or undo on this disk did not finish. Put the old names back first.")
     only = plan.get("only", "")
     before = count_media(root / only)
-    if (before["mov"], before["mxf"], before["mp4"]) != (
-        plan["counts"]["mov"],
-        plan["counts"]["mxf"],
-        plan["counts"]["mp4"],
-    ):
-        raise SystemExit("The MOV, MXF, or MP4 count changed after the plan was written. Run plan again.")
+    if media_counts(before) != media_counts(plan["counts"]):
+        raise SystemExit("The video, photo or sound count changed after the plan was written. Run plan again.")
     renames = [item for item in plan["changes"] if item["action"] == "rename"]
     renames.sort(key=lambda item: item["path"].count("/"), reverse=True)
     if not renames:
@@ -972,7 +967,7 @@ def apply_plan(root: Path, plan: dict) -> list:
             now += [root / item["to"] for item in renames if item.get("to") and item["path"] != only]
             found = [count_media(place) for place in now if place.is_dir()]
             after = {key: sum(one[key] for one in found) for key in before}
-        if (before["mov"], before["mxf"], before["mp4"]) != (after["mov"], after["mxf"], after["mp4"]):
+        if media_counts(before) != media_counts(after):
             raise SystemExit("Media counts changed.")
         save_undo(root, record, done, root_readme, follows, unfinished=False)
     except BaseException as exc:  # Ctrl-C too

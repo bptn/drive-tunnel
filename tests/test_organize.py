@@ -192,6 +192,30 @@ class Plan(unittest.TestCase):
         self.assertEqual(plan["counts"]["files"], 0)
 
 
+    def test_camera_raw_photos_and_video_are_recognized(self):
+        for number, (filename, kind) in enumerate({"a.CR3": "Photos", "a.arw": "Photos", "a.NEF": "Photos",
+                "a.dng": "Photos", "a.braw": "Video", "a.R3D": "Video", "a.mts": "Video", "a.avi": "Video",
+                "a.m4a": "Audio"}.items()):
+            folder = self.folder(f"Northstar 2024 Baycity/pics {number}", filename)
+            self.assertEqual(organize.file_kinds(folder), {kind: 1}, filename)
+            self.assertIn(f"_{kind}_", self.names()[f"Northstar 2024 Baycity/{folder.name}"]["new_name"])
+
+    def test_every_kind_of_media_is_counted_before_and_after(self):
+        folder = self.folder("Northstar 2024 Baycity", "a.CR3")
+        (folder / "a.xmp").touch()
+        plan = organize.build_plan(self.root, RULES)
+        self.assertEqual((plan["counts"]["media"], plan["counts"]["files"]), (1, 1))
+        (folder / "a.CR3").unlink()
+        with self.assertRaisesRegex(SystemExit, "changed after the plan"):
+            organize.apply_plan(self.root, plan)
+        self.assertTrue(folder.is_dir())
+
+    def test_red_and_avchd_card_folders_stay(self):
+        self.folder("Northstar 2024 Baycity/A001_0101AB.RDM/A001_C001_0101AB.RDC", "A001_C001.R3D")
+        self.folder("Northstar 2024 Baycity/AVCHD/BDMV/STREAM", "00001.MTS")
+        self.assertEqual(list(self.names()), ["Northstar 2024 Baycity"])
+
+
 class TopDown(unittest.TestCase):
     setUp, folder = Plan.setUp, Plan.folder
     rules = dict(RULES, events=["Northstar", "Harbor", "Star_Gala"], locations=["Baycity", "Lakeside"],
