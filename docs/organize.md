@@ -17,7 +17,7 @@ Open Drive Tunnel. Click the **ORGANIZE** tab.
 3. Read the plan. `skip` means that folder is left alone.
 4. Click **Rename these folders**, then click **Yes**.
 
-Old names stay as hidden shortcuts. Click **Put the old names back**, then **Yes**, to undo. The undo record is kept on the computer that did the renaming, not on the disk, so undo on that computer. Undo only moves a folder that is the same one the organizer renamed. To upload, open **UPLOADS** and drop the folder.
+Old names stay as hidden shortcuts. Click **Put the old names back**, then **Yes**, to undo. The undo record is kept on the computer that did the renaming, not on the disk, so undo on that computer. A drive can be organized again later; undo then goes back one round at a time, newest first. Undo only moves a folder that is the same one the organizer renamed. To upload, open **UPLOADS** and drop the folder.
 
 If this computer has no Google sign-in, Drive Tunnel opens on Organize. Uploads stay closed until you sign in.
 
@@ -71,7 +71,13 @@ Confirmed city: Northstar 2024, Northstar 2025 = Baycity
 Written as: Harbor Gala = Harbor_Gala
 ```
 
-The first gives the city of an event whose folder has none. The second sets how an event is spelled in a name.
+Words with one letter missing, one too many, or one out of place (`Atendees`) are corrected when they are close to a word on your lists or a common event word. The plan shows each correction under its row. To add one, or to stop one, use a third line. The same word on both sides means leave it as it is:
+
+```
+Spelling: Brol = BRoll, Atendees = Atendees
+```
+
+Of the two lines above, the first gives the city of an event whose folder has none. The second sets how an event is spelled in a name.
 
 ## What it moves
 

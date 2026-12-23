@@ -1018,6 +1018,29 @@ class OrganizeScreen(Base):
             self.assertIn(after, frames[-1])
             self.assertNotIn("Word list", frames[-1])
 
+    def test_a_spelling_fix_is_shown_and_undo_says_when_there_is_more(self):
+        self.rules()
+        disk = self.event()
+        self.d.connected_disks = lambda: []
+        frames = []
+        self.d.screen = lambda lines: frames.append("\n".join(lines))
+        browser = self.browser()
+        browser.keyboard = type("Keys", (), {"discard_keys": lambda self: None})()
+        browser.yes_no = lambda title: True
+        browser.use_disk(disk)
+        browser.organize_apply()
+        (disk / "Nortshtar 2024 Baycity").mkdir()
+        browser.use_disk(disk)
+        browser.draw([])
+        self.assertIn("Spelling: Nortshtar becomes Northstar", frames[-1])
+        browser.organize_apply()
+        browser.organize_undo()
+        self.assertTrue((disk / "Nortshtar 2024 Baycity").is_dir())
+        self.assertIn("Press U again", browser.note)
+        browser.organize_undo()
+        self.assertEqual(browser.note, "")
+        self.assertFalse((disk / "Northstar 2024 Baycity footage").is_symlink())
+
     def test_tab_goes_round_all_three_screens(self):
         browser, seen = self.browser(), []
         browser.organizing, browser.uploads_open = False, True

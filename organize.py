@@ -29,6 +29,10 @@ CARD_NAME = re.compile(r"^(\d{3}[_A-Z][_A-Z0-9]*|\d{6,})$")
 TEMPLATE = re.compile(r"(?<![A-Za-z])templates?(?![A-Za-z])", re.IGNORECASE)
 SPEED_TEST = re.compile(r"disk[ _-]?speed[ _-]?test([ _-]?temp)?[ _-]?\d*(\.(tmp|dat|bin))?", re.IGNORECASE)
 SHARED_HOME, NOT_MEDIA = "Shared_MultiEvent_PromotionalAssets", "_NotEventMedia"
+# Words often written on event folders, for catching a slip such as "Atendees".
+EVENT_WORDS = ("Attendees", "Audience", "Ceremony", "Entrance", "Footage", "Highlights", "Interview", "Interviews",
+               "Keynote", "Networking", "Photographer", "Reception", "Registration", "Speaker", "Speakers",
+               "Sponsor", "Sponsors", "Testimonials", "Videographer", "Volunteers")
 SHARED_KINDS = ("Shared_Audio_SoundEffects", "Shared_Audio_Music", "Shared_PromotionalAssets_Logos")
 KIND_LABELS = {"RawFootage", "Edited"}
 RAW_WORDS = ("rawfootage", "rushes", "footage", "original", "raw")
@@ -70,6 +74,9 @@ def load_rules(path: Path) -> dict:
     written, confirmed = raw.setdefault("written_as", {}), raw.setdefault("confirmed", [])
     if not isinstance(written, dict) or not all(plain_name(name) for name in written.values()):
         raise SystemExit("The rules file entry written_as must pair an event with one folder name.")
+    spelling = raw.setdefault("spelling", {})
+    if not isinstance(spelling, dict) or not all(plain_name(right) for right in spelling.values()):
+        raise SystemExit("The rules file entry spelling must pair a word with its correct spelling.")
     if not isinstance(confirmed, list) or not all(
             isinstance(pair, list) and len(pair) == 2 and all(isinstance(word, str) for word in pair) for pair in confirmed):
         raise SystemExit("The rules file entry confirmed must pair an event and year with a city.")
@@ -87,6 +94,7 @@ def lists_from_text(text: str) -> dict:
         "contractors": [],
         "shared_words": ["logo", "logos", "music", "sound effect", "sound effects"],
         "written_as": {},  # an event as said on folders: how it is written in a name
+        "spelling": {},  # a word as written: how it should be; the same word twice means leave it
         "confirmed": [],  # [event and year, city] the owner has confirmed
     }
     search: list = []
@@ -111,6 +119,11 @@ def lists_from_text(text: str) -> dict:
             said, wanted = (part.strip() for part in line.split(":", 1)[1].split("=", 1))
             if said and plain_name(wanted):
                 rules["written_as"][said] = wanted
+        elif line.lower().startswith("spelling:"):
+            for pair in line.split(":", 1)[1].split(","):
+                wrong, _equals, right = (part.strip() for part in pair.partition("="))
+                if re.fullmatch(r"[A-Za-z]+", wrong) and plain_name(right):
+                    rules["spelling"][wrong] = right
         elif line.lower().startswith("confirmed city:") and "=" in line:
             named, city = line.split(":", 1)[1].split("=", 1)
             rules["confirmed"] += [[one.strip(), city.strip()] for one in named.split(",") if one.strip() and city.strip()]
@@ -125,6 +138,46 @@ def complete(rules: dict) -> None:
     """An event with its own spelling is an event, and a confirmed city is a city."""
     rules["events"] += [said for said in rules["written_as"] if said not in rules["events"]]
     rules["locations"] += [city for _named, city in rules["confirmed"] if city not in rules["locations"]]
+
+
+def one_slip(word: str, right: str) -> bool:
+    """One letter missing, one too many, or one out of its place, inside the word.
+
+    A different letter is not counted: that is as likely to be another word.
+    """
+    if word[0] != right[0] or word[-1] != right[-1]:
+        return False
+    def without_one(text):
+        return {text[:at] + text[at + 1:] for at in range(len(text))}
+    if len(word) == len(right):
+        return word != right and sorted(word) == sorted(right) and bool(without_one(word) & without_one(right))
+    return right in without_one(word) or word in without_one(right)
+
+
+def spelled(name: str, rules: dict) -> tuple:
+    """(the name with its misspelled words put right, [[as written, corrected], ...]).
+
+    Only the owner's own list, the words in the rules and a few event words are used, and the plan shows each one.
+    """
+    told = {wrong.casefold(): right for wrong, right in rules.get("spelling", {}).items()}
+    known = {word.casefold(): word for word in EVENT_WORDS}
+    for key in ("events", "locations", "content_types", "components", "contractors"):
+        known.update({piece.casefold(): piece for word in rules[key] for piece in re.findall(r"[A-Za-z]+", word)})
+    fixed = []
+
+    def fix(match):
+        word = match.group()
+        low = word.casefold()
+        right = told.get(low)
+        if right is None and len(word) >= 5 and low not in known:
+            near = [known[each] for each in known if len(each) >= 5 and one_slip(low, each)]
+            right = near[0] if len(near) == 1 else None
+        if right is None or right.casefold() == low:
+            return word
+        fixed.append([word, right])
+        return right
+
+    return re.sub(r"[A-Za-z]+", fix, name), fixed
 
 
 def comma_words(blob: str) -> list:
@@ -371,7 +424,7 @@ def contents_of(path: Path, rules: dict) -> tuple:
             continue
         kinds.update(file_kinds(current))
         if not protected(current, path):
-            facts = own_facts(current.name, rules)
+            facts = own_facts(spelled(current.name, rules)[0], rules)
             words.update(facts["contents"] or (["PromotionalAssets"] if "Logos" in facts["components"] else []))
     return kinds, words
 
@@ -443,7 +496,8 @@ def target_of(root: Path, item: dict) -> Path:
 
 def propose(path: Path, root: Path, rules: dict, inherited: dict) -> dict:
     relative = path.relative_to(root)
-    facts = own_facts(path.name, rules)
+    name, fixed = spelled(path.name, rules)
+    facts = own_facts(name, rules)
     if path.name in SHARED_KINDS and not inherited.get("shared") and not inherited.get("event"):
         return shared_row(relative)  # named before there was one place for these
     if path.name.startswith("Shared_") or path.name == NOT_MEDIA:
@@ -481,24 +535,28 @@ def propose(path: Path, root: Path, rules: dict, inherited: dict) -> dict:
         kind = inherited.get("kind") or ("RawFootage" if holds_cards(path) else None)
     parts = [event_label(event, rules), year]
     if top and not facts["location"]:
-        facts["location"] = written_place(path.name, facts, rules) or confirmed_city(event, year, rules)
+        facts["location"] = written_place(name, facts, rules) or confirmed_city(event, year, rules)
     if top:
         parts.append(label(facts["location"]) if facts["location"] else "LocationUnconfirmed")
     elif facts["location"]:
         parts.append(label(facts["location"]))
     stated = facts["contents"] or facts["kind"] or facts["components"] or facts["contractors"]
     if top and not stated and not mixed:  # nothing to add but its own other words
-        parts += [word for word in other_words(path.name, rules) if word != facts["location"]]
+        parts += [word for word in other_words(name, rules) if word != facts["location"]]
     elif not (top and mixed):  # a top folder holding several kinds stops at the place
         for word in (*content, kind, *facts["components"], *facts["contractors"]):
             if word and label(word).casefold() not in [part.casefold() for part in parts]:
                 parts.append(label(word))
-        parts += [word for word in other_words(path.name, rules) if word != facts["location"]]  # repeats too: "Day 2 Card 2" is not "Day 2 Card"
+        parts += [word for word in other_words(name, rules) if word != facts["location"]]  # repeats too: "Day 2 Card 2" is not "Day 2 Card"
     new_name = "_".join(parts)
     note = "Event and year come from the parent." if not facts["event"] or not facts["year"] else "Built only from words already on the folder."
     if top and "LocationUnconfirmed" in parts:
         note = "No city was written on the folder, so the name says LocationUnconfirmed."
-    return ready_or_same(relative, new_name, note)
+    item = ready_or_same(relative, new_name, note)
+    if fixed and item["action"] == "rename":
+        item["spelling"] = fixed
+        item["note"] = "Spelling: " + ", ".join(f"{wrong} becomes {right}" for wrong, right in fixed) + ". " + note
+    return item
 
 
 def row(relative: Path, action: str, new_name: str, note: str) -> dict:
@@ -579,7 +637,7 @@ def build_plan(root: Path, rules: dict) -> dict:
     for path in walk_dirs(root):  # parents come before their subfolders
         inherited = inherited_by.get(path.parent.relative_to(root), {})
         changes.append(propose(path, root, rules, inherited))
-        facts = own_facts(path.name, rules)
+        facts = own_facts(spelled(path.name, rules)[0], rules)
         inherited_by[path.relative_to(root)] = handed_down(facts, inherited)
         if path.name.startswith("Shared_") or changes[-1].get("to"):
             inherited_by[path.relative_to(root)]["shared"] = True
@@ -809,8 +867,9 @@ def shortcut_text(action: dict) -> str:
 def apply_plan(root: Path, plan: dict) -> list:
     if Path(plan["root"]).resolve() != root.resolve():
         raise SystemExit("This plan was written for a different disk. Run plan again.")
-    if find_undo(root)[1]:
-        raise SystemExit("This disk already has an organizer undo record. Run undo before applying again.")
+    earlier = find_undo(root)[1]
+    if earlier and earlier.get("unfinished"):  # a finished one is fine: undo takes the newest first
+        raise SystemExit("An earlier rename or undo on this disk did not finish. Put the old names back first.")
     before = count_media(root)
     if (before["mov"], before["mxf"], before["mp4"]) != (
         plan["counts"]["mov"],
@@ -877,7 +936,7 @@ def apply_plan(root: Path, plan: dict) -> list:
         after = count_media(root)
         if (before["mov"], before["mxf"], before["mp4"]) != (after["mov"], after["mxf"], after["mp4"]):
             raise SystemExit("Media counts changed.")
-        save_undo(root, record, done, root_readme)
+        save_undo(root, record, done, root_readme, unfinished=False)
     except BaseException as exc:  # Ctrl-C too
         blocked = rollback(root, record, done, root_readme)
         if blocked:
@@ -907,8 +966,8 @@ def write_root_readme(root: Path, plan: dict) -> str:
     return note_name
 
 
-def save_undo(root: Path, record: Path, done: list, root_readme: str) -> None:
-    payload = {"actions": list(reversed(done)), "root_readme": root_readme}
+def save_undo(root: Path, record: Path, done: list, root_readme: str, unfinished: bool = True) -> None:
+    payload = {"actions": list(reversed(done)), "root_readme": root_readme, "unfinished": unfinished}
     if root_readme:
         payload["root_sha"] = digest((root / root_readme).read_text(encoding="utf-8"))
     write_text_safely(record, json.dumps(payload, indent=2) + "\n")
@@ -979,7 +1038,7 @@ def finish_undo(root: Path, record: Path, actions: list, root_readme: str, root_
     """Undo these entries. The record is removed only once every one of them is back."""
     blocked = undo_actions(root, actions)
     if blocked:
-        left = {"actions": blocked, "root_readme": root_readme, "root_sha": root_sha}
+        left = {"actions": blocked, "root_readme": root_readme, "root_sha": root_sha, "unfinished": True}
         write_text_safely(record, json.dumps(left, indent=2) + "\n")
         return blocked
     if root_readme == drive_note_name(root) and unchanged(root / root_readme, root_sha):
@@ -1057,6 +1116,8 @@ def command_undo(args) -> None:
     if blocked:
         raise SystemExit(blocked_message(blocked))
     print("Folders restored. Shortcuts created by the organizer were removed.")
+    if find_undo(root)[1]:
+        print("An earlier rename is still in place. Run undo again to go back further.")
 
 
 def build_parser() -> argparse.ArgumentParser:
