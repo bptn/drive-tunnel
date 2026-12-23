@@ -47,12 +47,7 @@ import os, sys
 page = open(sys.argv[1], encoding="utf-8").read()
 open(sys.argv[1], "w", encoding="utf-8").write(page.replace("@CONTACT@", os.environ["CONTACT"]))' "$WORK/pages/welcome.txt"
 clang -arch arm64 -mmacosx-version-min=13.0 -Wall -Werror -Os -o "$APP/MacOS/Drive Tunnel" installer/launcher.c
-mkdir "$WORK/icon.iconset"
-for size in 16 32 128 256 512; do
-    sips -z $size $size installer/icon.png --out "$WORK/icon.iconset/icon_${size}x${size}.png" >/dev/null
-    sips -z $((size * 2)) $((size * 2)) installer/icon.png --out "$WORK/icon.iconset/icon_${size}x${size}@2x.png" >/dev/null
-done
-iconutil -c icns -o "$INSIDE/icon.icns" "$WORK/icon.iconset"
+cp installer/app-icon.icns "$INSIDE/icon.icns"
 cat > "$APP/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -81,5 +76,13 @@ pkgbuild --quiet --root "$WORK/root" --component-plist "$WORK/app.plist" --scrip
     --version "$VERSION" --install-location /Applications --ownership recommended "$WORK/app.pkg"
 productbuild --quiet --distribution installer/distribution.xml --resources "$WORK/pages" \
     --package-path "$WORK" "dist/Drive-Tunnel-$VERSION$PRIVATE.pkg"
+# The installer file's own icon. Sending the file as a plain download can drop it, which harms nothing.
+osascript -l JavaScript - "$PWD/installer/installer-icon.icns" "$PWD/dist/Drive-Tunnel-$VERSION$PRIVATE.pkg" >/dev/null <<'JS'
+ObjC.import('AppKit');
+function run([icon, file]) {
+    const image = $.NSImage.alloc.initWithContentsOfFile(icon);
+    if (!$.NSWorkspace.sharedWorkspace.setIconForFileOptions(image, file, 0)) throw new Error('Could not set the icon');
+}
+JS
 echo "Done: dist/Drive-Tunnel-$VERSION$PRIVATE.pkg"
 [ -z "$PRIVATE" ] || echo "It contains your contact details. Share it privately; do not attach it to a public release."
