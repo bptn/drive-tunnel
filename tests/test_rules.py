@@ -693,9 +693,12 @@ class NewComputer(Base):
     def test_wrong_files_are_refused_and_asked_for_again(self):
         good = self.file("good.json", self.CLIENT)
         wrong = [self.file("list.json", b"[1]"), self.file("other.json", b'{"installed": "x"}'),
-                 self.file("web.json", self.CLIENT.replace(b"installed", b"web")), self.big, self.tmp]
+                 self.file("web.json", self.CLIENT.replace(b"installed", b"web")), self.big, self.tmp,
+                 self.file("empty.json", b'{"client_id": "", "client_secret": "s"}'),
+                 self.file("null.json", b'{"client_id": "c", "client_secret": null}'),
+                 self.file("huge.json", self.CLIENT + b" " * 100_000)]
         said = self.answers(*map(str, wrong), "/nowhere.json", f"{good} {self.big}", str(good))
-        self.assertEqual(said.count("isn't the right file"), 5)
+        self.assertEqual(said.count("isn't the right file"), 8)
         self.assertEqual(said.count("isn't one file"), 2)
         self.assertEqual(self.d.load_client()["client_id"], "c")
 
@@ -709,6 +712,21 @@ class NewComputer(Base):
                 mock.patch("sys.stdin.isatty", return_value=True), self.assertRaises(SystemExit):
             self.d.command_start(None)
         self.assertEqual(used, ["c"])
+
+    def test_organizing_is_offered_until_the_sign_in_is_done(self):
+        d = self.d
+        d.secure_dir()
+        d.save_json(d.CONFIG_PATH, {"client_id": "c", "client_secret": "s"})
+        d.eprint = lambda *args, **more: None
+        d.sign_in = lambda client: self.fail("no sign-in was asked for")
+        opened = []
+        d.Browser.run = lambda browser: opened.append((browser.organizing, browser.uploads_open))
+        with mock.patch("builtins.input", side_effect=["o"]), mock.patch("sys.stdin") as stdin, \
+                mock.patch("termios.tcgetattr"), mock.patch("termios.tcsetattr"), mock.patch("tty.setcbreak"), \
+                mock.patch.object(d, "keep_awake"):
+            stdin.isatty.return_value, stdin.fileno.return_value = True, 0
+            d.command_start(None)
+        self.assertEqual(opened, [(True, False)])
 
     def test_enter_alone_skips_and_saves_nothing(self):
         self.answers("  ")

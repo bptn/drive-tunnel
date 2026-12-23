@@ -30,7 +30,7 @@ tar -xzf "$WORK/python.tar.gz" -C "$INSIDE"
 )
 
 echo "Building the app..."
-cp drive_tunnel.py compress.py organize.py LICENSE "installer/Drive Tunnel.command" "$INSIDE/"
+cp drive_tunnel.py compress.py organize.py LICENSE installer/third-party-licenses.txt "installer/Drive Tunnel.command" "$INSIDE/"
 chmod 755 "$INSIDE/Drive Tunnel.command"
 clang -arch arm64 -mmacosx-version-min=13.0 -Wall -Werror -Os -o "$APP/MacOS/Drive Tunnel" installer/launcher.c
 mkdir "$WORK/icon.iconset"

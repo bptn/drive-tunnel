@@ -324,9 +324,14 @@ def secure_dir() -> None:
 
 def client_from_file(path: Path) -> dict:
     try:
+        if path.stat().st_size > 100_000:  # a video dropped by mistake
+            raise ValueError
         raw = json.loads(path.read_text())
         block = raw.get("installed") or raw  # a "web" client can't sign in from a computer
-        return {"client_id": block["client_id"], "client_secret": block["client_secret"]}
+        client = {key: block[key] for key in ("client_id", "client_secret")}
+        if not all(isinstance(value, str) and value.strip() for value in client.values()):
+            raise ValueError
+        return client
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise SystemExit("That isn't the right file. Use the Desktop client JSON file from Google Cloud.") from exc
 
@@ -3691,13 +3696,19 @@ def command_start(_args, ready: bool = False) -> None:
     if not load_json(TOKEN_PATH, {}).get("refresh_token"):
         if "client_id" not in load_config():
             first_time()
-        if "client_id" not in load_config():
-            # Organizing a disk does not need Google. Uploads stay closed until sign-in.
-            auth, account, organizing = None, "not signed in", True
-        else:
+        organizing = "client_id" not in load_config()
+        if not organizing:
+            eprint("To only organize folders for now, type O and press Enter.")
             eprint("If Google refuses the sign-in, ask for a new connection file and drag it in here.")
             while text := input("Sign in to continue. Press Enter to open your browser, or Ctrl-C to quit. ").strip():
+                if text.upper() == "O":
+                    organizing = True
+                    break
                 dropped_connection(text)
+        if organizing:
+            # Organizing a disk does not need Google. Uploads stay closed until sign-in.
+            auth, account = None, "not signed in"
+        else:
             token = sign_in(load_client())
             keep_sign_in(token, account_of(token))
             auth = Auth()
