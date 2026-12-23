@@ -12,6 +12,8 @@ import os
 import unicodedata
 from pathlib import Path
 
+from filetypes import AUDIO as AUDIO_EXT, HELPERS, PHOTOS as PHOTO_EXT, SUBTITLES as SUB_EXT, VIDEO, extension
+
 # Familiar kinds first. Broader kinds are added only when a file name supports them.
 STARTING = (
     "Interviews",
@@ -33,13 +35,9 @@ BROADER = (
     "Subtitles",
 )
 
-VIDEO = {".mov", ".mp4", ".mxf", ".m4v"}
-AUDIO_EXT = {".wav", ".aif", ".aiff", ".mp3", ".aac"}
-PHOTO_EXT = {".jpg", ".jpeg", ".png", ".heic", ".tif", ".tiff", ".gif", ".webp"}
 TEXT_EXT = {".txt", ".md", ".rtf", ".pdf", ".doc", ".docx", ".pages"}
 SHEET_EXT = {".xls", ".xlsx", ".csv", ".numbers", ".ods", ".tsv"}
 SLIDE_EXT = {".ppt", ".pptx", ".key"}
-SUB_EXT = {".srt", ".vtt", ".ass", ".sbv"}
 
 # A file supports a kind only through these words. Longer phrases are tried first.
 # Video, interviews, panels and b-roll also need a video extension, so a PDF
@@ -372,7 +370,13 @@ def file_names(folder: Path) -> list:
                     names.append(entry.name)
     except OSError:
         return []
-    return names
+    return counted(names)
+
+
+def counted(names: list) -> list:
+    """The files that say something about the folder. Subtitles count only where there is nothing else."""
+    told = [name for name in names if extension(name) not in HELPERS]
+    return told or [name for name in names if extension(name) in SUB_EXT]
 
 
 def summarize(folder: Path, id: str = "1", above: list | None = None) -> dict:
@@ -467,6 +471,7 @@ def check(names: list, reply: dict, choices: list) -> dict:
 
     counts: dict = {}
     mixed = 0
+    names = counted(names)
     for name in names:
         hits = kinds_in(name, choices)
         if len(hits) > 1:

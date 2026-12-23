@@ -175,6 +175,13 @@ class EvidenceTests(unittest.TestCase):
         tone = [f"roomtone_0{i}.wav" for i in range(1, 4)]
         self.assertEqual(evidence.check(tone, reply("Audio", tone), evidence.STARTING)["suggestion"], "strong")
 
+    def test_camera_helper_files_do_not_weaken_a_clear_answer(self):
+        names = [f"interview_0{i}{end}" for i in range(1, 5) for end in (".mov", ".xml", ".LRV", ".thm")]
+        result = evidence.check(names, reply("Interviews", names[:1]), evidence.STARTING)
+        self.assertEqual((result["suggestion"], result["reason"]), ("strong", "All 4 files mention interview."))
+        captions = ["captions_a.srt", "captions_b.srt", "captions_c.srt", "a.xml"]
+        self.assertEqual(evidence.counted(captions), captions[:3])
+
     def test_junk_files_are_not_counted_and_many_types_stay_small(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp) / "misc stuff"

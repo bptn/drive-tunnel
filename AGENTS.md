@@ -37,6 +37,7 @@ Everything is in `drive_tunnel.py`.
 - A folder dropped into the view arrives as a folder. `sync` uploads only its contents.
 
 - `first_time` asks for the connection file when a computer has none. Then the usual sign-in follows.
+- `filetypes.py` is the one list of video, photo, sound and helper file types. `organize.py` and `evidence.py` both use it.
 - `installer/build.sh` makes the Mac installer ([docs/install.md](docs/install.md)). The app only opens Terminal on `Drive Tunnel.command`, with its own Python. `DRIVE_TUNNEL_APP` marks that copy, and only that copy looks for a newer release (`newer_version`). A new `.py` file must be added to the `cp` line there.
 
 ## Behavior to know about
