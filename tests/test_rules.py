@@ -1665,9 +1665,20 @@ class OrganizeScreen(Base):
         (disk / "logo" / "a.mp4").write_bytes(b"a")
         (disk / "Shared_MultiEvent_PromotionalAssets" / "DiskSpeedTestTemp1").write_bytes(b"x")
         browser = self.chosen(disk, "logo")
-        browser.organize_apply()  # it moves away, so there is no plan to go on with
-        self.assertEqual((browser.plan, browser.only), (None, ()))
+        waiting = self.queued(disk / "Shared_MultiEvent_PromotionalAssets", status="paused")
+        browser.uploads.items = [waiting]
+        browser.organize_apply()  # it would add files to an upload that was already approved
+        self.assertIn("not finished", browser.note)
+        self.assertTrue((disk / "logo" / "a.mp4").is_file())
+        browser.uploads.items = []
+        browser.organize_apply()  # it moves away, so nothing is left to plan
+        self.assertEqual((browser.plan["changes"], browser.only[0]), ([], "logo"))
         self.assertIn("Done.", browser.result[0])
+        browser.draw([])
+        browser.organize_undo()
+        self.assertTrue((disk / "logo" / "a.mp4").is_file() and not (disk / "logo").is_symlink())
+        self.assertEqual([item["path"] for item in browser.plan["changes"]], ["logo"])
+        browser.organize_apply()
         self.assertTrue((disk / "Shared_MultiEvent_PromotionalAssets/Shared_PromotionalAssets_Logos/a.mp4").is_file())
         browser = self.chosen(disk, event)
         self.assertEqual(browser.zippable(), [disk / event])
@@ -1690,6 +1701,33 @@ class OrganizeScreen(Base):
         browser.organize_apply()
         self.assertIn("count changed", browser.note)
         self.assertTrue((disk / event).is_dir() and not (disk / event).is_symlink())
+
+    def test_s_before_the_word_list_keeps_the_choice(self):
+        disk = self.event()
+        (disk / "Northstar 2023 Baycity footage").mkdir()
+        browser = self.chosen(disk, "Northstar 2024 Baycity footage")
+        self.assertIsNone(browser.plan)
+        self.rules()
+        browser.import_rules_file(self.file("rules.json", self.d.json.dumps(self.d.load_organize_rules()).encode()))
+        self.assertEqual({item["path"].split("/")[0] for item in browser.plan["changes"]}, {"Northstar 2024 Baycity footage"})
+
+    def test_s_leaves_the_folders_inside_a_template_alone(self):
+        self.rules()
+        disk = self.event()
+        self.file("SSD/Title template/inside/DiskSpeedTestTemp1", b"x")
+        self.assertFalse([item for item in self.chosen(disk, "Title template").plan["changes"] if "inside" in item["path"]])
+
+    def test_undo_names_cannot_move_the_yes(self):
+        self.rules()
+        disk = self.event()
+        (disk / "Northstar 2024 Baycity footage").rename(disk / "Northstar 2024\nBaycity footage")
+        browser = self.chosen(disk, "Northstar 2024\nBaycity footage")
+        browser.organize_apply()
+        asked = []
+        browser.yes_no = lambda title, more=(): asked.extend(more)
+        browser.organize_undo()
+        self.assertGreater(len(asked), 1)
+        self.assertNotIn("\n", "".join(asked))
 
     def test_s_on_other_rows(self):
         self.rules()

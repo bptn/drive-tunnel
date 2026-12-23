@@ -462,7 +462,8 @@ def shared_row(relative: Path, name: str) -> dict:
 def speed_tests(root: Path, only: str = "") -> list:
     """Disk speed test files are not event media."""
     found = []
-    for folder in [root / only, *walk_dirs(root / only)] if only else [root, *walk_dirs(root)]:
+    folders = walk_dirs(root, only)
+    for folder in [path for path in folders if path.relative_to(root).parts[0] == only] if only else [root, *folders]:
         if folder.name == NOT_MEDIA:
             continue
         try:
