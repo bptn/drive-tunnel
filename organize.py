@@ -21,11 +21,11 @@ from pathlib import Path
 import filetypes
 
 SKIP_FILES = {".ds_store", ".drive-tunnel-organize-plan.json", ".drive-tunnel-organize-undo.json"}
-CARD_ROOTS = {"DCIM", "PRIVATE", "XDROOT", "SONY", "AVCHD", "BDMV"}
+CARD_ROOTS = {"DCIM", "PRIVATE", "XDROOT", "SONY"}
 ADOBE_PREFIXES = ("Adobe Premiere Pro", "Adobe After Effects", "Premiere Composer Files")
 # Three digits, then a letter or underscore. A year such as 2024 must not match.
 # Six or more digits alone is a folder a camera or recorder made. RDM and RDC folders are one RED card or clip.
-CARD_NAME = re.compile(r"^(\d{3}[_A-Z][_A-Z0-9]*|\d{6,}|.+\.(RDM|RDC))$")
+CARD_NAME = re.compile(r"^(\d{3}[_A-Z][_A-Z0-9]*|\d{6,}|(?i:.+\.(RDM|RDC)|AVCHD|BDMV))$")
 # What is inside a template or project package finds its files by folder name.
 TEMPLATE = re.compile(r"(?<![A-Za-z])templates?(?![A-Za-z])", re.IGNORECASE)
 SPEED_TEST = re.compile(r"disk[ _-]?speed[ _-]?test([ _-]?temp)?[ _-]?\d*(\.(tmp|dat|bin))?", re.IGNORECASE)
@@ -499,8 +499,10 @@ def target_of(root: Path, item: dict) -> Path:
     return root / item["to"] if item.get("to") else (root / item["path"]).parent / item["new_name"]
 
 
-def propose(path: Path, root: Path, rules: dict, inherited: dict, subject: str | None = None) -> dict:
-    """The plan's row for one folder. `subject` is what evidence.py found inside it, as the rules write it."""
+def propose(path: Path, root: Path, rules: dict, inherited: dict, found: dict | None = None) -> dict:
+    """The plan's row for one folder. `found` is what evidence.py read in its files: they only fill gaps."""
+    found = found or {}
+    subject = found.get("subject")
     relative = path.relative_to(root)
     name, fixed = spelled(path.name, rules)
     facts = own_facts(name, rules)
@@ -511,8 +513,8 @@ def propose(path: Path, root: Path, rules: dict, inherited: dict, subject: str |
     for key, what in (("events", "event"), ("locations", "city"), ("years", "year")):
         if len(facts[key]) > 1:
             return row(relative, "needs-decision", "", f"The name has more than one {what}. Nothing was guessed.")
-    event = facts["event"] or inherited.get("event")
-    year = facts["year"] or inherited.get("year") or "YearUnconfirmed"
+    event = facts["event"] or inherited.get("event") or found.get("event")
+    year = facts["year"] or inherited.get("year") or found.get("year") or "YearUnconfirmed"
     top = len(relative.parts) == 1 and not inherited.get("inside")
     if inherited.get("shared") and not facts["event"]:
         return row(relative, "keep", relative.name, "Inside shared material. Left as it is.")
@@ -529,6 +531,8 @@ def propose(path: Path, root: Path, rules: dict, inherited: dict, subject: str |
         facts["contents"] = facts["contents"] or [subject]
     elif subject and subject not in map(label, facts["components"]):
         facts["components"] = [*facts["components"], subject]
+    for key in ("components", "contractors"):
+        facts[key] = [word for word in found.get(key, []) if word not in facts[key]] + facts[key]
     content = facts["contents"]  # every one the folder itself states
     if not content and "Logos" in facts["components"]:
         content = ["PromotionalAssets"]
@@ -545,13 +549,13 @@ def propose(path: Path, root: Path, rules: dict, inherited: dict, subject: str |
         kind = inherited.get("kind") or ("RawFootage" if holds_cards(path) else None)
     parts = [event_label(event, rules), year]
     if top and not facts["location"]:
-        facts["location"] = written_place(name, facts, rules) or confirmed_city(event, year, rules)
+        facts["location"] = written_place(name, facts, rules) or confirmed_city(event, year, rules) or found.get("location")
     if top:
         parts.append(label(facts["location"]) if facts["location"] else "LocationUnconfirmed")
     elif facts["location"]:
         parts.append(label(facts["location"]))
     stated = facts["contents"] or facts["kind"] or facts["components"] or facts["contractors"]
-    if top and not stated and not mixed:  # nothing to add but its own other words
+    if top and not stated and not mixed and not found:  # nothing to add but its own other words
         parts += [word for word in other_words(name, rules) if word != facts["location"]]
     elif top and mixed:  # it stops at the place, unless everything in it has one subject
         if subject and subject.casefold() not in [part.casefold() for part in parts]:
@@ -562,7 +566,7 @@ def propose(path: Path, root: Path, rules: dict, inherited: dict, subject: str |
                 parts.append(label(word))
         parts += [word for word in other_words(name, rules) if word != facts["location"]]  # repeats too: "Day 2 Card 2" is not "Day 2 Card"
     new_name = "_".join(parts)
-    note = "Event and year come from the parent." if not facts["event"] or not facts["year"] else "Built only from words already on the folder."
+    note = "Some of it comes from the file names." if found else "Event and year come from the parent." if not facts["event"] or not facts["year"] else "Built only from words already on the folder."
     if top and "LocationUnconfirmed" in parts:
         note = "No city was written on the folder, so the name says LocationUnconfirmed."
     return with_spelling(ready_or_same(relative, new_name, note), fixed)
@@ -642,10 +646,10 @@ def event_above(root: Path, rules: dict) -> dict:
     return context
 
 
-def build_plan(root: Path, rules: dict, only: str = "", subjects: dict | None = None) -> dict:
+def build_plan(root: Path, rules: dict, only: str = "", found: dict | None = None) -> dict:
     """What would change inside `root`. With `only`, just that folder in it and everything below.
 
-    `subjects` gives a folder's path the subject evidence.py found for it. Without it, only the rules are used.
+    `found` gives a folder's path what evidence.py read in its files. Without it, only the rules are used.
     """
     if any(part in CARD_ROOTS or part.startswith(ADOBE_PREFIXES) or RECORDS.search(part) or CARD_NAME.match(part)
            for part in (root / only).parts) or any(TEMPLATE.search(part) for part in root.parts):
@@ -657,9 +661,14 @@ def build_plan(root: Path, rules: dict, only: str = "", subjects: dict | None = 
         inherited_by[Path(".")]["shared"] = True
     for path in walk_dirs(root, only):  # parents come before their subfolders
         inherited = inherited_by.get(path.parent.relative_to(root), {})
-        changes.append(propose(path, root, rules, inherited, (subjects or {}).get(path)))
+        inside_it = (found or {}).get(path, {})
+        changes.append(propose(path, root, rules, inherited, inside_it))
         facts = own_facts(spelled(path.name, rules)[0], rules)
-        inherited_by[path.relative_to(root)] = handed_down(facts, inherited)
+        handed = handed_down(facts, inherited)
+        for key in ("event", "year"):
+            if inside_it.get(key) and not handed.get(key):
+                handed[key] = inside_it[key]
+        inherited_by[path.relative_to(root)] = handed
         if path.name.startswith("Shared_") or changes[-1].get("to"):
             inherited_by[path.relative_to(root)]["shared"] = True
     changes += speed_tests(root, only)

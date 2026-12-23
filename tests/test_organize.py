@@ -217,7 +217,9 @@ class Plan(unittest.TestCase):
     def test_red_and_avchd_card_folders_stay(self):
         self.folder("Northstar 2024 Baycity/A001_0101AB.RDM/A001_C001_0101AB.RDC", "A001_C001.R3D")
         self.folder("Northstar 2024 Baycity/AVCHD/BDMV/STREAM", "00001.MTS")
-        self.assertEqual(list(self.names()), ["Northstar 2024 Baycity"])
+        self.folder("Northstar 2024 Baycity/a002.rdm", "A002.R3D")
+        self.folder("Northstar 2024 Baycity/day/avchd", "00002.MTS")
+        self.assertEqual(list(self.names()), ["Northstar 2024 Baycity", "Northstar 2024 Baycity/day"])
 
 
 class TopDown(unittest.TestCase):

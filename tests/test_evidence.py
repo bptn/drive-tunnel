@@ -168,6 +168,40 @@ class Folders(unittest.TestCase):
                          ("ask", '"Interviews" says Interviews, but its files say Broll.'))
         self.assertEqual(rows["Harbor 2024/Broll"]["suggested"], "Harbor_2024_Video_Broll")
 
+    def test_event_year_and_city_come_from_the_file_names(self):
+        self.put("Client delivery", ["northstar_2025_baycity_interview_01.mov"])
+        self.put("Card dump/a", numbered("Harbor2024_broll"))
+        rows = self.rows()
+        self.assertEqual(rows["Client delivery"]["today"], "")
+        self.assertEqual((rows["Client delivery"]["status"], rows["Client delivery"]["suggested"]),
+                         ("weak", "Northstar_2025_Baycity_Video_Interviews_Client_delivery"))
+        self.assertIn("The file names say Northstar, 2025 and Baycity.", rows["Client delivery"]["why"])
+        self.assertEqual((rows["Card dump/a"]["status"], rows["Card dump/a"]["suggested"]),
+                         ("strong", "Harbor_2024_Video_Broll_a"))
+        self.assertEqual(rows["Card dump"]["suggested"], "Harbor_2024_LocationUnconfirmed_Video_Broll_Card_dump")
+
+    def test_files_that_name_another_event_year_city_or_day_are_a_question(self):
+        self.put("Northstar 2025 Baycity/a", numbered("harbor_interview"))
+        self.put("Northstar 2025 Baycity/b", numbered("northstar_2024_interview"))
+        self.put("Northstar 2025 Baycity/c", numbered("northstar_harbor"))
+        self.put("mixed", numbered("northstar", 3) + numbered("harbor", 3))
+        rows = self.rows()
+        self.assertEqual(rows["Northstar 2025 Baycity/a"]["why"],
+                         'The event above or on "a" is Northstar, but 4 of its files say Harbor.')
+        self.assertEqual(rows["mixed"]["why"], "The files name more than one event: Harbor and Northstar.")
+        for path in ("Northstar 2025 Baycity/a", "Northstar 2025 Baycity/b", "Northstar 2025 Baycity/c", "mixed"):
+            self.assertEqual(rows[path]["status"], "ask", path)
+            self.assertEqual(rows[path]["suggested"], rows[path]["today"])
+
+    def test_a_camera_number_is_not_a_year(self):
+        self.put("dump", ["DSC_2024.jpg", "DSC_2025.jpg", "northstar_group.jpg"])
+        self.assertEqual(self.rows()["dump"]["suggested"], "Northstar_YearUnconfirmed_LocationUnconfirmed_Photos_dump")
+
+    def test_a_stage_in_most_file_names_goes_in_its_own_place(self):
+        self.put("Northstar 2025 Baycity/misc", numbered("mainstage"))
+        row = self.rows()["Northstar 2025 Baycity/misc"]
+        self.assertEqual((row["subject"], row["suggested"]), (None, "Northstar_2025_Video_Mainstage_misc"))
+
     def test_nothing_on_the_disk_changes(self):
         self.put("Northstar 2025 Baycity/misc stuff", numbered("broll", 3))
         before = sorted(os.walk(self.root))
