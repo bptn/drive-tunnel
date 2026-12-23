@@ -8,6 +8,7 @@ Drive Tunnel is a local program with a long-lived key to one Google account's Dr
 - The refresh token, the client secret, and unfinished upload sessions are stored in the user application-support directory, mode `0700` for the directory and `0600` for the files. On macOS that is `~/Library/Application Support/drive-tunnel/`. On Linux, `~/.config/drive-tunnel/`.
 - If those files are readable by anyone else, the tool tightens the mode before it talks to Google. If the directory is still loose, it stops.
 - Every Google URL has to be `https` and a `googleapis.com` or `accounts.google.com` host. An upload session URL from Google is checked the same way before any bytes are sent.
+- The installed app asks GitHub for the latest version number each time it opens. It sends nothing about you or your files, and it never downloads or installs anything by itself. A copy run from git does not ask.
 - Tokens, authorization codes, and upload session URLs are not printed. Error text has `upload_id` redacted.
 - An upload refuses to start until an upload folder has been saved with `dest`. The path is printed before the send.
 - `sync` and `put` never delete Drive files. A file of the same name and size is skipped only if its MD5 matches Drive's. If it cannot be compared, it is skipped and reported as not checked. If the name is taken by a different file, nothing there is changed until you choose: upload a numbered copy, replace it, or leave it (`--different` on the command line).

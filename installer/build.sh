@@ -1,0 +1,70 @@
+#!/bin/bash
+# Makes dist/Drive-Tunnel-<version>.pkg on a Mac with an Apple chip. See docs/install.md.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+PYTHON_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz"
+PYTHON_SHA256="31560ea435133f1f81691492e56a84471e618ce242a835eb87e24c79c57c993c"
+VERSION=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' drive_tunnel.py)
+[[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "VERSION in drive_tunnel.py must look like 1.2.3"; exit 1; }
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+APP="$WORK/root/Drive Tunnel.app/Contents"
+INSIDE="$APP/Resources"
+mkdir -p "$APP/MacOS" "$INSIDE" dist
+
+echo "Getting Python..."
+curl -fsSL --proto '=https' -o "$WORK/python.tar.gz" "$PYTHON_URL"
+echo "$PYTHON_SHA256  $WORK/python.tar.gz" | shasum -a 256 -c - >/dev/null
+tar -xzf "$WORK/python.tar.gz" -C "$INSIDE"
+(
+    cd "$INSIDE/python"
+    # Drive Tunnel uses the standard library only: no pip, no windows toolkit, no build files.
+    rm -rf include share lib/pkgconfig lib/libpython* lib/libtcl* lib/tcl* lib/tk* lib/itcl* lib/thread*
+    rm -rf lib/python3.14/{site-packages,ensurepip,idlelib,tkinter,turtledemo,pydoc_data,config-3.14-darwin}
+    rm -f lib/python3.14/lib-dynload/_tkinter*
+    find bin -mindepth 1 ! -name python3.14 -delete
+    # Compiled now, because nothing can be written inside the installed app.
+    ./bin/python3.14 -I -m compileall -q --invalidation-mode unchecked-hash lib/python3.14
+)
+
+echo "Building the app..."
+cp drive_tunnel.py compress.py organize.py LICENSE "installer/Drive Tunnel.command" "$INSIDE/"
+chmod 755 "$INSIDE/Drive Tunnel.command"
+clang -arch arm64 -mmacosx-version-min=13.0 -Wall -Werror -Os -o "$APP/MacOS/Drive Tunnel" installer/launcher.c
+mkdir "$WORK/icon.iconset"
+for size in 16 32 128 256 512; do
+    sips -z $size $size installer/icon.png --out "$WORK/icon.iconset/icon_${size}x${size}.png" >/dev/null
+    sips -z $((size * 2)) $((size * 2)) installer/icon.png --out "$WORK/icon.iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns -o "$INSIDE/icon.icns" "$WORK/icon.iconset"
+cat > "$APP/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>CFBundleIdentifier</key><string>com.bptn.drive-tunnel</string>
+    <key>CFBundleName</key><string>Drive Tunnel</string>
+    <key>CFBundleExecutable</key><string>Drive Tunnel</string>
+    <key>CFBundleIconFile</key><string>icon</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>$VERSION</string>
+    <key>CFBundleVersion</key><string>$VERSION</string>
+    <key>LSMinimumSystemVersion</key><string>13.0</string>
+</dict></plist>
+PLIST
+xattr -cr "$WORK/root"
+codesign --force --sign - "$WORK/root/Drive Tunnel.app"  # not an Apple Developer signature
+
+echo "Checking it..."
+codesign --verify --strict "$WORK/root/Drive Tunnel.app"
+"$INSIDE/python/bin/python3.14" -I -B "$INSIDE/drive_tunnel.py" selftest
+
+echo "Making the installer..."
+pkgbuild --analyze --root "$WORK/root" "$WORK/app.plist" >/dev/null
+plutil -replace 0.BundleIsRelocatable -bool NO "$WORK/app.plist"  # always /Applications, never another copy
+pkgbuild --quiet --root "$WORK/root" --component-plist "$WORK/app.plist" --identifier com.bptn.drive-tunnel \
+    --version "$VERSION" --install-location /Applications --ownership recommended "$WORK/app.pkg"
+productbuild --quiet --distribution installer/distribution.xml --resources installer/pages \
+    --package-path "$WORK" "dist/Drive-Tunnel-$VERSION.pkg"
+echo "Done: dist/Drive-Tunnel-$VERSION.pkg"

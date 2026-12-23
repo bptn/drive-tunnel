@@ -1,0 +1,3 @@
+Drive Tunnel uploads files from this Mac or an external drive to Google Drive, and checks every copy.
+
+If Drive Tunnel is already open, quit it before you continue. Your sign-in, settings and uploads list are kept.

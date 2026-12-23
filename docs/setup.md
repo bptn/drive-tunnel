@@ -4,6 +4,8 @@ Do this signed in as the work Google account that can open the marketing shared 
 
 The Drive API on the Standard tier does not add a Cloud bill. You do not need to attach a billing account or turn on the Scaled tier. The limits that still apply are the shared drive's storage and Google's 750 GB upload cap per user per 24 hours, across My Drive and every shared drive.
 
+This is for the person who sets up Google once, or who runs the code from git. Everyone else uses the [installer](install.md).
+
 ## 1. Clone the project
 
 Why: the work computer should run this copy, not a zip of unknown origin.

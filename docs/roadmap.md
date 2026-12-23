@@ -32,18 +32,18 @@ Ease of use:
 One Google Cloud project serves everyone. Nobody else creates a project or enables an API.
 
 1. The project owner gives the user the Desktop client JSON through a private channel, such as a password manager. Never commit it here.
-2. The user runs `python3 drive_tunnel.py auth --client <that file>` and signs in with their own work account.
+2. The user [installs the app](install.md), drags that file into the window, and signs in with their own work account.
 3. Their token stays on their computer. They can reach only what their account can already reach, and uploads count against their own 750 GB a day.
 
 The consent screen is Internal, so accounts outside the organization cannot sign in. A Workspace administrator can also block the app, so confirm it is allowed before rolling it out. The project should belong to the organization, not depend on one person's account.
 
 ## Planned
 
-Navigation stays simple and keyboard-first, and will be refined with use. The upload queue is built. Zip is built too. Sign-in from inside the view and delete-after-yes are not.
+Navigation stays simple and keyboard-first, and will be refined with use. The upload queue is built. Zip is built too. Delete-after-yes is not.
 
 ### Easier first run
 
-Sign in from inside the full-screen view (drop the client JSON in), so a new user needs no commands.
+Built. The Mac installer brings its own Python, and the first start asks for the connection file. Not built: signing with an Apple Developer account, which would remove the macOS warning.
 
 ### Upload queue
 

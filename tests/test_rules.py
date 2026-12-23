@@ -670,6 +670,71 @@ class FolderScreen(Base):
         self.assertTrue(any("\033[4mClick to choose what to do\033[24m" in line for line in frames))
 
 
+class NewComputer(Base):
+    CLIENT = b'{"installed": {"client_id": "c", "client_secret": "s"}}'
+
+    def answers(self, *typed):
+        self.d.secure_dir()
+        said = []
+        self.d.eprint = lambda text="", end="": said.append(text)
+        with mock.patch("builtins.input", side_effect=typed):
+            self.d.first_time()
+        return " ".join(said)
+
+    def test_a_dragged_connection_file_is_saved_and_kept(self):
+        path = self.file("my files/client_secret (1).json", self.CLIENT)
+        self.d.secure_dir()
+        self.d.save_json(self.d.CONFIG_PATH, {"account": "a@x.test"})
+        self.assertIn("Connected", self.answers(str(path).replace(" ", "\\ ").replace("(", "\\(").replace(")", "\\)") + " "))
+        self.assertEqual(self.d.load_config(), {"account": "a@x.test", "client_id": "c", "client_secret": "s"})
+        self.assertTrue(path.exists())
+        self.assertEqual(self.d.CONFIG_PATH.stat().st_mode & 0o777, 0o600)
+
+    def test_wrong_files_are_refused_and_asked_for_again(self):
+        good = self.file("good.json", self.CLIENT)
+        wrong = [self.file("list.json", b"[1]"), self.file("other.json", b'{"installed": "x"}'), self.big, self.tmp]
+        said = self.answers(*map(str, wrong), "/nowhere.json", f"{good} {self.big}", str(good))
+        self.assertEqual(said.count("isn't the right file"), 4)
+        self.assertEqual(said.count("isn't one file"), 2)
+        self.assertEqual(self.d.load_client()["client_id"], "c")
+
+    def test_enter_alone_skips_and_saves_nothing(self):
+        self.answers("  ")
+        self.assertFalse(self.d.CONFIG_PATH.exists())
+
+
+class Updates(Base):
+    def latest(self, body):
+        reply = mock.MagicMock()
+        reply.__enter__.return_value.read.return_value = body
+        with mock.patch("urllib.request.urlopen", return_value=reply):
+            return self.d.newer_version()
+
+    def test_only_a_newer_version_is_mentioned(self):
+        self.d.VERSION = "1.9.0"
+        self.assertEqual(self.latest(b'{"tag_name": "v1.10.0"}'), "1.10.0")
+        for body in (b'{"tag_name": "v1.9.0"}', b'{"tag_name": "v1.8.9"}', b'{"tag_name": "beta"}',
+                     b'{"tag_name": null}', b"{}", b"[]", b"<html>"):
+            self.assertEqual(self.latest(body), "", body)
+
+    def test_no_internet_is_silent(self):
+        with mock.patch("urllib.request.urlopen", side_effect=OSError("offline")):
+            self.assertEqual(self.d.newer_version(), "")
+
+    def test_the_message_never_wraps_or_hides_the_account(self):
+        browser = self.d.Browser(None, "someone@x.test", None, self.d.Uploads(None))
+        browser.organizing, browser.update = True, "1.10.0"
+        frames = []
+        self.d.screen = lambda lines: frames.append(self.d.re.sub(r"\033\[[0-9;]*m", "", lines[0]))
+        for width in range(45, 140):
+            with mock.patch("shutil.get_terminal_size", return_value=os.terminal_size((width, 30))):
+                browser.draw([])
+            self.assertLess(len(frames[-1]), width)
+            self.assertTrue(frames[-1].endswith("Signed in as someone@x.test"))
+        self.assertIn("Version 1.10.0 is out: github.com/bptn", frames[-1])
+        self.assertTrue(any(frame.count("is out") and "github" not in frame for frame in frames))
+
+
 class Tabs(Base):
     def test_the_screen_you_are_on_is_highlighted(self):
         d = self.d

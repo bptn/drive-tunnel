@@ -34,6 +34,9 @@ Everything is in `drive_tunnel.py`.
 - `Browser` is the full-screen view. `run_picker` is the older `dest` picker, which leads into it.
 - A folder dropped into the view arrives as a folder. `sync` uploads only its contents.
 
+- `first_time` asks for the connection file when a computer has none. Then the usual sign-in follows.
+- `installer/build.sh` makes the Mac installer ([docs/install.md](docs/install.md)). The app only opens Terminal on `Drive Tunnel.command`, with its own Python. `DRIVE_TUNNEL_APP` marks that copy, and only that copy looks for a newer release (`newer_version`). A new `.py` file must be added to the `cp` line there.
+
 ## Behavior to know about
 
 - A file already on Drive is skipped only after its MD5 matches. If it cannot be compared (no checksum, or `--no-verify`), a same-size file is skipped and the screen says it was not checked. Different contents are a `Clash`, even at the same size.
