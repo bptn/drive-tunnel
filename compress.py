@@ -1,4 +1,4 @@
-"""One zip beside each event folder, stored without recompressing, then compared byte for byte.
+"""One zip beside a folder or file, stored without recompressing, then compared byte for byte.
 
 Nothing is deleted or replaced. The zip only gets its real name after the comparison passes.
 """
@@ -28,8 +28,10 @@ def failed(exc: OSError) -> None:
 def contents(folder: Path) -> list:
     """(name in the zip, path) for everything that goes in, in a fixed order.
 
-    Shortcuts go in as shortcuts and are never followed.
+    Shortcuts go in as shortcuts and are never followed. A single file goes in on its own.
     """
+    if folder.is_file():
+        return [(folder.name, folder)]
     found = []
     for where, folders, files in os.walk(folder, onerror=failed):
         here = Path(where)
@@ -61,8 +63,10 @@ def zip_path(folder: Path) -> Path:
 
 
 def measure(folder: Path) -> tuple[str, int]:
-    """(why this folder cannot be zipped now, or '', and its size in bytes)."""
+    """(why this folder or file cannot be zipped now, or '', and its size in bytes)."""
     target = zip_path(folder)
+    if folder.is_file() and folder.suffix.lower() == ".zip":
+        return "is already a zip", 0
     if os.path.lexists(target):
         return "already has a zip", 0
     if os.path.lexists(f"{target}.partial"):
@@ -124,7 +128,7 @@ def compare(folder: Path, partial: Path, step) -> None:
     entries = contents(folder)
     with zipfile.ZipFile(partial) as archive:
         if archive.namelist() != [name for name, _path in entries]:
-            raise OSError("the folder's files changed while it was being zipped")
+            raise OSError("something in it changed while it was being zipped")
         for name, path in entries:
             step(0)
             if name.endswith("/"):
@@ -181,7 +185,7 @@ def zip_folder(folder: Path, report=lambda phase, done, total: None, stopping=la
         step = steps("Checking")
         compare(folder, partial, step)
         if snapshot(contents(folder)) != before:
-            raise OSError("the folder's files changed while it was being zipped")
+            raise OSError("something in it changed while it was being zipped")
         step(0)  # a last chance to stop
         try:
             publish(partial, target)

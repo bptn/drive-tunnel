@@ -43,6 +43,14 @@ class Zip(unittest.TestCase):
         self.assertEqual(seen[-1][1], seen[-1][2])
         self.assertEqual(self.left(), ["Northstar_2024_Baycity", "Northstar_2024_Baycity.zip"])
 
+    def test_a_single_file_gets_its_own_zip(self):
+        clip = self.folder / "DCIM/clip.MOV"
+        self.assertEqual(compress.zip_folder(clip), 1)
+        with zipfile.ZipFile(self.folder / "DCIM/clip.MOV.zip") as archive:
+            self.assertEqual(archive.namelist(), ["clip.MOV"])
+            self.assertEqual(archive.read("clip.MOV"), clip.read_bytes())
+        self.assertEqual(compress.measure(self.folder / "DCIM/clip.MOV.zip")[0], "is already a zip")
+
     def test_nothing_already_there_is_touched(self):
         for name in ("Northstar_2024_Baycity.zip", "Northstar_2024_Baycity.zip.partial"):
             (self.disk / name).write_text("mine")
