@@ -77,7 +77,7 @@ pkgbuild --quiet --root "$WORK/root" --component-plist "$WORK/app.plist" --scrip
 productbuild --quiet --distribution installer/distribution.xml --resources "$WORK/pages" \
     --package-path "$WORK" "dist/Drive-Tunnel-$VERSION$PRIVATE.pkg"
 # The installer file's own icon. Sending the file as a plain download can drop it, which harms nothing.
-osascript -l JavaScript - "$PWD/installer/installer-icon.icns" "$PWD/dist/Drive-Tunnel-$VERSION$PRIVATE.pkg" >/dev/null <<'JS'
+osascript -l JavaScript - "$PWD/installer/installer-icon.icns" "$PWD/dist/Drive-Tunnel-$VERSION$PRIVATE.pkg" >/dev/null <<'JS' || echo "NOTE: couldn't set the installer file's icon. The installer itself is fine."
 ObjC.import('AppKit');
 function run([icon, file]) {
     const image = $.NSImage.alloc.initWithContentsOfFile(icon);
