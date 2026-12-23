@@ -38,7 +38,7 @@ tar -xzf "$WORK/python.tar.gz" -C "$INSIDE"
 )
 
 echo "Building the app..."
-cp drive_tunnel.py compress.py organize.py filetypes.py tidy.py LICENSE installer/third-party-licenses.txt "installer/Drive Tunnel.command" "$INSIDE/"
+cp drive_tunnel.py compress.py organize.py filetypes.py tidy.py arrange.py LICENSE installer/third-party-licenses.txt "installer/Drive Tunnel.command" "$INSIDE/"
 chmod 755 "$INSIDE/Drive Tunnel.command"
 [ -z "$CONTACT" ] || printf '%s\n' "$CONTACT" > "$INSIDE/contact.txt"
 cp -R installer/pages installer/scripts "$WORK/"

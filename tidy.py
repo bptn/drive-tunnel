@@ -19,6 +19,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import arrange
 import organize
 from filetypes import AUDIO, PHOTOS, VIDEO
 
@@ -42,6 +43,21 @@ SAYS_NOTHING = re.compile(r"(untitled|new document|new text document|document|do
                           re.IGNORECASE)
 MANY = 25  # different names in one clearly named folder: it stays whole
 
+# Names that tell something private about a person, or guard an account. They are never sent and never moved.
+PRIVATE = re.compile(r"""(?<![a-z])(?:
+    terminat(?:ion|ed)|severance|offer\ letter|resumes?|r[ée]sum[ée]s?|curriculum\ vitae|cvs?|cover\ letter
+    |payroll|pay\ ?(?:stub|slip)s?|salar(?:y|ies)|compensation|performance\ (?:review|improvement)s?|self\ evaluation
+    |disciplinary|grievance|background\ check|human\ resources|hr
+    |passports?|(?:driver'?s?|drivers)\ licen[cs]e|birth\ certificate|immigration|work\ permit|visa
+    |sin|ssn|social\ (?:insurance|security)|t4a?|w\ ?[29]|tax(?:es)?
+    |medical|health|diagnos[ie]s|prescriptions?|vaccin\w*|allerg(?:y|ies)|doctor|therapy|hospital|patients?|report\ card
+    |credit\ cards?|void(?:ed)?\ che(?:que|ck)|direct\ deposit|bank(?:ing)?|pad|iban|mortgage|loan|net\ worth
+    |passwords?|passcodes?|passwd|secrets?|credentials?|api\ keys?|private\ keys?|recovery\ (?:codes?|keys?)|id\ rsa
+    |attendees?|registrants?|registrations?|guest\ (?:list|tracker)s?|members?|(?:mailing|contact|email|exec\w*)\ lists?
+    |pass\ ?holders?|submissions?|sign\ ?ins?|users|lawsuit|settlement|divorce|custody|last\ will
+    )(?![a-z])""", re.IGNORECASE | re.VERBOSE)
+PRIVATE_TYPES = {".pem", ".p12", ".pfx", ".kdbx", ".ppk", ".keychain", ".env", ".ovpn", ".mobileprovision"}
+
 RULES = """Sort this folder so anyone can find things easily. Quick, simple job: decide from the names and answer at once.
 Each numbered line is a file, a set of similar files, or a folder (ends in /) that stays whole and keeps its name. [Brackets] show where the lines below it are now.
 Answer with lines only, no other text:
@@ -59,7 +75,8 @@ class Trouble(Exception):
 
 def words_of(name: str) -> str:
     """The name with its counting taken out, so that look-alikes come out the same. Years and days still count."""
-    text = re.sub(r"[_\-.]+", " ", name.lower())
+    text = re.sub(r"(?<!\d)((?:19|20)\d\d)[-_. ]([01]\d)[-_. ]([0-3]\d)(?!\d)", r"\1\2\3", name.lower())
+    text = re.sub(r"[_\-.]+", " ", text)
     text = re.sub(r"\(\d+\)|\b(copy|final|draft)\b", " ", text)
     kept = lambda digits: "".join("abcdefghij"[int(digit)] for digit in digits)  # noqa: E731
     text = re.sub(r"\bday ?(\d+)", lambda m: "day" + kept(m[1]), text)
@@ -71,6 +88,15 @@ def words_of(name: str) -> str:
     text = re.sub(r"(?<=[a-z] )(2\d)(?= [a-z])", lambda m: "y" + kept(m[1]), text)
     text = re.sub(r"\bv ?\d+\b|\d+", "#", text)
     return re.sub(r"[\s#]*#[\s#]*", " # ", text).strip(" #") or "#"
+
+
+def is_private(name: str) -> bool:
+    """A word list, so it can miss things. The person sees the list before it is sent."""
+    text = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name)
+    text = re.sub(r"[\s_\-.+,()\[\]#&]+", " ", text)
+    return bool(PRIVATE.search(text) or Path(name).suffix.lower() in PRIVATE_TYPES
+                or re.search(r"[^\s@]+@[^\s@]+\.[a-z]{2,}", name, re.IGNORECASE)
+                or re.search(r"(?<!\d)\d{3}[ -]\d{3}[ -]\d{3,4}(?!\d)", name))
 
 
 def kind_of(name: str) -> str:
@@ -86,7 +112,7 @@ def look_alikes(names: list) -> list:
         # A camera's own name (IMG, DSC, C) says nothing, so photos and video stay apart there.
         plain = len(re.sub(r"[^a-z]", "", words)) <= 4
         kind = kind_of(name)
-        groups.setdefault((words, kind if plain or kind == "installer" else ""), []).append(name)
+        groups.setdefault((words, kind if plain or kind == "installer" else "", is_private(name)), []).append(name)
     return list(groups.values())
 
 
@@ -119,7 +145,22 @@ def look(root: Path) -> dict:
     found: dict = {"items": [], "left": [], "unread": []}
 
     def add(where: str, names: list, count: int, why: str = "", folder: bool = False) -> None:
-        found["items"].append({"where": where, "names": names, "count": count, "why": why, "folder": folder})
+        try:
+            marks = {name: arrange.mark(root / where / name) for name in names}
+        except OSError:  # gone since a moment ago
+            found["unread"].append(where)
+            return
+        found["items"].append({"where": where, "names": names, "count": count, "why": why, "folder": folder,
+                               "marks": marks, "private": is_private(names[0])})
+
+    def names_inside(folder: Path) -> list:
+        """What a kept folder holds, for seeing clashes. The first few thousand are enough."""
+        names: list = []
+        for here, folders, files in os.walk(folder):
+            names += [os.path.relpath(os.path.join(here, name), folder) for name in folders + files]
+            if len(names) > 5000:
+                break
+        return names
 
     def total(folder: Path) -> int:
         return sum(len([n for n in files if not n.startswith(".")])
@@ -143,16 +184,22 @@ def look(root: Path) -> dict:
             elif entry.is_file():
                 files.append(entry.name)
         above = where.rpartition("/")[0]
+        if where and is_private(folder.name):  # everything in it is as private as its name
+            add(above, [folder.name], total(folder), "", True)
+            return
         if where:
             why = whole_because(folder, folders, files + hidden)
             groups = look_alikes(files)
             clear = not folders and files and not is_vague(folder.name)
             if why or (clear and (len(groups) == 1 or len(groups) > MANY)):
+                known = len(found["items"])
                 add(above, [folder.name], total(folder), why, True)
-                found["items"][-1]["inside"] = files
+                if len(found["items"]) == known:
+                    return
+                found["items"][-1]["inside"] = names_inside(folder)
                 found["items"][-1]["links"] = len(links)  # they travel with the folder
                 if not why:
-                    found["items"][-1]["sample"] = [group[0] for group in groups[:4]]
+                    found["items"][-1]["sample"] = [group[0] for group in groups if not is_private(group[0])][:4]
                 return
         found["left"] += links
         for group in look_alikes(files):
@@ -190,7 +237,8 @@ def line_for(item: dict) -> str:
     first = one_line(item["names"][0])
     last = one_line(item["names"][-1])
     if item["folder"]:
-        about = item["why"] or f"{item['count']} files, such as {', '.join(one_line(n) for n in item.get('sample', []))}"
+        sample = ", ".join(one_line(name) for name in item.get("sample", []))
+        about = item["why"] or f"{item['count']} files" + (f", such as {sample}" if sample else "")
         return f"{first}/ ({about})"
     return first + (f" (+{len(item['names']) - 1} similar, last {last})" if len(item["names"]) > 1 else "")
 
@@ -329,7 +377,7 @@ def read_answer(answer: str, items: list, start: int = 1) -> tuple:
 
 def invented_years(folder: str, everything: str) -> list:
     return [year for year in re.findall(r"(?<!\d)(?:19|20)\d\d(?!\d)", folder)
-            if year not in everything and not re.search(rf"(?<!\d){year[2:]}(?!\d)", everything)]
+            if not re.search(rf"(?<!\d){year}(?=\d{{4}}(?!\d)|(?!\d))", everything) and not re.search(rf"(?<!\d){year[2:]}(?!\d)", everything)]
 
 
 def target(folder: str, item: dict) -> str:
@@ -371,12 +419,14 @@ def clashes(items: list) -> list:
     things: dict = {}
     folders = set()
     for item in items:
+        if item.get("private"):
+            continue
         where = target(item["folder_to"], item)
         for path in [where, *(f"{where}/{name}" for name in item.get("inside", []))] if item["folder"] else [f"{where}/{name}" for name in item["names"]]:
             things.setdefault(path.lower(), []).append(path)
             parts = path.lower().split("/")
             folders.update("/".join(parts[:depth]) for depth in range(1, len(parts)))
-    kept = {target(item["folder_to"], item).lower() for item in items if item["folder"]}
+    kept = {target(item["folder_to"], item).lower() for item in items if item["folder"] and not item.get("private")}
     return [paths[0] for key, paths in things.items() if len(paths) > 1 or (key in folders and key not in kept)]
 
 
@@ -388,11 +438,11 @@ def plan(root: Path, ask=ask_ergo, agree=lambda items, text: False) -> dict:
     found = look(root)
     items = found["items"]
     for item in items:
-        item["folder_to"], item["by"] = obvious(item), "python"
+        item["folder_to"], item["by"] = (item["where"], "private") if item["private"] else (obvious(item), "python")
     rest = [item for item in items if item["folder_to"] is None]
-    result = {**found, "questions": [], "tokens": [0, 0], "asked": len(rest), "unsure": 0, "from_saved": 0, "years": []}
+    result = {**found, "root_mark": arrange.mark(root), "questions": [], "tokens": [0, 0], "asked": len(rest), "unsure": 0, "from_saved": 0, "years": []}
     # The top folder's name goes along: it often says the event or the client.
-    title = f"Folder: {one_line(root.name)}\n"
+    title = f"Folder: {'(name not shown)' if is_private(root.name) else one_line(root.name)}\n"
     if rest and not agree(rest, title + listing(rest)):
         raise Trouble("Nothing was sent.")
     made: list = []
@@ -450,7 +500,8 @@ def contents(item: dict) -> str:
 def render(root: Path, result: dict) -> str:
     before: dict = {}
     after: dict = {}
-    for item in result["items"]:
+    shown = [item for item in result["items"] if not item["private"]]
+    for item in shown:
         note = f"kept whole: {item['why']}, " if item["why"] else ""
         text = (f"({note}{item['count']} file{'' if item['count'] == 1 else 's'}"
                 + (f", {item['links']} shortcuts inside" if item.get("links") else "") + ")") if item["folder"] else contents(item)
@@ -464,6 +515,11 @@ def render(root: Path, result: dict) -> str:
     if result["questions"]:
         lines += ["", "QUESTIONS"] + [f"  {question}" for question in result["questions"]]
     notes = []
+    private = [name for item in result["items"] if item["private"] for name in item["names"]]
+    if private:
+        notes.append(f"{len(private)} look private, so their names were not sent and they stay where they are: "
+                     + ", ".join(one_line(name) for name in private[:6])
+                     + (f" and {len(private) - 6} more" if len(private) > 6 else ""))
     if result["unsure"]:
         notes.append(f"{result['unsure']} left without a clear place by Ergo, so in {TO_SORT}.")
     notes += [f"Check the year in {one_line(folder)}: it is not written on anything here." for folder in result["years"]]
