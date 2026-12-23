@@ -290,7 +290,7 @@ def propose(path: Path, root: Path, rules: dict, inherited: dict) -> dict:
             return row(relative, "needs-decision", "", f"The name has more than one {what}. Nothing was guessed.")
     event = facts["event"] or inherited.get("event")
     year = facts["year"] or inherited.get("year") or "YearUnconfirmed"
-    top = len(relative.parts) == 1
+    top = len(relative.parts) == 1 and not inherited.get("inside")
     if not event and facts["shared"]:
         if re.search(r"music|sound effect", path.name, re.IGNORECASE):
             new_name = "Shared_Audio_Music"
@@ -374,14 +374,30 @@ def digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def event_above(root: Path, rules: dict) -> dict:
+    """What the chosen folder's subfolders take from it, if it is an event folder or inside one.
+
+    Only a folder that states both an event and a year counts. A drive's own name never does:
+    a drive named after a company is not one event.
+    """
+    context: dict = {}
+    home, chosen = Path.home(), root.absolute()
+    for folder in reversed([chosen, *chosen.parents]):
+        if folder == home or folder in home.parents or folder.parent == Path("/Volumes"):
+            continue
+        facts = own_facts(folder.name, rules)
+        if context or (facts["event"] and facts["year"]):
+            context = handed_down(facts, {**context, "inside": True})
+    return context
+
+
 def build_plan(root: Path, rules: dict) -> dict:
-    here = root.parts
-    if (any(part in CARD_ROOTS or part.startswith(ADOBE_PREFIXES) or RECORDS.search(part) for part in here)
-            or CARD_NAME.match(root.name)):
+    if any(part in CARD_ROOTS or part.startswith(ADOBE_PREFIXES) or RECORDS.search(part) or CARD_NAME.match(part)
+           for part in root.parts):
         raise SystemExit("This is a camera card, editing or copy-log folder. Choose the event folder above it.")
     counts = count_media(root)
     changes = []
-    inherited_by = {Path("."): {}}
+    inherited_by = {Path("."): event_above(root, rules)}
     for path in walk_dirs(root):  # parents come before their subfolders
         inherited = inherited_by.get(path.parent.relative_to(root), {})
         changes.append(propose(path, root, rules, inherited))
@@ -398,7 +414,8 @@ def build_plan(root: Path, rules: dict) -> dict:
     for item in changes:
         if item["action"] == "rename":
             item["identity"] = identity(root / item["path"])
-    return {"root": str(root.resolve()), "identity": identity(root), "counts": counts, "changes": changes}
+    return {"root": str(root.resolve()), "identity": identity(root), "counts": counts, "changes": changes,
+            "inside_event": bool(inherited_by[Path(".")])}
 
 
 def shown(text: str) -> str:
@@ -649,6 +666,8 @@ def apply_plan(root: Path, plan: dict) -> list:
 
 
 def write_root_readme(root: Path, plan: dict) -> str:
+    if plan.get("inside_event"):  # the list of events belongs at the top of the drive
+        return ""
     note_name = drive_note_name(root)
     readme = root / note_name
     if readme.exists() or readme.is_symlink():
