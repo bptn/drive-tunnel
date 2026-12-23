@@ -1652,7 +1652,8 @@ def sign_out() -> None:
     refresh = load_json(TOKEN_PATH, {}).get("refresh_token")
     if refresh:
         revoke(refresh)
-    record_sent(0, flush=True)  # the count belongs to this account, by a code that does not name it
+    with contextlib.suppress(OSError):  # a full disk must not keep anyone signed in
+        record_sent(0, flush=True)  # the count belongs to this account, by a code that does not name it
     TOKEN_PATH.unlink(missing_ok=True)
     forget_work()
     with STATE_LOCK:
@@ -2113,13 +2114,7 @@ class Uploads:
     def __init__(self, auth: Auth):
         self.auth = auth
         self.path = APP_DIR / "queue.json"
-        self.items = load_json(self.path, [])
-        # Anything left from last time waits for a key press.
-        for item in self.items:
-            if item["status"] in ("waiting", "uploading"):
-                item["status"] = "paused"
-            if item.get("recheck") is True:  # from an unreleased version: no file names to go on
-                del item["recheck"]
+        self.items = self.saved()
         self.lock = threading.RLock()
         self.wake = threading.Event()
         self.current = None
@@ -2136,6 +2131,23 @@ class Uploads:
         self.changed: list = []  # Drive folders that gained files
         self.shared = SharedList(self)
         self.thread = threading.Thread(target=self.work, daemon=True)
+
+    def saved(self) -> list:
+        items = load_json(self.path, [])
+        # Anything left from last time waits for a key press.
+        for item in items:
+            if item["status"] in ("waiting", "uploading"):
+                item["status"] = "paused"
+            if item.get("recheck") is True:  # from an unreleased version: no file names to go on
+                del item["recheck"]
+        return items
+
+    def reload(self) -> None:
+        """After a late sign-in: only what the sign-in left on disk, never what was in memory before it."""
+        with self.lock:
+            self.clear()
+            self.items = self.saved()
+            self.shared.forget(fresh=not self.path.exists())
 
     def listed(self) -> list:
         """This computer's uploads, then the ones on the account's other computers."""
@@ -2464,9 +2476,9 @@ class Uploads:
             return "gray"
         return {"done": "green", "failed": "red", "paused": "yellow", "waiting": "gray", "uploading": "blue"}.get(item["status"], "")
 
-    def rows_for(self, item: dict, width: int) -> list:
+    def rows_for(self, item: dict, width: int, short: bool = False) -> list:
         """The item as screen rows. One that needs a choice or failed wraps, so what to do is never cut off."""
-        whole_story = item["status"] == "failed"
+        whole_story = needs_choice(item) or (item["status"] == "failed" and not short)
         text, color = self.line(item), self.color_of(item)
         marker = f"  ({human(item['size'])})  "
         name, _, state = text.partition(marker)
@@ -2474,6 +2486,8 @@ class Uploads:
             # Shorten the file name before the message: the message is what matters.
             keep = max(11, width - columns(marker + state) - 1)
             text = f"{clip(name, keep)}…{marker}{state}"
+        elif whole_story and not needs_choice(item) and columns(name) > max(24, width // 2):
+            text = f"{clip(name, max(24, width // 2) - 1)}\u2026{marker}{state}"  # the reason needs the room
         start = text.find(marker) + len(marker)
         if not whole_story or item is self.current:
             text = clip(text, width)
@@ -2846,12 +2860,7 @@ class Browser:
         self.remove_asked = None
         self.account = account
         self.keyboard = keyboard
-        dest = load_config().get("destination") or {}
-        self.stack = [dict(part) for part in dest.get("stack", [])]  # [] is the list of drives
-        if not self.stack and dest.get("folder_id"):  # saved by put/sync setup without a stack
-            self.stack = [{"id": dest["drive_id"], "name": dest["drive_name"]}]
-            if dest["folder_id"] != dest["drive_id"]:
-                self.stack.append({"id": dest["folder_id"], "name": dest.get("folder_path") or "folder"})
+        self.open_saved_folder()
         self.ready = False  # True shows the upload screen: drop area and queue
         self.organizing = False  # True shows the disk organizer: click or drop a drive
         self.result: list = []  # what the last rename or undo did; stays until another folder is chosen
@@ -2873,6 +2882,25 @@ class Browser:
         self.search = ""
         self.note = ""
         self.cache: dict = {}
+
+    def open_saved_folder(self) -> None:
+        dest = load_config().get("destination") or {}
+        self.stack = [dict(part) for part in dest.get("stack", [])]  # [] is the list of drives
+        if not self.stack and dest.get("folder_id"):  # saved by put/sync setup without a stack
+            self.stack = [{"id": dest["drive_id"], "name": dest["drive_name"]}]
+            if dest["folder_id"] != dest["drive_id"]:
+                self.stack.append({"id": dest["folder_id"], "name": dest.get("folder_path") or "folder"})
+
+    def late_sign_in(self, auth: Auth, account: str) -> None:
+        """Skipped steps are done. Whoever this is, start from what belongs to them on disk."""
+        self.uploads.reload()
+        self.uploads.auth = self.auth = auth
+        self.uploads.shared.started = time.monotonic()
+        self.open_saved_folder()
+        self.cache, self.search, self.index, self.chosen, self.drawn = {}, "", 0, 0, ()
+        self.account, self.uploads_open, self.organizing = account, True, False
+        self.setup = not load_config().get("destination")
+        self.note = Toned(f"\u2713 Signed in as {account}", "green")
 
     def location(self) -> str:
         return " / ".join(part["name"] for part in self.stack) or "Drives"
@@ -3681,7 +3709,7 @@ class Browser:
                 key=lambda item: item.get("ended_at", 0),
             )
             for item in running + ended[-4:]:
-                for label in uploads.rows_for(item, width - 2):
+                for label in uploads.rows_for(item, width - 2, short=height < 36):
                     if needs_choice(item):
                         asking_rows[len(below)] = item
                     below.append(f"  {label}")
@@ -4364,6 +4392,7 @@ def sign_in_step(numbered: bool) -> str:
         try:
             token = sign_in_with_keys(latest)
             email = account_of(token) if token else ""
+            latest.clear()  # first, so that a warning from the next step stays on screen
             if token:
                 keep_sign_in(token, email)
         except SystemExit as exc:
@@ -4497,7 +4526,7 @@ def command_start(_args, ready: bool = False) -> None:
         global SINK
         termios.tcsetattr(fd, termios.TCSAFLUSH, saved)
         eprint(view_off + "\033[H\033[J", end="")
-        SINK, before = None, load_config().get("account")
+        SINK = None
         try:
             signed_in, name, skipped = set_up()
         finally:
@@ -4507,15 +4536,7 @@ def command_start(_args, ready: bool = False) -> None:
         if not signed_in:
             browser.note = Toned(skipped, "yellow")
             return False
-        with uploads.lock:
-            if before and before != name:  # nothing of the last person's stays
-                uploads.clear()
-                browser.stack, browser.cache, browser.search, browser.chosen = [], {}, "", 0
-            uploads.auth = browser.auth = signed_in
-        browser.account, browser.uploads_open, browser.organizing = name, True, False
-        browser.setup = not load_config().get("destination")
-        browser.note = Toned(f"\u2713 Signed in as {name}", "green")
-        uploads.shared.started = time.monotonic()
+        browser.late_sign_in(signed_in, name)
         uploads.shared.thread.start()
         uploads.wake.set()
         return True

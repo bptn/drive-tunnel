@@ -305,6 +305,10 @@ class SignedOut(Base):
         self.assertNotIn("first@x.test", left)
         self.assertNotIn("big.bin", left)
         self.assertEqual(d.load_client()["client_id"], "c")
+        d.save_json(d.TOKEN_PATH, {"refresh_token": "r"})
+        with mock.patch.object(d, "record_sent", side_effect=OSError("disk full")):
+            d.sign_out()
+        self.assertFalse(d.TOKEN_PATH.exists())
         d.use_account("second@x.test")
         self.assertEqual(d.sent_last_day(), 0)
         d.use_account("first@x.test")
@@ -861,6 +865,33 @@ class NewComputer(Base):
         browser.finish_setup = done
         browser.show_tab("queue")
         self.assertTrue(browser.ready and not browser.organizing)
+
+    def test_a_late_sign_in_starts_from_what_is_on_disk(self):
+        d = self.d
+        d.secure_dir()
+        d.save_json(d.APP_DIR / "queue.json", [self.queued(self.big)])  # an old install that never noted whose it was
+        d.save_json(d.TOKEN_PATH, {"refresh_token": "old"})
+        d.remember_destination({"drive_id": "t", "drive_name": "Old team", "folder_id": "t", "stack": [{"id": "t", "name": "Old team"}]})
+        uploads = d.Uploads(None)
+        browser = d.Browser(None, "not signed in", None, uploads)
+        self.assertEqual((len(uploads.items), len(browser.stack)), (1, 1))
+        d.revoke = lambda refresh: None
+        d.account_of = mock.Mock(side_effect=SystemExit("ended"))
+        d.keep_sign_in({"refresh_token": "new"}, "new@x.test")
+        browser.late_sign_in(object(), "new@x.test")
+        self.assertEqual((uploads.items, browser.stack, browser.setup), ([], [], True))
+
+    def test_a_late_sign_in_keeps_the_same_persons_work(self):
+        d = self.d
+        d.secure_dir()
+        d.use_account("a@x.test")
+        d.save_json(d.APP_DIR / "queue.json", [self.queued(self.big)])
+        d.remember_destination({"drive_id": "t", "drive_name": "Team", "folder_id": "t", "stack": [{"id": "t", "name": "Team"}]})
+        uploads = d.Uploads(None)
+        browser = d.Browser(None, "not signed in", None, uploads)
+        d.keep_sign_in({"refresh_token": "new"}, "a@x.test")
+        browser.late_sign_in(object(), "a@x.test")
+        self.assertEqual(([item["status"] for item in uploads.items], browser.location(), browser.setup), (["paused"], "Team", False))
 
     def test_the_warning_matches_what_leaving_does(self):
         warn = self.d.leaving_warning
@@ -1735,6 +1766,11 @@ class FileGone(Base):
         self.assertIn(why, " ".join(text.split()))
         self.assertIn("interview.mov", text)
         self.assertTrue(all(d.columns(d.re.sub(r"\x1b\[[0-9;]*m", "", row)) <= 76 for row in rows))
+        long = self.queued(f"/disk/{'interview ' * 24}.mov", status="failed", detail=why)
+        rows = uploads.rows_for(long, 76)
+        self.assertIn(why, " ".join(d.re.sub(r"\x1b\[[0-9;]*m", "", " ".join(rows)).split()))
+        self.assertLessEqual(len(rows), 3)
+        self.assertEqual(len(uploads.rows_for(long, 76, short=True)), 1)
 
     def test_a_file_that_disappears_is_named_in_plain_words(self):
         d, frames = self.d, []
