@@ -263,6 +263,22 @@ class Folders(unittest.TestCase):
         self.assertEqual(WORDS.listed_in("D1_0001.mov")["components"], [])
         self.assertEqual(WORDS.listed_in("NorthStar2026Baycity_001.CR3")["event"], ["Northstar"])
 
+    def test_a_written_name_does_not_hide_a_question_or_a_weak_disagreement(self):
+        self.put("Harbor 2024/Interviews/cooking", numbered("cooking"))
+        self.put("Harbor 2024/Interviews/two", numbered("broll", 2) + [f"PANA{number}.mov" for number in range(8)])
+        self.put("Harbor 2024/Interviews/one", ["broll_01.mov"] + [f"PANA{number}.mov" for number in range(8)])
+        self.put("Northstar 2025/Interviews/card", numbered("cooking"))
+        rows = self.rows()
+        self.assertEqual(rows["Harbor 2024/Interviews/cooking"]["status"], "ask")
+        self.assertIn('say "cooking"', rows["Harbor 2024/Interviews/cooking"]["why"])
+        self.assertEqual(rows["Northstar 2025/Interviews/card"]["status"], "ask")
+        self.assertEqual(rows["Northstar 2025/Interviews"]["status"], "ask")
+        self.assertNotEqual(rows["Northstar 2025"]["status"], "strong")
+        self.assertEqual(rows["Harbor 2024/Interviews/two"]["status"], "ask")
+        self.assertIn("these files say Broll", rows["Harbor 2024/Interviews/two"]["why"])
+        self.assertEqual(rows["Harbor 2024/Interviews/one"]["status"], "strong")
+        self.assertEqual(rows["Harbor 2024/Interviews/one"]["suggested"], "Harbor_2024_Video_Interviews_one")
+
     def test_the_subject_above_is_used_and_a_disagreement_is_asked_about(self):
         self.put("Harbor 2024/Interviews/card 1", ["PANA3319.mov"])
         self.put("Harbor 2024/Interviews/card 2", numbered("broll"))

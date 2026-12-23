@@ -322,6 +322,11 @@ def together(parts: list) -> dict:
     """One answer for a folder from its own files and its subfolders. It keeps only what they all share."""
     if len(parts) == 1:
         return parts[0]
+    # A question with no agreed subject must reach the folder above. Otherwise that folder's
+    # own name is shown as certain while the files asked for something else.
+    questions = [part for part in parts if part["status"] == "ask"]
+    if questions and not any(part.get("subject") for part in parts):
+        return questions[0]
     subjects = list(dict.fromkeys(subject for part in parts for subject in (
         part["subjects"] if part["status"] == "mixed" else [part["subject"]]) if subject))
     if len(subjects) > 1:
@@ -344,8 +349,6 @@ def own_name(folder: Path, answer: dict, formats: Counter, words: Words, above: 
     if not clear and above:
         clear, fixed = list(map(organize.label, above)), []
         where, said = "The folder above", f"The folder above says {clear[0]}."
-    # One stray clip among numbered ones is not a disagreement. One clip on its own is.
-    sure_inside = answer["status"] == "strong" or answer.get("clear", 0) >= STRONG_FILES or answer.get("share", 0) >= 0.5
     stated = organize.own_facts(name, words.rules)["contents"]
     if len(stated) == 1 and stated[0] in ("Video", "Photos", "Audio") and formats:
         most, count = formats.most_common(1)[0]
@@ -355,7 +358,12 @@ def own_name(folder: Path, answer: dict, formats: Counter, words: Words, above: 
             return result("ask", subjects=answer["subjects"], why=f'"{folder.name}" says {stated[0]}, but '
                           f"{count} of its {total} files are {kind}.")
     if len(clear) == 1:
-        if answer["status"] == "mixed" or (sure_inside and answer["subject"] != clear[0]):
+        # A question stands. So does a real disagreement. One stray clip among other files does not.
+        if answer["status"] == "ask":
+            return answer
+        other = answer.get("subject") not in (None, clear[0])
+        one_stray = answer.get("clear", 0) <= 1 and answer.get("share", 1) < 0.5
+        if answer["status"] == "mixed" or (other and not one_stray):
             held = spoken(answer["subjects"] if answer["status"] == "mixed" else [answer["subject"]])
             return result("ask", subjects=list(dict.fromkeys([clear[0], *answer["subjects"]])), odd=answer["odd"],
                           why=f"{where} says {clear[0]}, but {'its' if where[0] == chr(34) else 'these'} files say {held}.")
