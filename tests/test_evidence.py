@@ -264,6 +264,25 @@ class Folders(unittest.TestCase):
         self.assertEqual(rows["Northstar 2025/Day 1"]["why"],
                          'The day above or on "Day 1" is Day1, but 4 of its files say Day2.')
 
+    def test_disagreements_are_not_hidden_by_size_or_subfolders(self):
+        self.put("Harbor 2024 Interviews/a", numbered("broll"))
+        self.put("Harbor 2024 Interviews/b", numbered("broll"))
+        self.put("Harbor 2024/Interviews", ["broll_01.mov"])
+        self.put("Harbor 2024/Mainstage/x", numbered("lounge_interview"))
+        self.put("Harbor 2024/A Cam", numbered("acam", 6) + numbered("bcam"))
+        rows = self.rows({**RULES, "components": [*RULES["components"], "Lounge"]})
+        for path in ("Harbor 2024 Interviews", "Harbor 2024/Interviews", "Harbor 2024/Mainstage/x", "Harbor 2024/A Cam"):
+            self.assertEqual(rows[path]["status"], "ask", (path, rows[path]["why"]))
+        self.put("Northstar 2025/a", numbered("baycity", 9))
+        self.put("Northstar 2025/b", ["marina_01.mov"])
+        rows = self.rows({**RULES, "locations": ["Baycity", "Marina"]})
+        self.assertEqual(rows["Northstar 2025"]["suggested"], "Northstar_2025_LocationUnconfirmed")
+
+    def test_a_custom_label_may_be_a_content_type(self):
+        self.put("Harbor 2024/a", numbered("testimonial"))
+        row = self.rows({**RULES, "content_types": [*RULES["content_types"], "Testimonials"]})["Harbor 2024/a"]
+        self.assertEqual(row["suggested"], "Harbor_2024_Video_Testimonials_a")
+
     def test_a_city_in_the_files_reaches_a_subfolders_name(self):
         self.put("Northstar 2025/a", numbered("baycity_interview"))
         self.assertEqual(self.rows()["Northstar 2025/a"]["suggested"], "Northstar_2025_Baycity_Video_Interviews_a")

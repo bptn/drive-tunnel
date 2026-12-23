@@ -105,7 +105,7 @@ class Words:
                               for some in (clear, unclear))
             self.subjects.append((organize.label(own), called[0], types, clear, unclear))
         for plain, own in listed.items():
-            if own in rules["components"] and plain not in named and plain not in GENERAL and not (
+            if plain not in named and plain not in GENERAL and not (
                     organize.is_day(own) or organize.is_place(own)):
                 word = re.sub(r"s$", "", re.sub(r"[\s_-]+", " ", split_joined(own)).casefold())
                 self.subjects.append((organize.label(own), plain, None, (word,), ()))
@@ -253,7 +253,7 @@ def decide(names: list, words: Words, context: str = "") -> dict:
             answer = result("strong", lead, subjects=ranked, odd=odd, why=why)
         else:
             answer = result("weak", lead, subjects=ranked, odd=odd, why=why)
-        answer.update(spelling=spelling, clear=clear)
+        answer.update(spelling=spelling, clear=clear, share=clear / total)
     if answer["status"] != "strong":
         repeated = repeated_word(silent, words, context)
         if repeated and repeated[1] >= ASK_SHARE * total:
@@ -321,6 +321,7 @@ def together(parts: list) -> dict:
         odd = [name for part in parts for name in part["odd"]]
         sure = not odd and all(part["status"] == "strong" for part in parts)
         return result("strong" if sure else "weak", subjects[0], subjects=subjects, odd=odd, clear=sum(part.get("clear", 0) for part in parts),
+                      share=min(part.get("share", 1) for part in parts),
             why=f"Everything inside is {subjects[0]}{', apart from the odd files' if odd else ''}.")
     return result("nothing", why="The folders inside don't all say the same thing.")
 
@@ -330,8 +331,8 @@ def own_name(folder: Path, answer: dict, formats: Counter, words: Words) -> dict
     name = organize.spelled(folder.name, words.rules)[0]
     clues, fixed = words.clues(name)
     clear = [subject for subject, (sure, _word) in clues.items() if sure]
-    # One stray clip among numbered ones is not a disagreement.
-    sure_inside = answer["status"] == "strong" or (answer.get("clear", 0) >= STRONG_FILES)
+    # One stray clip among numbered ones is not a disagreement. One clip on its own is.
+    sure_inside = answer["status"] == "strong" or answer.get("clear", 0) >= STRONG_FILES or answer.get("share", 0) >= 0.5
     stated = organize.own_facts(name, words.rules)["contents"]
     if len(stated) == 1 and stated[0] in ("Video", "Photos", "Audio") and formats:
         most, count = formats.most_common(1)[0]
@@ -406,17 +407,21 @@ def placed(names: list, known: dict, folder: Path, words: Words, split: bool) ->
     if "event" in adds and not {"year", "location"} & {*adds, *known}:
         status = "weak"  # one word, such as "harbor", may only be a word
     here, there = camera_in(folder.name), Counter(filter(None, map(camera_in, names)))
-    other, count = next(iter(there.most_common(1)), ("", 0))
-    if here and count >= STRONG_FILES and other != here and other.isdigit() == here.isdigit():  # A and 1 may be one camera
+    others = Counter({camera: count for camera, count in there.items()
+                      if camera != here and camera.isdigit() == here.isdigit()})  # A and 1 may be one camera
+    other, count = next(iter(others.most_common(1)), ("", 0))
+    if here and count >= STRONG_FILES and count > MIXED_ODD * sum(there.values()):
         return {}, "", f"{where} says camera {here}, but {count} of its files say camera {other}.", []
     for key in ("components", "contractors"):
         tally = Counter(value for facts in read for value in facts[key])
-        day = next(filter(organize.is_day, known.get(key, [])), None)
-        days = Counter({value: count for value, count in tally.items() if organize.is_day(value)})
-        other, count = next(iter(Counter({value: count for value, count in days.items() if value != day}).most_common(1)),
-                            ("", 0))
-        if day and count >= STRONG_FILES and count > MIXED_ODD * sum(days.values()):
-            return {}, "", f"The day above or on {where} is {day}, but {count} of its files say {other}.", []
+        for alike, what in ((organize.is_day, "day"), (organize.is_place, "stage")):
+            written = list(filter(alike, known.get(key, [])))
+            said = Counter({value: count for value, count in tally.items() if alike(value)})
+            others = Counter({value: count for value, count in said.items() if value not in written})
+            other, count = next(iter(others.most_common(1)), ("", 0))
+            if written and count > MIXED_ODD * sum(said.values()) and (
+                    count >= STRONG_FILES or count >= STRONG_SHARE * len(names)):
+                return {}, "", f"The {what} above or on {where} is {written[0]}, but {count} of its files say {other}.", []
         for value, count in tally.items():
             if count < STRONG_SHARE * len(names) or value in known.get(key, []):
                 continue
@@ -458,10 +463,11 @@ def look_inside(top: Path, words: Words, above: dict | None = None) -> dict:
                 parts.append(answer)
         if not parts:
             return None, formats, every
-        if len(parts) > 1 and organize.own_facts(folder.name, words.rules)["event"]:
-            # An event folder is not named for one subject because that is all it holds today.
-            parts = [result("nothing", why="The folders inside are named one by one.")]
         answer = own_name(folder, together(parts), formats, words)
+        if len(parts) > 1 and answer["status"] != "ask" and organize.own_facts(folder.name, words.rules)["event"] \
+                and not any(sure for sure, _word in words.clues(folder.name)[0].values()):
+            # An event folder is not named for one subject because that is all it holds today.
+            answer = result("nothing", why="The folders inside are named one by one.")
         adds, status, question, odd = placed(every, known, folder, words, len(parts) > 1)
         if question:
             answers[folder] = {**answer, "status": "ask", "subject": None, "why": question, "odd": odd, "adds": {}}
@@ -528,7 +534,8 @@ def main(argv: list | None = None) -> int:
     for row in suggestions(args.folder, organize.load_rules(args.rules)):
         if row["status"] == "nothing":
             continue
-        print(organize.shown(f"{row['status']:7} {row['path']}  ->  {row['suggested'] or '(no name yet)'}"))
+        name = "" if row["status"] == "ask" else f"  ->  {row['suggested'] or '(no name yet)'}"
+        print(organize.shown(f"{row['status']:7} {row['path']}{name}"))
         print(organize.shown(f"        {row['why']}"))
     print("Nothing was renamed.")
     return 0

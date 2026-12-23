@@ -32,7 +32,7 @@ PLACES = {"Mainstage", "Lounge", "Day1", "Day2", "Day3"}
 def parts_of(name: str) -> dict:
     """What a finished folder name claims."""
     facts = organize.own_facts(name, RULES)
-    return {"event": facts["event"], "year": facts["year"], "city": facts["location"],
+    return {"event": set(facts["events"]), "year": set(facts["years"]), "city": set(facts["locations"]),
             "format": set(facts["contents"]), "stage_day": {word for word in facts["components"] if word in PLACES},
             "kind": {word for word in facts["components"] if word not in PLACES}, "team": set(facts["contractors"])}
 

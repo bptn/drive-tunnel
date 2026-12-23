@@ -226,11 +226,25 @@ class Plan(unittest.TestCase):
         for path in ("Northstar 2024 Baycity/Day 1/Mainstage/A", "Northstar 2024 Baycity/Day 1/Harbor 2025/B",
                      "Northstar 2024 Baycity/Mainstage/Lounge/C"):
             self.folder(path)
+        self.folder("Northstar Baycity/Day 1/Harbor 2025")
+        self.folder("Northstar Baycity/2025/D")
         rules = dict(RULES, components=["Day1", "Mainstage", "Lounge", "Interviews"])
         rows = {item["path"]: item["new_name"] for item in organize.build_plan(self.root, rules)["changes"]}
         self.assertEqual(rows["Northstar 2024 Baycity/Day 1/Mainstage/A"], "Northstar_2024_Baycity_Video_Day1_Mainstage_A")
         self.assertEqual(rows["Northstar 2024 Baycity/Day 1/Harbor 2025/B"], "Harbor_2025_Video_B")
+        self.assertEqual(rows["Northstar 2024 Baycity/Day 1/Harbor 2025"], "Harbor_2025_Video")
+        self.assertEqual(rows["Northstar Baycity/Day 1/Harbor 2025"], "Harbor_2025_Video")
+        self.assertEqual(rows["Northstar Baycity/2025/D"], "Northstar_2025_Baycity_Video_D")
         self.assertEqual(rows["Northstar 2024 Baycity/Mainstage/Lounge/C"], "Northstar_2024_Baycity_Video_Lounge_C")
+
+    def test_a_stage_is_a_word_not_part_of_one(self):
+        self.assertTrue(all(map(organize.is_place, ("Mainstage", "Lounges", "Executive Circle", "MainHall", "Ballroom"))))
+        self.assertFalse(any(map(organize.is_place, ("Challenge", "Mushroom", "Interviews"))))
+
+    def test_an_event_that_ends_in_digits_is_not_a_year(self):
+        rules = dict(RULES, events=["Harbor", "Harbor25"])
+        self.assertEqual(organize.spelled("Harbor25 2024", rules)[0], "Harbor25 2024")
+        self.assertEqual(organize.spelled("Harbor24", rules)[0], "Harbor 2024")
 
     def test_filler_goes_only_when_there_is_a_subject_and_numbers_keep_folders_apart(self):
         base = "Northstar 2024 Baycity/"

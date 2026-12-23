@@ -39,7 +39,8 @@ KIND_LABELS = {"RawFootage", "Edited"}
 RAW_WORDS = ("rawfootage", "rushes", "footage", "original", "raw")
 EDITED_WORDS = ("exported", "edited", "exports", "export", "recap", "outro", "sizzle", "edit")
 # A stage or area, as opposed to what was filmed there. Subfolders take it, like the day.
-PLACE = re.compile(r"stage|lounge|hall|room|theat(er|re)|circle|suite|pavilion", re.IGNORECASE)
+PLACE = re.compile(r"(?<![A-Za-z])([A-Za-z]*stage|[A-Za-z]*lounge|hall|(ball|green|break|class)?room|theat(er|re)|circle|suite|"
+                   r"pavilion)s?(?![A-Za-z])", re.IGNORECASE)
 # These say nothing, so they go once the name has something better. "New" goes only from "new folder".
 FILLER = {"misc", "miscellaneous", "stuff", "untitled", "folder"}
 YEAR_EDGE = r"(?<=[A-Za-z]{4})(?=20\d\d(?!\d))|(?<=20\d\d)(?=[A-Za-z])"  # "Harbor2024" is two words, "C2024" is a clip
@@ -148,9 +149,11 @@ def complete(rules: dict) -> None:
 
 def short_year(name: str, rules: dict) -> str:
     """'Northstar25' is Northstar 2025. Only when it is joined to an event: "northstar_25" may be the 25th clip."""
+    events = {event.casefold() for event in rules["events"]}  # one may really be called "Harbor25"
     for event in sorted(rules["events"], key=len, reverse=True):
         start = word_pattern(event).rsplit("(?!", 1)[0]
-        name = re.sub(rf"({start})(2\d)(?!\d)", r"\1 20\2 ", name, flags=re.IGNORECASE)
+        name = re.sub(rf"({start})(2\d)(?!\d)", lambda match: match.group() if match.group().casefold() in events
+                      else f"{match.group(1)} 20{match.groups()[-1]} ", name, flags=re.IGNORECASE)
     return name
 
 
@@ -393,7 +396,13 @@ def is_day(word: str) -> bool:
 
 
 def is_place(word: str) -> bool:
-    return bool(PLACE.search(word))
+    return bool(PLACE.search(re.sub(r"(?<=[a-z])(?=[A-Z])", " ", word)))
+
+
+def other_event(facts: dict, inherited: dict) -> bool:
+    """This folder is for another event or year than the one above, so that one's city, days and stages do not apply."""
+    return any(facts[many] and inherited.get(key) and facts[many] != [inherited[key]]
+               for key, many in (("event", "events"), ("year", "years")))
 
 
 def handed_down(name: str, facts: dict, inherited: dict, rules: dict) -> dict:
@@ -409,7 +418,7 @@ def handed_down(name: str, facts: dict, inherited: dict, rules: dict) -> dict:
             context.pop(key, None)
     if len(facts["events"]) > 1:
         context.pop("year", None)
-    if any(context.get(key) != inherited.get(key) for key in ("event", "year")):  # another event has its own city and days
+    if other_event(facts, inherited):
         for key in ("location", "places", "guess"):
             context.pop(key, None)
     if facts["locations"]:
@@ -555,10 +564,12 @@ def propose(path: Path, root: Path, rules: dict, inherited: dict, found: dict | 
     """The plan's row for one folder. `found` is what evidence.py read in its files: they only fill gaps."""
     found = found or {}
     subject = found.get("subject")
-    guess = inherited.get("guess", {})
     relative = path.relative_to(root)
     name, fixed = spelled(path.name, rules)
     facts = own_facts(name, rules)
+    if other_event(facts, inherited):
+        inherited = {key: value for key, value in inherited.items() if key not in ("location", "places", "guess")}
+    guess = inherited.get("guess", {})
     if path.name in SHARED_KINDS and not inherited.get("shared") and not inherited.get("event"):
         return shared_row(relative, relative.name)  # named before there was one place for these
     if path.name.startswith("Shared_") or path.name == NOT_MEDIA:

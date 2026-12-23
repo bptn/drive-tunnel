@@ -20,6 +20,7 @@ class Scorer(unittest.TestCase):
     def test_the_whole_name_is_scored(self):
         for suggested, expected in (("Harbor_2024_Video_Interviews_a", "right"), ("Harbor_2024_Video_a", "short"),
                                     ("Northstar_2024_Video_Interviews", "wrong"),
+                                    ("Harbor_2024_2025_Video_Interviews", "wrong"),
                                     ("Harbor_2024_Baycity_Video_Interviews", "wrong")):
             self.assertEqual(outcome("name", self.parts, "strong", suggested), expected, suggested)
 
