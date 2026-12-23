@@ -258,6 +258,27 @@ class Folders(unittest.TestCase):
         self.assertEqual(words.listed_in("northstar_day10_Montre\u0301al_044.mov"), {
             "event": ["Northstar"], "year": [], "location": ["Montr\u00e9al"], "components": ["Day10"], "contractors": []})
 
+        read = WORDS.listed_in("Northstar_20250427_D01_Broll.mov")
+        self.assertEqual((read["year"], read["components"]), (["2025"], ["Day1"]))
+        self.assertEqual(WORDS.listed_in("D1_0001.mov")["components"], [])
+        self.assertEqual(WORDS.listed_in("NorthStar2026Baycity_001.CR3")["event"], ["Northstar"])
+
+    def test_the_subject_above_is_used_and_a_disagreement_is_asked_about(self):
+        self.put("Harbor 2024/Interviews/card 1", ["PANA3319.mov"])
+        self.put("Harbor 2024/Interviews/card 2", numbered("broll"))
+        self.put("Harbor 2024/CameraOne/x", numbered("CameraTwo_interview", 2))
+        rows = self.rows({**RULES, "contractors": ["CameraOne", "CameraTwo"]})
+        self.assertEqual(rows["Harbor 2024/Interviews/card 1"]["suggested"], "Harbor_2024_Video_Interviews_card_1")
+        self.assertEqual(rows["Harbor 2024/Interviews/card 2"]["why"],
+                         "The folder above says Interviews, but these files say Broll.")
+        self.assertEqual(rows["Harbor 2024/CameraOne/x"]["status"], "ask")
+
+    def test_a_missing_event_is_asked_for_and_notes_do_not_count(self):
+        self.put("finals", numbered("keynote", 3) + ["shot list.txt", "order.csv"])
+        row = self.rows()["finals"]
+        self.assertEqual((row["status"], row["suggested"], row["why"]),
+                         ("ask", "", "Which event is this? All 3 files mention keynote."))
+
     def test_a_few_files_for_another_day_are_enough_to_ask(self):
         self.put("Northstar 2025/Day 1", numbered("day2_a") + numbered("PANA33", 10))
         rows = self.rows({**RULES, "components": ["Day1", "Day2"]})

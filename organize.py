@@ -35,12 +35,16 @@ EVENT_WORDS = ("Attendees", "Audience", "Ceremony", "Entrance", "Footage", "High
                "Keynote", "Networking", "Photographer", "Reception", "Registration", "Speaker", "Speakers",
                "Sponsor", "Sponsors", "Testimonials", "Videographer", "Volunteers")
 SHARED_KINDS = ("Shared_Audio_SoundEffects", "Shared_Audio_Music", "Shared_PromotionalAssets_Logos")
+FROM_ABOVE = ("location", "places", "subjects", "teams", "guess")  # what belongs to one event and year
 KIND_LABELS = {"RawFootage", "Edited"}
 RAW_WORDS = ("rawfootage", "rushes", "footage", "original", "raw")
 EDITED_WORDS = ("exported", "edited", "exports", "export", "recap", "outro", "sizzle", "edit")
 # A stage or area, as opposed to what was filmed there. Subfolders take it, like the day.
 PLACE = re.compile(r"(?<![A-Za-z])([A-Za-z]*stage|[A-Za-z]*lounge|hall|(ball|green|break|class)?room|theat(er|re)|circle|suite|"
                    r"pavilion)s?(?![A-Za-z])", re.IGNORECASE)
+# What was filmed. Subfolders take it too, unless they say something of their own.
+FOOTAGE = {"interviews", "interview", "broll", "panel", "panels", "paneldiscussion", "paneldiscussions", "keynote",
+           "keynotes", "behindthescenes", "bts", "headshot", "headshots", "testimonial", "testimonials"}
 # These say nothing, so they go once the name has something better. "New" goes only from "new folder".
 FILLER = {"misc", "miscellaneous", "stuff", "untitled", "folder"}
 YEAR_EDGE = r"(?<=[A-Za-z]{4})(?=20\d\d(?!\d))|(?<=20\d\d)(?=[A-Za-z])"  # "Harbor2024" is two words, "C2024" is a clip
@@ -244,11 +248,13 @@ NUMBER_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "
 
 def word_pattern(word: str) -> str:
     """'Panel Discussions' also matches Panel_Discussions and PanelDiscussions, and 'Day1' DAY 1 and Day one."""
-    pieces = [re.escape(piece) for piece in re.split(r"[\s_-]+", word.strip()) if piece]
+    spaced = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", word.strip())  # CameraOne is also "Camera One"
+    spaced = re.sub(r"^(main|back|side)(?=stage$)", r"\1 ", spaced, flags=re.IGNORECASE)
+    pieces = [re.escape(piece) for piece in re.split(r"[\s_-]+", spaced) if piece]
     numbered = re.fullmatch(r"([A-Za-z]+)(\d)", word.strip())
     if numbered:
         base, digit = numbered.groups()
-        pieces = [base, f"(?:{digit}|{NUMBER_WORDS[int(digit)]})"]
+        pieces = [base, f"(?:0?{digit}|{NUMBER_WORDS[int(digit)]})"]
     joined = r"[\s_\u00ae-]*".join(pieces)  # a registered mark may follow a company name
     return rf"(?<![A-Za-z0-9]){joined}(?![A-Za-z0-9])"
 
@@ -399,6 +405,16 @@ def is_place(word: str) -> bool:
     return bool(PLACE.search(re.sub(r"(?<=[a-z])(?=[A-Z])", " ", word)))
 
 
+def is_footage(word: str) -> bool:
+    return re.sub(r"[\s_-]", "", word).casefold() in FOOTAGE
+
+
+def own_subject(facts: dict) -> bool:
+    """The folder says what it holds, so the subject above does not apply."""
+    return "PromotionalAssets" in facts["contents"] or any(
+        not is_day(word) and not is_place(word) for word in facts["components"])
+
+
 def other_event(facts: dict, inherited: dict) -> bool:
     """This folder is for another event or year than the one above, so that one's city, days and stages do not apply."""
     return any(facts[many] and inherited.get(key) and facts[many] != [inherited[key]]
@@ -419,7 +435,7 @@ def handed_down(name: str, facts: dict, inherited: dict, rules: dict) -> dict:
     if len(facts["events"]) > 1:
         context.pop("year", None)
     if other_event(facts, inherited):
-        for key in ("location", "places", "guess"):
+        for key in FROM_ABOVE:
             context.pop(key, None)
     if facts["locations"]:
         context["location"] = facts["location"]
@@ -434,6 +450,12 @@ def handed_down(name: str, facts: dict, inherited: dict, rules: dict) -> dict:
         if own:
             places = [word for word in places if not alike(word)] + own[:1 if len(own) == 1 else 0]
     context["places"] = places
+    if own_subject(facts):
+        context["subjects"] = [word for word in facts["components"] if is_footage(word)]
+        if len(context["subjects"]) > 1:  # it holds several, so it cannot speak for what is inside
+            context["subjects"] = []
+    if facts["contractors"]:
+        context["teams"] = facts["contractors"] if len(facts["contractors"]) == 1 else []
     return context
 
 
@@ -568,7 +590,7 @@ def propose(path: Path, root: Path, rules: dict, inherited: dict, found: dict | 
     name, fixed = spelled(path.name, rules)
     facts = own_facts(name, rules)
     if other_event(facts, inherited):
-        inherited = {key: value for key, value in inherited.items() if key not in ("location", "places", "guess")}
+        inherited = {key: value for key, value in inherited.items() if key not in FROM_ABOVE}
     guess = inherited.get("guess", {})
     if path.name in SHARED_KINDS and not inherited.get("shared") and not inherited.get("event"):
         return shared_row(relative, relative.name)  # named before there was one place for these
@@ -617,7 +639,9 @@ def propose(path: Path, root: Path, rules: dict, inherited: dict, found: dict | 
         facts["location"] = facts["location"] or inherited.get("location") or found.get("location") or guess.get("location")
         places = [word for word in inherited.get("places", []) + guess.get("places", []) if word not in facts["components"] and not any(
             alike(word) and any(map(alike, facts["components"])) for alike in (is_day, is_place))]
-        facts["components"] = places + facts["components"]
+        above = [] if own_subject(facts) else inherited.get("subjects", [])
+        facts["components"] = places + above + facts["components"]
+        facts["contractors"] = facts["contractors"] or inherited.get("teams", [])
     fuller = []  # names that keep more of the old words, for when two folders would get the same one
     parts = [event_label(event, rules), year]
     if top and not facts["location"]:

@@ -33,7 +33,7 @@ class Scorer(unittest.TestCase):
 
     def test_the_practice_folders_pass(self):
         results = []
-        for name in ("name_cases_1.json", "name_cases_2.json"):
+        for name in ("name_cases_1.json", "name_cases_2.json", "name_cases_3.json"):
             results += score_names.run(json.loads((HERE / name).read_text(encoding="utf-8")))
         offered = [entry for entry in results if entry[1]["status"] in ("strong", "weak")]
         wrong = [entry for entry in offered if entry[2] in ("wrong", "should ask")]

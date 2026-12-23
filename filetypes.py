@@ -12,6 +12,10 @@ SUBTITLES = {".srt", ".vtt", ".ass", ".sbv"}
 # Written beside a clip or photo by a camera or an editing program. They say nothing about what was filmed.
 HELPERS = {".xml", ".lrv", ".thm", ".xmp", ".sidecar"} | SUBTITLES
 
+# Lists and notes kept beside the footage. They are not footage either.
+NOTES = {".txt", ".md", ".rtf", ".pdf", ".doc", ".docx", ".pages", ".csv", ".xls", ".xlsx", ".numbers", ".json", ".log",
+         ".html", ".db"}
+
 
 def extension(filename: str) -> str:
     return Path(filename).suffix.lower()

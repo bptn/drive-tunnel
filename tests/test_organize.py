@@ -237,6 +237,24 @@ class Plan(unittest.TestCase):
         self.assertEqual(rows["Northstar Baycity/2025/D"], "Northstar_2025_Baycity_Video_D")
         self.assertEqual(rows["Northstar 2024 Baycity/Mainstage/Lounge/C"], "Northstar_2024_Baycity_Video_Lounge_C")
 
+    def test_the_subject_and_camera_team_come_from_above_unless_the_folder_says_its_own(self):
+        base = "Northstar 2024 Baycity/"
+        for path in ("Interviews/Camera One/A", "Interviews/Broll", "Interviews/Harbor 2025", "Interviews Broll/C"):
+            self.folder(base + path)
+        rules = dict(RULES, components=["Interviews", "Broll"])
+        rows = {item["path"][len(base):]: item["new_name"] for item in organize.build_plan(self.root, rules)["changes"]}
+        start = "Northstar_2024_Baycity_Video"
+        self.assertEqual(rows["Interviews/Camera One/A"], start + "_Interviews_CameraOne_A")
+        self.assertEqual(rows["Interviews/Broll"], start + "_Broll")
+        self.assertEqual(rows["Interviews/Harbor 2025"], "Harbor_2025_Video")
+        self.assertEqual(rows["Interviews Broll/C"], start + "_C")
+
+    def test_days_and_stages_are_read_however_they_are_spaced(self):
+        for name in ("Day 02", "Day02", "DAY_2", "day two"):
+            self.assertEqual(organize.boundary_matches(name, ["Day2"]), ["Day2"], name)
+        self.assertEqual(organize.boundary_matches("Day 12", ["Day1", "Day2"]), [])
+        self.assertEqual(organize.boundary_matches("Main Stage", ["Mainstage"]), ["Mainstage"])
+
     def test_a_stage_is_a_word_not_part_of_one(self):
         self.assertTrue(all(map(organize.is_place, ("Mainstage", "Lounges", "Executive Circle", "MainHall", "Ballroom"))))
         self.assertFalse(any(map(organize.is_place, ("Challenge", "Mushroom", "Interviews"))))
