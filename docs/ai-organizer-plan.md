@@ -36,7 +36,7 @@ The familiar kinds come first, in this order: Interviews, BRoll, Panel, Video, P
 
 Broader kinds, used only when a file name contains a linked word: Notes, Documents, Receipts, Spreadsheets, Presentations, Design, Transcripts, Subtitles.
 
-One more choice is allowed when the same ordinary word is in at least 3 file names and the familiar kinds do not already explain those files. The word itself is the choice, written with a capital letter, such as Recipe. The model still picks from `choices` or says "not sure". It still never writes a folder name.
+One more choice is allowed when the same ordinary word is in at least 3 file names and the familiar kinds do not already explain those files. The word itself is the choice, written with a capital letter, such as Recipe. A capitalised word is not turned into a kind, and neither is a camera number. A file name that gives an order is ignored. The model still picks from `choices` or says "not sure". It still never writes a folder name.
 
 The practice file keeps the five choices stored in each case. A live folder summary uses the wider list. Nothing here changes the rules file.
 
