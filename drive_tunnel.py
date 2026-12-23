@@ -2574,10 +2574,11 @@ class Browser:
             used = 0
             for item in changes[start:]:
                 if item["action"] == "rename":
-                    old, new = printable(item["path"]), printable(item["new_name"])
-                    text = [f"  rename  {old}  ->  {new}"]
+                    old, new = printable(item["path"]), printable(item.get("to") or item["new_name"])
+                    verb = "move  " if item.get("to") else "rename"
+                    text = [f"  {verb}  {old}  ->  {new}"]
                     if columns(text[0]) > width:  # never cut off the name about to be approved
-                        text = [f"  rename  {row}" for row in wrap(old, width - 10)]
+                        text = [f"  {verb}  {row}" for row in wrap(old, width - 10)]
                         text += [f"      ->  {row}" for row in wrap(new, width - 10)]
                 else:
                     text = [clip(printable(f"  skip    {item['path']}"), width)]
@@ -2777,7 +2778,7 @@ class Browser:
         finally:
             self.release_uploads()
         self.result = [f"Done. Renamed {plural(len(done), 'folder')} in {name}.",
-                       *(f"{entry['old']}  ->  {entry['new']}" for entry in reversed(done))]
+                       *(f"{entry['old']}  ->  {entry.get('to') or entry['new']}" for entry in reversed(done))]
         self.note = "Old project links still work. To upload, open UPLOADS and drag a folder in."
         self.use_disk(self.disk, keep_note=True)
 
