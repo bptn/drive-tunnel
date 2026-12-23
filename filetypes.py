@@ -8,7 +8,6 @@ VIDEO = {".mov", ".mxf", ".mp4", ".m4v", ".avi", ".mts", ".m2ts", ".braw", ".r3d
 PHOTOS = {".jpg", ".jpeg", ".png", ".heic", ".tif", ".tiff", ".gif", ".webp",
           ".cr2", ".cr3", ".arw", ".nef", ".dng", ".raf", ".orf", ".rw2"}
 AUDIO = {".wav", ".aif", ".aiff", ".mp3", ".aac", ".m4a", ".flac"}
-MEDIA = VIDEO | PHOTOS | AUDIO
 SUBTITLES = {".srt", ".vtt", ".ass", ".sbv"}
 # Written beside a clip or photo by a camera or an editing program. They say nothing about what was filmed.
 HELPERS = {".xml", ".lrv", ".thm", ".xmp"} | SUBTITLES

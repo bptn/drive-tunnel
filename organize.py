@@ -196,8 +196,8 @@ def comma_words(blob: str) -> list:
 
 
 def count_media(root: Path) -> dict:
-    """MOV, MXF and MP4 one by one, every other video, photo and sound file as "media", and the rest as "files"."""
-    counts = {"mov": 0, "mxf": 0, "mp4": 0, "media": 0, "files": 0}
+    """MOV, MXF and MP4 one by one, other video, photos and sound by kind, and the rest as "files"."""
+    counts = {"mov": 0, "mxf": 0, "mp4": 0, "video": 0, "photos": 0, "audio": 0, "files": 0}
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [name for name in dirnames if name not in {".Trashes", ".Spotlight-V100", ".fseventsd"}]
         for name in filenames:
@@ -206,8 +206,8 @@ def count_media(root: Path) -> dict:
             ext = filetypes.extension(name)
             if ext[1:] in ("mov", "mxf", "mp4"):
                 counts[ext[1:]] += 1
-            elif ext in filetypes.MEDIA:
-                counts["media"] += 1
+            elif filetypes.format_of(name):
+                counts[filetypes.format_of(name).lower()] += 1
             else:
                 counts["files"] += 1
     return counts
@@ -689,9 +689,12 @@ def counted(items: list, rename: str, move: str) -> str:
 
 
 def render(plan: dict) -> str:
+    if "photos" not in plan["counts"]:
+        raise SystemExit("This plan was made by an older version. Run plan again.")
     lines = [
         f"Media before: {plan['counts']['mov']} MOV, {plan['counts']['mxf']} MXF, "
-        f"{plan['counts']['mp4']} MP4, {plan['counts']['media']} other video, photo and sound files, "
+        f"{plan['counts']['mp4']} MP4, {plan['counts']['video']} other video, "
+        f"{plan['counts']['photos']} photos, {plan['counts']['audio']} sound files, "
         f"{plan['counts']['files']} other files.",
         "No folder will be deleted. Camera files stay under their current names.",
         "",
