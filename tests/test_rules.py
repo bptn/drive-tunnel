@@ -291,6 +291,47 @@ class Accounts(Base):
         self.assertNotIn("destination", d.load_config())
 
 
+class SignedOut(Base):
+    def test_signing_out_leaves_no_name_or_work_behind(self):
+        d = self.d
+        d.revoke = lambda refresh: None
+        d.save_json(d.CONFIG_PATH, {"client_id": "c", "client_secret": "s"})
+        d.save_json(d.TOKEN_PATH, {"refresh_token": "r"})
+        d.use_account("first@x.test")
+        d.record_sent(7, flush=True)
+        d.save_json(d.APP_DIR / "queue.json", [self.queued(self.big)])
+        d.sign_out()
+        left = " ".join(path.read_text() for path in d.APP_DIR.rglob("*") if path.is_file())
+        self.assertNotIn("first@x.test", left)
+        self.assertNotIn("big.bin", left)
+        self.assertEqual(d.load_client()["client_id"], "c")
+        d.save_json(d.TOKEN_PATH, {"refresh_token": "r"})
+        with mock.patch.object(d, "record_sent", side_effect=OSError("disk full")):
+            d.sign_out()
+        self.assertFalse(d.TOKEN_PATH.exists())
+        d.use_account("second@x.test")
+        self.assertEqual(d.sent_last_day(), 0)
+        d.use_account("first@x.test")
+        self.assertEqual(d.sent_last_day(), 7)
+
+
+    def test_a_full_disk_cannot_keep_the_window_signed_in(self):
+        d = self.d
+        d.revoke = lambda refresh: None
+        d.save_json(d.CONFIG_PATH, {"client_id": "c", "client_secret": "s", "account": "a@x.test"})
+        d.save_json(d.TOKEN_PATH, {"refresh_token": "r"})
+        uploads = d.Uploads(object())
+        uploads.items = [self.queued(self.big, status="paused")]
+        browser = d.Browser(uploads.auth, "a@x.test", mock.Mock(pending=[]), uploads)
+        browser.keyboard.next_action.return_value = ("key", "o")
+        d.screen, uploads.shared.sync = lambda lines: None, lambda leaving: None
+        with mock.patch.object(d, "save_json", side_effect=OSError("disk full")):
+            browser.account_menu()
+        self.assertTrue(browser.signed_out and not d.TOKEN_PATH.exists())
+        self.assertEqual((uploads.auth, browser.auth, uploads.items), (None, None, []))
+        self.assertIn("couldn't be cleared", browser.leftover)
+
+
 class Questions(Base):
     def test_a_paste_does_not_approve_a_replace(self):
         d = self.d
@@ -689,7 +730,7 @@ class NewComputer(Base):
         path = self.file("my files/client_secret (1).json", self.CLIENT)
         self.d.secure_dir()
         self.d.save_json(self.d.CONFIG_PATH, {"account": "a@x.test"})
-        self.assertIn("Connected", self.answers(str(path).replace(" ", "\\ ").replace("(", "\\(").replace(")", "\\)") + " "))
+        self.assertIn("\u2713 Connection file added", self.answers(str(path).replace(" ", "\\ ").replace("(", "\\(").replace(")", "\\)") + " "))
         self.assertEqual(self.d.load_config(), {"account": "a@x.test", "client_id": "c", "client_secret": "s"})
         self.assertTrue(path.exists())
         self.assertEqual(self.d.CONFIG_PATH.stat().st_mode & 0o777, 0o600)
@@ -703,18 +744,17 @@ class NewComputer(Base):
                  self.file("huge.json", self.CLIENT + b" " * 100_000)]
         os.mkfifo(self.tmp / "pipe")
         said = self.answers(*map(str, wrong), str(self.tmp / "pipe"), "~nobody-here/x", "file://[x", "/nowhere.json", f"{good} {self.big}", str(good))
-        self.assertEqual(said.count("isn't the right file"), 9)
-        self.assertEqual(said.count("isn't one file"), 4)
+        self.assertEqual(said.count("That isn't the connection file."), 13)
         self.assertEqual(self.d.load_client()["client_id"], "c")
 
     def test_a_refused_connection_can_be_replaced_at_the_sign_in(self):
         self.d.secure_dir()
         self.d.save_json(self.d.CONFIG_PATH, {"client_id": "old", "client_secret": "old"})
         used = []
-        self.d.sign_in = lambda client: used.append(client["client_id"]) or sys.exit("stop here")
+        self.d.sign_in_with_keys = lambda latest: used.append(self.d.load_client()["client_id"]) or sys.exit(1)
         self.d.eprint = lambda *args, **more: None
-        with mock.patch("builtins.input", side_effect=["oops", str(self.file("new.json", self.CLIENT)), ""]), \
-                mock.patch("sys.stdin.isatty", return_value=True), self.assertRaises(SystemExit):
+        with mock.patch("builtins.input", side_effect=["oops", str(self.file("new.json", self.CLIENT)), "", EOFError]), \
+                mock.patch("sys.stdin.isatty", return_value=True), self.assertRaises(EOFError):
             self.d.command_start(None)
         self.assertEqual(used, ["c"])
 
@@ -726,11 +766,11 @@ class NewComputer(Base):
         d.save_json(d.APP_DIR / "queue.json", [self.queued(self.big)])
         d.eprint = lambda *args, **more: None
         asked = []
-        d.sign_in = lambda client: asked.append(1) or sys.exit("stop here")
+        d.sign_in_with_keys = lambda latest: asked.append(1) or sys.exit(1)
         for status, expected in ((503, []), (400, [1])):
             d.post_form = lambda *args: (status, {}, b"{}")
-            with mock.patch("builtins.input", return_value=""), mock.patch("sys.stdin.isatty", return_value=True), \
-                    self.assertRaises(SystemExit):
+            with mock.patch("builtins.input", side_effect=["", EOFError]), mock.patch("sys.stdin.isatty", return_value=True), \
+                    self.assertRaises((SystemExit, EOFError)):
                 d.command_start(None)
             self.assertEqual(asked, expected)
         self.assertEqual(len(d.load_json(d.APP_DIR / "queue.json", [])), 1)
@@ -740,19 +780,227 @@ class NewComputer(Base):
         d.secure_dir()
         d.save_json(d.CONFIG_PATH, {"client_id": "c", "client_secret": "s"})
         d.eprint = lambda *args, **more: None
-        d.sign_in = lambda client: self.fail("no sign-in was asked for")
+        d.sign_in_with_keys = lambda latest: self.fail("no sign-in was asked for")
         opened = []
         d.Browser.run = lambda browser: opened.append((browser.organizing, browser.uploads_open))
-        with mock.patch("builtins.input", side_effect=["o"]), mock.patch("sys.stdin") as stdin, \
+        with mock.patch("builtins.input", side_effect=["Skip"]), mock.patch("sys.stdin") as stdin, \
                 mock.patch("termios.tcgetattr"), mock.patch("termios.tcsetattr"), mock.patch("tty.setcbreak"), \
                 mock.patch.object(d, "keep_awake"):
             stdin.isatty.return_value, stdin.fileno.return_value = True, 0
             d.command_start(None)
         self.assertEqual(opened, [(True, False)])
 
-    def test_enter_alone_skips_and_saves_nothing(self):
-        self.answers("  ")
+    def test_nobody_is_called_not_signed_in(self):
+        d, frames = self.d, []
+        d.secure_dir()
+        browser = d.Browser(None, "not signed in", None, d.Uploads(None))
+        browser.uploads_open, browser.organizing = False, True
+        d.screen = lambda lines: frames.append(lines[0])
+        browser.draw([])
+        self.assertNotIn("Signed in as", frames[0])
+        self.assertIn("Not signed in", frames[0])
+
+    def test_enter_alone_never_skips_and_skip_saves_nothing(self):
+        said = self.answers("", "  ", "SKIP")
+        self.assertEqual(said.count("into this window first, or type skip"), 2)
         self.assertFalse(self.d.CONFIG_PATH.exists())
+
+    def test_the_person_to_ask_comes_from_the_installer(self):
+        d = self.d
+        self.assertIn("ask the person who manages Drive Tunnel.", self.answers("skip"))
+        self.file("contact.txt", b"Sam Example, sam@x.test\n")
+        with mock.patch.object(d, "__file__", str(self.tmp / "drive_tunnel.py")):
+            self.assertEqual(d.contact(), "Sam Example, sam@x.test")
+
+    def test_sign_in_problems_say_what_to_do_and_can_be_tried_again(self):
+        d, said = self.d, []
+        d.secure_dir()
+        d.eprint = lambda text="", end="": said.append(text)
+        tries = [SystemExit(d.REFUSED), SystemExit(f"{d.OFFLINE}. Details: x"), None, SystemExit("Google didn't finish the sign-in. Try signing in again."),
+                 {"refresh_token": "r"}]
+
+        def attempt(latest):
+            result = tries.pop(0)
+            if isinstance(result, SystemExit):
+                raise result
+            return result
+
+        d.sign_in_with_keys, d.account_of = attempt, lambda token: "a@x.test"
+        with mock.patch("builtins.input", return_value=""):
+            self.assertEqual(d.sign_in_step(True), "a@x.test")
+        text = d.re.sub(r"\x1b\[[0-9;]*m", "", " ".join(said))
+        self.assertTrue(all(len(row) < 80 for row in d.re.sub(r"\x1b\[[0-9;]*m", "", "\n".join(said)).split("\n")))
+        for words in ("Step 2 of 3: Sign in", "That account can't use Drive Tunnel. Press Enter, then choose your work account.",
+                      "Can't reach Google. Check your internet connection, then press Enter to try again.",
+                      "Sign-in was cancelled. Press Enter to try again.",
+                      "Google didn't finish the sign-in. Press Enter to try again.", "\u2713 Signed in as a@x.test"):
+            self.assertIn(words, text)
+        self.assertEqual(d.load_json(d.TOKEN_PATH, {})["refresh_token"], "r")
+
+    def test_a_refused_connection_file_says_how_to_replace_it(self):
+        said = self.d.try_again("Google refused the sign-in. Ask the person who set up Drive Tunnel to check.")
+        self.assertIn("for a new connection file, then drag it in here", said)
+
+    def test_the_browser_is_not_opened_without_internet(self):
+        with mock.patch.object(self.d.webbrowser, "open") as opened, self.assertRaises(SystemExit) as stopped:
+            self.d.sign_in({"client_id": "c", "client_secret": "s"})
+        self.assertIn("Can't reach Google", str(stopped.exception))
+        opened.assert_not_called()
+
+    def test_after_30_seconds_nobody_is_told_they_were_refused(self):
+        d, said, clock = self.d, [], [0]
+        d.secure_dir()
+        d.save_json(d.CONFIG_PATH, {"client_id": "c", "client_secret": "s"})
+        d.eprint = lambda text="", end="": said.append(text)
+
+        def slow(client, pressed):
+            for clock[0] in (1, 31, 32):
+                self.assertEqual(pressed(), "")
+            return {"refresh_token": "r"}  # still waiting, and it still works
+
+        d.sign_in, d.waiting_key = slow, lambda keyboard: ""
+        with mock.patch("termios.tcgetattr"), mock.patch("termios.tcsetattr"), mock.patch("tty.setcbreak"), \
+                mock.patch("sys.stdin") as stdin, mock.patch.object(d.time, "monotonic", lambda: clock[0]):
+            stdin.fileno.return_value = 0
+            self.assertTrue(d.sign_in_with_keys(d.Latest()))
+        self.assertEqual(sum("Still signing in? Take your time." in line for line in said), 1)
+        self.assertNotIn("can't use Drive Tunnel", " ".join(said))
+
+    def test_opening_a_tab_after_skipping_asks_for_the_skipped_step(self):
+        d = self.d
+        d.secure_dir()
+        browser = d.Browser(None, "not signed in", None, d.Uploads(None))
+        browser.uploads_open, browser.organizing, asked = False, True, []
+        browser.finish_setup = lambda view: asked.append(1) and False
+        browser.show_tab("folders")
+        self.assertTrue(browser.organizing and asked)
+
+        def done(view):
+            view.uploads_open, view.setup, view.organizing = True, False, False
+            return True
+
+        browser.finish_setup = done
+        browser.show_tab("queue")
+        self.assertTrue(browser.ready and not browser.organizing)
+
+    def test_a_late_sign_in_starts_from_what_is_on_disk(self):
+        d = self.d
+        d.secure_dir()
+        d.save_json(d.APP_DIR / "queue.json", [self.queued(self.big)])  # an old install that never noted whose it was
+        d.save_json(d.TOKEN_PATH, {"refresh_token": "old"})
+        d.remember_destination({"drive_id": "t", "drive_name": "Old team", "folder_id": "t", "stack": [{"id": "t", "name": "Old team"}]})
+        uploads = d.Uploads(None)
+        browser = d.Browser(None, "not signed in", None, uploads)
+        self.assertEqual((len(uploads.items), len(browser.stack)), (1, 1))
+        d.revoke = lambda refresh: None
+        d.account_of = mock.Mock(side_effect=SystemExit("ended"))
+        d.keep_sign_in({"refresh_token": "new"}, "new@x.test")
+        browser.late_sign_in(object(), "new@x.test")
+        self.assertEqual((uploads.items, browser.stack, browser.setup), ([], [], True))
+
+    def test_a_late_sign_in_keeps_the_same_persons_work(self):
+        d = self.d
+        d.secure_dir()
+        d.use_account("a@x.test")
+        d.save_json(d.APP_DIR / "queue.json", [self.queued(self.big)])
+        d.remember_destination({"drive_id": "t", "drive_name": "Team", "folder_id": "t", "stack": [{"id": "t", "name": "Team"}]})
+        uploads = d.Uploads(None)
+        browser = d.Browser(None, "not signed in", None, uploads)
+        d.keep_sign_in({"refresh_token": "new"}, "a@x.test")
+        browser.late_sign_in(object(), "a@x.test")
+        self.assertEqual(([item["status"] for item in uploads.items], browser.location(), browser.setup), (["paused"], "Team", False))
+
+    def test_the_warning_matches_what_leaving_does(self):
+        warn = self.d.leaving_warning
+        self.assertIn("(3 unfinished)", warn(3, True))
+        self.assertIn("will keep finished uploads only", warn(3, True))
+        self.assertNotIn("Google Drive", warn(3, False))
+        self.assertIn("stays there", warn(0, True))
+        self.assertNotIn("unfinished", warn(0, True))
+        self.assertNotIn("Google Drive", warn(0, False))
+
+    def test_disks_macos_hides_are_not_offered(self):
+        d = self.d
+        listed = ("/dev/disk3s5 on /Volumes/Recovery (apfs, local, journaled, nobrowse)\n"
+                  "/dev/disk4s1 on /Volumes/My (old) SSD (exfat, local, nodev)\n")
+        with mock.patch.object(d.subprocess, "run", return_value=mock.Mock(stdout=listed)), \
+                mock.patch.object(d.sys, "platform", "darwin"):
+            self.assertEqual(d.system_disks(("a",)), {"/Volumes/Recovery"})
+
+    def test_waiting_for_the_browser_can_reopen_it_or_stop(self):
+        d, actions = self.d, ["", "again", "cancel"]
+        d.connection = lambda url, timeout: (mock.Mock(), "")
+        d.eprint = lambda *args, **more: None
+        with mock.patch.object(d.webbrowser, "open") as opened, mock.patch.object(d.HTTPServer, "handle_request"):
+            self.assertIsNone(d.sign_in({"client_id": "c", "client_secret": "s"}, lambda: actions.pop(0)))
+        self.assertEqual(opened.call_count, 2)
+        self.assertIn("select_account", opened.call_args[0][0])
+
+
+class ChoosingTheUploadFolder(Base):
+    def browser(self):
+        d = self.d
+        d.secure_dir()
+        browser = d.Browser(None, "a@x.test", mock.Mock(pending=[]), d.Uploads(None))
+        browser.setup, self.frames = True, []
+        d.screen = lambda lines: self.frames.append("\n".join(lines))
+        return browser
+
+    def test_step_three_ends_with_a_saved_folder(self):
+        d, browser = self.d, self.browser()
+        drives = [{"id": "t", "name": "Team", "mimeType": d.FOLDER_MIME}]
+        browser.draw(drives)
+        self.assertIn("Step 3 of 3: Choose your upload folder", self.frames[-1])
+        keys = lambda: d.re.sub(r"\x1b\[[0-9;]*m", "", self.frames[-1])
+        self.assertNotIn("U upload", keys())
+        self.assertIn("Q quit", keys())
+        browser.handle("key", "u", drives)
+        self.assertIn("Open a drive first.", browser.note)
+        self.assertTrue(browser.setup and not browser.ready)
+        browser.handle("key", "\n", drives)
+        browser.draw([])
+        self.assertIn('U upload to "Team"', keys())
+        browser.handle("key", "U", [])
+        browser.draw([])
+        self.assertEqual(keys().count("Team"), 1)
+        self.assertIn("You're all set", self.frames[-1])
+        self.assertEqual(self.frames[-1].count("You'll confirm"), 1)
+        self.assertEqual(d.saved_destination()["folder_id"], "t")
+        self.assertFalse(browser.setup)
+
+    def test_the_folder_u_uses_is_named_even_when_the_name_is_long(self):
+        d, browser = self.d, self.browser()
+        browser.stack = [{"id": "t", "name": "A folder with quite a long name in the team drive"}]
+        for browser.setup in (True, False):
+            browser.draw([])
+            text = d.re.sub(r"\x1b\[[0-9;]*m", "", self.frames[-1])
+            self.assertIn('U upload to "A folder with quite a l\u2026"', text)
+
+    def test_setup_fits_in_80_columns(self):
+        d, browser = self.d, self.browser()
+        browser.note = d.Toned("\u2713 Signed in as a@x.test", "green")
+        with mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((80, 24))):
+            browser.draw([])
+            browser.stack = [{"id": "t", "name": "Team"}]
+            browser.handle("key", "u", [])
+            browser.draw([])
+            browser.keyboard.next_action.return_value = ("key", "n")
+            browser.ask_to_share()
+        for row in "\n".join(self.frames).split("\n"):
+            self.assertLess(d.columns(d.re.sub(r"\x1b\[[0-9;]*m", "", row)), 80, row)
+
+    def test_the_uploads_list_question_waits_for_the_first_finished_upload(self):
+        d, browser = self.d, self.browser()
+        browser.uploads.auth, browser.setup, browser.ready = object(), False, True
+        asked = []
+        browser.ask_to_share = lambda: asked.append(1) or d.set_sharing(False)
+        browser.draw = lambda rows: None
+        browser.keyboard.wait.return_value = True
+        for status, expected in (("waiting", []), ("done", [1]), ("done", [1])):
+            browser.uploads.items = [self.queued(self.big, status=status)]
+            browser.keyboard.next.return_value = ("key", "q")
+            browser.run()
+            self.assertEqual(asked, expected)
 
 
 class Updates(Base):
@@ -806,7 +1054,10 @@ class PretendDrive:
             self.files[file_id] = {**body, "data": b"", "trashed": False}
             reply = {"id": file_id}
         elif method == "PATCH":
-            self.files[file_id]["data"] = d.json.dumps(body).encode()
+            if "trashed" in body:
+                self.files[file_id]["trashed"] = True
+            else:
+                self.files[file_id]["data"] = d.json.dumps(body).encode()
             reply = {"id": file_id}
         elif "q" in query:
             assert "'me' in owners" in query["q"][0]
@@ -1054,7 +1305,7 @@ class SeveralComputers(Base):
     def test_nothing_is_sent_without_a_yes(self):
         d, mini = self.d, self.computer("Mini")
         mini.items = [self.done("mine.zip")]
-        answers = ["n", "l", "n", "l", "y", "l"]
+        answers = ["n", "l", "n", "l", "y", "l", "n"]
 
         class Keys:
             def discard_keys(self):
@@ -1073,13 +1324,94 @@ class SeveralComputers(Base):
         self.assertIsNone(d.sharing(), "each account is asked for itself")
         self.sync(mini)
         browser.ask_to_share()
-        self.assertIn("your own My Drive", shown[-1])
+        self.assertIn("in your own Google Drive", shown[-1])
         self.sync(mini)
         self.assertEqual((d.sharing(), self.drive.files), (False, {}))
         for expected in ((False, 0), (True, 1), (False, 1)):  # turning it on needs a yes too; off does not
             browser.account_menu()
             self.sync(mini)
             self.assertEqual((d.sharing(), len(self.drive.files)), expected)
+
+    def test_turning_it_off_deletes_its_own_file_only_after_a_yes(self):
+        d, laptop, mini = self.d, self.computer("Laptop"), self.computer("Mini")
+        self.sync(laptop), self.sync(mini)
+        browser = d.Browser(self.drive, "a@x.test", mock.Mock(), mini)
+        d.screen = lambda lines: None
+        gone = lambda: [file["trashed"] for file in self.drive.files.values()]
+        for event, expected in ((("key", "x"), [False, False]), (("key", "Y"), [False, True])):
+            d.set_sharing(True)
+            browser.keyboard.next_action.return_value = event
+            browser.keyboard.idle.return_value = True
+            with mock.patch.object(d, "computer_id", return_value="Mini"):
+                browser.stop_sharing()
+            self.assertEqual((gone(), d.sharing()), (expected, False))
+
+    def test_turning_it_off_leaves_a_file_the_person_shared(self):
+        d, mini = self.d, self.computer("Mini")
+        self.sync(mini)
+        self.drive.files["f0"]["shared"] = True
+        self.sync(mini)
+        with mock.patch.object(d, "computer_id", return_value="Mini"):
+            self.assertEqual(mini.shared.discard(), (1, 0))
+            self.assertEqual([file["trashed"] for file in self.drive.files.values()], [False, True])
+            self.assertEqual(mini.shared.discard(), (0, 0))
+
+    def test_only_the_saved_file_in_use_is_deleted(self):
+        d, mini = self.d, self.computer("Mini")
+        self.sync(mini)
+        self.drive.files["f0"]["shared"] = True
+        self.sync(mini)  # starts a private one
+        self.drive.files["f0"]["shared"] = False
+        with mock.patch.object(d, "computer_id", return_value="Mini"):
+            self.assertEqual(mini.shared.discard(), (1, 1))
+        self.assertEqual([file["trashed"] for file in self.drive.files.values()], [False, True])
+
+    def test_turning_it_off_looks_through_every_page(self):
+        d, mini, trashed = self.d, self.computer("Mini"), []
+
+        def ask(url, method="GET", body=None):
+            if method == "PATCH":
+                return trashed.append(url)
+            if "pageToken=two" not in url:
+                return {"files": [], "nextPageToken": "two"}
+            return {"files": [{"id": "mine", "appProperties": {"computer": d.computer_id()}}]}
+
+        mini.shared.ask = ask
+        self.assertEqual(mini.shared.discard(), (1, 0))
+        self.assertIn("/files/mine", trashed[0])
+
+    def test_a_drop_or_quit_is_not_an_answer_about_sharing(self):
+        d, mini = self.d, self.computer("Mini")
+        d.screen = lambda lines: None
+        for event in (("drop", str(self.big)), ("key", "q")):
+            d.forget_work()
+            browser = d.Browser(self.drive, "a@x.test", mock.Mock(pending=[]), mini)
+            browser.keyboard.next_action.side_effect = [("key", "x"), event]
+            browser.ask_to_share()
+            self.assertEqual((d.sharing(), browser.keyboard.pending), (None, [event]))
+
+    def test_the_answers_are_visible_in_a_short_window(self):
+        d, mini, shown = self.d, self.computer("Mini"), []
+        d.screen = shown.append
+        browser = d.Browser(self.drive, "a@x.test", mock.Mock(), mini)
+        browser.keyboard.next_action.return_value = ("key", "n")
+        with mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((40, 10))):
+            browser.ask_to_share()
+            browser.stop_sharing()
+        for lines in shown:
+            self.assertTrue(any(line.startswith("Y  ") for line in lines[:4]), lines)
+
+    def test_the_answers_can_be_clicked_where_they_are_shown(self):
+        d, mini = self.d, self.computer("Mini")
+        browser, shown = d.Browser(self.drive, "a@x.test", mock.Mock(), mini), []
+        d.screen = shown.append
+        browser.keyboard.next_action.side_effect = [("click", "1;1"), ("key", "n")]
+        browser.ask_to_share()
+        row = next(n for n, line in enumerate(shown[-1], start=1) if line.startswith("Y  "))
+        for column, expected in ((1, True), (10, True), (12, False), (15, False), (60, False)):
+            browser.keyboard.next_action.side_effect = [("click", f"{column};{row}"), ("key", "n")]
+            browser.ask_to_share()
+            self.assertEqual(d.sharing(), expected, column)
 
     def test_turning_it_off_and_on_forgets_nothing(self):
         d, laptop, mini = self.d, self.computer("Laptop"), self.computer("Mini")
@@ -1450,6 +1782,36 @@ class QueueInAShortWindow(Base):
         self.assertEqual(len(self.uploads.items), 8)
 
 
+class FileGone(Base):
+    def test_why_an_upload_failed_is_never_cut_off(self):
+        d = self.d
+        d.secure_dir()
+        uploads = d.Uploads(None)
+        why = "Not found. Reconnect its drive and retry, or add it again if it moved."
+        rows = uploads.rows_for(self.queued("/disk/interview.mov", status="failed", detail=why), 76)
+        text = d.re.sub(r"\x1b\[[0-9;]*m", "", " ".join(rows))
+        self.assertIn(why, " ".join(text.split()))
+        self.assertIn("interview.mov", text)
+        self.assertTrue(all(d.columns(d.re.sub(r"\x1b\[[0-9;]*m", "", row)) <= 76 for row in rows))
+        long = self.queued(f"/disk/{'interview ' * 24}.mov", status="failed", detail=why)
+        rows = uploads.rows_for(long, 76)
+        self.assertIn(why, " ".join(d.re.sub(r"\x1b\[[0-9;]*m", "", " ".join(rows)).split()))
+        self.assertLessEqual(len(rows), 3)
+        self.assertEqual(len(uploads.rows_for(long, 76, short=True)), 1)
+
+    def test_a_file_that_disappears_is_named_in_plain_words(self):
+        d, frames = self.d, []
+        d.secure_dir()
+        browser = d.Browser(None, "a@x.test", mock.Mock(), d.Uploads(None))
+        browser.ready = True
+        browser.draw = mock.Mock(side_effect=FileNotFoundError(2, "No such file or directory", "/disk/interview.mov"))
+        browser.keyboard.next_action.return_value = ("key", "q")
+        d.screen = lambda lines: frames.append(" ".join(lines))
+        browser.run()
+        self.assertIn("Can't find interview.mov. Reconnect its drive", frames[-1])
+        self.assertNotIn("Errno", frames[-1])
+
+
 class Latest(Base):
     def test_the_one_that_just_finished_is_shown_even_if_it_is_first_in_the_queue(self):
         d = self.d
@@ -1605,6 +1967,18 @@ class OrganizeScreen(Base):
         browser.compress_highlighted()
         self.assertIn("Open a drive", browser.note)
 
+    def test_the_naming_steps_are_explained_until_they_are_added(self):
+        browser, frames = self.browser(), []
+        browser.keyboard = mock.Mock()
+        self.d.screen = lambda lines: frames.append(self.d.re.sub(r"\x1b\[[0-9;]*m", "", "\n".join(lines)))
+        browser.draw([])
+        self.assertIn("Add your naming steps", frames[-1])
+        self.assertNotIn("S organize", frames[-1])
+        self.rules()
+        browser.draw([])
+        self.assertNotIn("Add your naming steps", frames[-1])
+        self.assertIn("Which folder do you want to organize?", frames[-1])
+
     def test_s_organizes_the_highlighted_folder_and_everything_below(self):
         self.rules()
         disk = self.event()
@@ -1619,7 +1993,14 @@ class OrganizeScreen(Base):
         self.d.screen = lambda lines: frames.append("\n".join(lines))
         browser.trail = [disk]
         browser.draw([])
-        self.assertIn("organize this folder", frames[-1])
+        plain = lambda: self.d.re.sub(r"\x1b\[[0-9;]*m", "", frames[-1])
+        self.assertIn(f'S organize "{disk.name}"', plain())
+        browser.cursor = [row[1] for row in browser.listing()].index(first)
+        browser.draw([])
+        self.assertIn('S organize "Northstar 2024 Baycity', plain())
+        browser.cursor = [row[1] for row in browser.listing()].index(disk / "DiskSpeedTestTemp1")
+        browser.draw([])
+        self.assertNotIn("S organize", plain())
         browser.cursor = [row[1] for row in browser.listing()].index(first)
         browser.handle("key", "S", [])
         browser.draw([])

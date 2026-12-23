@@ -12,6 +12,7 @@ import argparse
 import base64
 import concurrent.futures
 import contextlib
+import functools
 import hashlib
 import http.client
 import json
@@ -37,7 +38,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 RELEASES = "https://github.com/bptn/drive-tunnel/releases/latest"
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -337,6 +338,18 @@ def secure_dir() -> None:
         raise SystemExit(f"Other people who use this computer can open {APP_DIR}. Make that folder private before you sign in.")
 
 
+NOT_THE_FILE = 'That isn\'t the connection file. Look for a name that starts with "client_secret", then drag it in.'
+
+
+def contact() -> str:
+    """Who to ask for help. The installer can carry a name; this public code does not."""
+    try:
+        text = Path(__file__).with_name("contact.txt").read_text().strip()
+    except (OSError, UnicodeError):
+        text = ""
+    return printable(text)[:120] or "the person who manages Drive Tunnel"
+
+
 def client_from_file(path: Path) -> dict:
     try:
         if not path.is_file() or path.stat().st_size > 100_000:  # a video dropped by mistake
@@ -348,7 +361,7 @@ def client_from_file(path: Path) -> dict:
             raise ValueError
         return client
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-        raise SystemExit("That isn't the right file. Use the Desktop client JSON file from Google Cloud.") from exc
+        raise SystemExit(NOT_THE_FILE) from exc
 
 
 def connect(path: Path) -> None:
@@ -404,14 +417,28 @@ def forget_work() -> None:
             save_json(CONFIG_PATH, kept)
 
 
+@functools.lru_cache(maxsize=1)
+def system_disks(_volumes: tuple) -> set:
+    """Disks macOS keeps out of the Finder, such as Recovery. Looked up again when a disk comes or goes."""
+    if sys.platform != "darwin":
+        return set()
+    try:
+        listed = subprocess.run(["/sbin/mount"], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    return {found.group(1) for line in listed.splitlines()
+            if (found := re.match(r".+? on (/Volumes/.+) \(([^()]*)\)$", line)) and "nobrowse" in found.group(2).split(", ")}
+
+
 def connected_disks() -> list:
     """External volumes. The internal disk is not offered as a click."""
     volumes = Path("/Volumes")
     if not volumes.is_dir():
         return []
-    found = []
-    for path in sorted(volumes.iterdir()):
-        if path.name.startswith(".") or path.name == "Macintosh HD":
+    found, names = [], sorted(volumes.iterdir())
+    hidden = system_disks(tuple(map(str, names)))
+    for path in names:
+        if path.name.startswith(".") or path.name == "Macintosh HD" or str(path) in hidden:
             continue
         try:
             if path.is_dir() and not path.is_symlink():
@@ -1476,8 +1503,25 @@ def pkce_pair() -> tuple[str, str]:
     return verifier, challenge
 
 
-def sign_in(client: dict, cancelled=lambda: False):
-    """Sign in through the browser. Returns the new token, or None if cancelled. Saves nothing."""
+OFFLINE = "Can't reach Google. Check your internet connection"
+CANCELLED = "Sign-in was cancelled."
+REFUSED = "That account can't use Drive Tunnel."
+WAITING = ("Finish signing in with your browser, then come back here.",
+           "Browser didn't open? Press Enter to try again. Press Esc to cancel.")
+
+
+def sign_in(client: dict, pressed=None):
+    """Sign in through the browser. Returns the new token, or None if cancelled. Saves nothing.
+
+    `pressed` says what the person did while waiting: "again" opens the browser once more, "cancel" stops.
+    """
+    try:  # without internet the browser would show an error and never come back
+        conn, _target = connection(TOKEN_URL, 10)
+        conn.close()
+        conn.connect()
+        conn.close()
+    except (OSError, http.client.HTTPException) as exc:
+        raise SystemExit(f"{OFFLINE}.") from exc
     verifier, challenge = pkce_pair()
     state = secrets.token_urlsafe(24)
 
@@ -1491,7 +1535,7 @@ def sign_in(client: dict, cancelled=lambda: False):
             self.server.oauth_code = query.get("code", [None])[0]
             self.server.oauth_state = query.get("state", [None])[0]
             self.server.oauth_error = query.get("error", [None])[0]
-            body = b"<html><body><p>You're signed in. You can close this tab and go back to Drive Tunnel.</p></body></html>"
+            body = b"<html><body><h1>You're signed in</h1><p>You can close this tab and go back to Drive Tunnel.</p></body></html>"
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -1517,20 +1561,25 @@ def sign_in(client: dict, cancelled=lambda: False):
     }
     url = f"{AUTH_URL}?{urllib.parse.urlencode(params)}"
     if not SINK:
-        eprint(tone("Opening your browser. Sign in with your work account.", "blue"))
+        if not pressed:  # otherwise the caller has said it, with the keys
+            eprint(tone(WAITING[0], "blue"))
     webbrowser.open(url)
     server.oauth_code = server.oauth_error = None
     server.timeout = 1
     deadline = time.time() + 300
     # Browsers also ask for things like /favicon.ico. Wait for the sign-in reply.
     while not (server.oauth_code or server.oauth_error) and time.time() < deadline:
-        if cancelled():
+        action = pressed() if pressed else ""
+        if action == "cancel":
             server.server_close()
             return None
+        if action == "again":
+            webbrowser.open(url)
+            deadline = time.time() + 300
         server.handle_request()
     server.server_close()
-    if getattr(server, "oauth_error", None):
-        raise SystemExit("Sign-in was cancelled.")
+    if server.oauth_error:
+        raise SystemExit(CANCELLED if server.oauth_error == "access_denied" else REFUSED)
     if getattr(server, "oauth_state", None) != state:
         raise SystemExit("Your sign-in couldn't be verified, so nothing was saved. Try signing in again.")
     code = getattr(server, "oauth_code", None)
@@ -1600,12 +1649,21 @@ def share_once(leaving: bool = False) -> None:
         pass  # the next full-screen visit does it
 
 
-def sign_out() -> None:
+def sign_out() -> str:
+    """Forget this account. Returns what could not be cleared, or "". The sign-in itself always goes first."""
     refresh = load_json(TOKEN_PATH, {}).get("refresh_token")
     if refresh:
         revoke(refresh)
+    with contextlib.suppress(OSError):  # a full disk must not keep anyone signed in
+        record_sent(0, flush=True)  # the count belongs to this account, by a code that does not name it
     TOKEN_PATH.unlink(missing_ok=True)
-    forget_work()
+    try:
+        forget_work()
+        with STATE_LOCK:
+            save_json(CONFIG_PATH, {key: value for key, value in load_config().items() if key != "account"})
+    except OSError:  # cleared when the next person signs in, before they see anything
+        return "Some settings couldn't be cleared. Free up some space on this Mac, then open Drive Tunnel again."
+    return ""
 
 
 def command_auth(args) -> None:
@@ -1626,8 +1684,11 @@ def command_auth(args) -> None:
 def command_logout(_args) -> None:
     lock = only_window()  # an open window would write the queue back
     share_once(leaving=True)  # its other computers should not go on showing uploads this one forgets
-    sign_out()
+    problem = sign_out()
     lock.close()
+    if problem:
+        eprint(tone(f"You're signed out. {problem}", "yellow"))
+        return
     eprint(tone("You're signed out. Your uploads list and upload folder choice are cleared. Giving this computer to someone else? Also remove Drive Tunnel at https://myaccount.google.com/permissions", "green"))
 
 
@@ -2062,13 +2123,7 @@ class Uploads:
     def __init__(self, auth: Auth):
         self.auth = auth
         self.path = APP_DIR / "queue.json"
-        self.items = load_json(self.path, [])
-        # Anything left from last time waits for a key press.
-        for item in self.items:
-            if item["status"] in ("waiting", "uploading"):
-                item["status"] = "paused"
-            if item.get("recheck") is True:  # from an unreleased version: no file names to go on
-                del item["recheck"]
+        self.items = self.saved()
         self.lock = threading.RLock()
         self.wake = threading.Event()
         self.current = None
@@ -2085,6 +2140,23 @@ class Uploads:
         self.changed: list = []  # Drive folders that gained files
         self.shared = SharedList(self)
         self.thread = threading.Thread(target=self.work, daemon=True)
+
+    def saved(self) -> list:
+        items = load_json(self.path, [])
+        # Anything left from last time waits for a key press.
+        for item in items:
+            if item["status"] in ("waiting", "uploading"):
+                item["status"] = "paused"
+            if item.get("recheck") is True:  # from an unreleased version: no file names to go on
+                del item["recheck"]
+        return items
+
+    def reload(self) -> None:
+        """After a late sign-in: only what the sign-in left on disk, never what was in memory before it."""
+        with self.lock:
+            self.clear()
+            self.items = self.saved()
+            self.shared.forget(fresh=not self.path.exists())
 
     def listed(self) -> list:
         """This computer's uploads, then the ones on the account's other computers."""
@@ -2413,17 +2485,20 @@ class Uploads:
             return "gray"
         return {"done": "green", "failed": "red", "paused": "yellow", "waiting": "gray", "uploading": "blue"}.get(item["status"], "")
 
-    def rows_for(self, item: dict, width: int) -> list:
-        """The item as screen rows. One that needs a choice wraps, so what to do is never cut off."""
+    def rows_for(self, item: dict, width: int, short: bool = False) -> list:
+        """The item as screen rows. One that needs a choice or failed wraps, so what to do is never cut off."""
+        whole_story = needs_choice(item) or (item["status"] == "failed" and not short)
         text, color = self.line(item), self.color_of(item)
         marker = f"  ({human(item['size'])})  "
         name, _, state = text.partition(marker)
-        if not needs_choice(item) and columns(text) > width and len(name) > 12:
+        if not whole_story and columns(text) > width and len(name) > 12:
             # Shorten the file name before the message: the message is what matters.
             keep = max(11, width - columns(marker + state) - 1)
             text = f"{clip(name, keep)}…{marker}{state}"
+        elif whole_story and not needs_choice(item) and columns(name) > max(24, width // 2):
+            text = f"{clip(name, max(24, width // 2) - 1)}\u2026{marker}{state}"  # the reason needs the room
         start = text.find(marker) + len(marker)
-        if not needs_choice(item) or item is self.current:
+        if not whole_story or item is self.current:
             text = clip(text, width)
             return [text[:start] + paint(text[start:], color)]
         # Non-breaking spaces keep the words to click together on one row.
@@ -2570,6 +2645,30 @@ class SharedList:
         self.show(list(others.values()))
         self.read_own = True  # last: from here on uploads may start, with the others' bytes counted
 
+    def discard(self) -> tuple:
+        """Move this computer's own file to the Drive trash: (how many were moved, how many older ones stay).
+
+        One that the person has shared is no longer the list in use, and stays.
+        """
+        found, page = [], ""
+        self.deadline = time.monotonic() + 30
+        params = {
+            "q": f"appProperties has {{ key='{self.MARK}' and value='uploads' }} and "
+                 f"appProperties has {{ key='computer' and value='{computer_id()}' }} and 'me' in owners and trashed = false",
+            "fields": "nextPageToken, files(id, shared, appProperties)", "spaces": "drive"}
+        while True:
+            reply = self.ask(f"{API}/files?{urllib.parse.urlencode({**params, **({'pageToken': page} if page else {})})}")
+            found += [file["id"] for file in reply.get("files", [])
+                      if file["appProperties"].get("computer") == computer_id() and not file.get("shared")]
+            page = reply.get("nextPageToken")
+            if not page:
+                break
+        if not found:
+            return 0, 0
+        file_id = self.file_id if self.file_id in found else found[0]  # the one in use, and only that one
+        self.ask(f"{API}/files/{file_id}?fields=id", "PATCH", {"trashed": True})
+        return 1, len(found) - 1
+
     def show(self, others: list) -> None:
         now, sent, listed = time.time(), {}, []
         with self.uploads.lock:
@@ -2713,6 +2812,15 @@ def needs_choice(item: dict) -> bool:
     return bool(item["status"] == "failed" and item.get("ask"))
 
 
+def leaving_warning(unfinished: int, shared: bool) -> str:
+    cleared = (f"uploads list ({unfinished} unfinished), upload folder choice and upload progress" if unfinished
+               else "uploads list and upload folder choice")
+    kept = "" if not shared else (" The list saved in your Google Drive will keep finished uploads only." if unfinished
+                                  else " The list saved in your Google Drive stays there.")
+    return (f"Signing out or switching to a different account clears your {cleared} from this Mac.{kept} "
+            "Your files aren't deleted.")
+
+
 def plural(number: int, word: str) -> str:
     return f"{number} {word}" if number == 1 else f"{number} {word}s"
 
@@ -2754,6 +2862,9 @@ class Browser:
         self.following = True  # the selection stays on what is uploading until the person moves it
         self.quit_asked = False
         self.signed_out = False
+        self.leftover = ""  # what signing out could not clear
+        self.setup = False  # True on step 3 of the first start: choosing the upload folder
+        self.welcome = False  # True once that is done, until the first upload is added
         self.update = ""  # a newer version, once GitHub has answered
         self.clicks: dict = {}  # screen row -> what a click there does
         self.searching = False  # True: every letter typed goes to the search
@@ -2761,12 +2872,7 @@ class Browser:
         self.remove_asked = None
         self.account = account
         self.keyboard = keyboard
-        dest = load_config().get("destination") or {}
-        self.stack = [dict(part) for part in dest.get("stack", [])]  # [] is the list of drives
-        if not self.stack and dest.get("folder_id"):  # saved by put/sync setup without a stack
-            self.stack = [{"id": dest["drive_id"], "name": dest["drive_name"]}]
-            if dest["folder_id"] != dest["drive_id"]:
-                self.stack.append({"id": dest["folder_id"], "name": dest.get("folder_path") or "folder"})
+        self.open_saved_folder()
         self.ready = False  # True shows the upload screen: drop area and queue
         self.organizing = False  # True shows the disk organizer: click or drop a drive
         self.result: list = []  # what the last rename or undo did; stays until another folder is chosen
@@ -2775,7 +2881,9 @@ class Browser:
         self.listed: tuple = ()  # the open folder and its rows, as last drawn
         self.sizes: dict = {}  # folder on that list: its size, or None if it can't be measured
         self.measuring: threading.Thread | None = None
+        self.finish_setup = lambda browser: False  # asks for the steps that were skipped; True once signed in
         self.uploads_open = True  # False until this computer has a Google sign-in
+        self.no_rules = False  # True until the naming steps file is added
         self.disk = None
         self.plan = None
         self.only: tuple = ()  # (name, identity) when one folder in `disk` was chosen, not all of them
@@ -2786,6 +2894,25 @@ class Browser:
         self.search = ""
         self.note = ""
         self.cache: dict = {}
+
+    def open_saved_folder(self) -> None:
+        dest = load_config().get("destination") or {}
+        self.stack = [dict(part) for part in dest.get("stack", [])]  # [] is the list of drives
+        if not self.stack and dest.get("folder_id"):  # saved by put/sync setup without a stack
+            self.stack = [{"id": dest["drive_id"], "name": dest["drive_name"]}]
+            if dest["folder_id"] != dest["drive_id"]:
+                self.stack.append({"id": dest["folder_id"], "name": dest.get("folder_path") or "folder"})
+
+    def late_sign_in(self, auth: Auth, account: str) -> None:
+        """Skipped steps are done. Whoever this is, start from what belongs to them on disk."""
+        self.uploads.reload()
+        self.uploads.auth = self.auth = auth
+        self.uploads.shared.started = time.monotonic()
+        self.open_saved_folder()
+        self.cache, self.search, self.index, self.chosen, self.drawn = {}, "", 0, 0, ()
+        self.account, self.uploads_open, self.organizing = account, True, False
+        self.setup = not load_config().get("destination")
+        self.note = Toned(f"\u2713 Signed in as {account}", "green")
 
     def location(self) -> str:
         return " / ".join(part["name"] for part in self.stack) or "Drives"
@@ -2803,14 +2930,14 @@ class Browser:
 
     def draw(self, rows: list) -> None:
         width, height = shutil.get_terminal_size()
-        who = f"Signed in as {self.account}"[: max(0, width - 15)]
+        who = (f"Signed in as {self.account}" if self.uploads_open else "Not signed in")[: max(0, width - 15)]
         news = f"  Version {self.update} is out: {RELEASES.removeprefix('https://')}" if self.update else ""
         room = width - 1 - len("DRIVE TUNNEL") - 2 - len(who)
         if len(news) > room:
             news = f"  Version {self.update} is out"
             news = news if len(news) <= room else ""
         gap = " " * max(2, width - 1 - len("DRIVE TUNNEL") - len(news) - len(who))
-        head = [f"\033[1mDRIVE TUNNEL\033[0m{paint(news, 'yellow') if news else ''}{gap}\033[36m{who}\033[0m"]
+        head = [f"\033[1mDRIVE TUNNEL\033[0m{paint(news, 'yellow') if news else ''}{gap}\033[1m{who}\033[0m"]
         self.clicks = {}
         head.append(self.tab_bar())
         if self.organizing:
@@ -2822,9 +2949,9 @@ class Browser:
 
     def show_tab(self, which: str) -> None:
         if which != "organize" and not self.uploads_open:
-            self.organizing, self.ready = True, False
-            self.note = "Uploads need a sign-in. You can organize a disk on this screen."
-            return
+            self.organizing, self.ready, self.typed = True, False, ""
+            if not self.finish_setup(self) or self.setup:  # skipped again, or the upload folder comes next
+                return
         self.organizing = which == "organize"
         self.ready = which == "queue"
         self.following = True
@@ -2883,7 +3010,8 @@ class Browser:
             chosen = dict(items[self.chosen]) if items else {}
             self.drawn = (self.chosen, chosen["id"], chosen.get("computer")) if items else ()
         below = [""]
-        detail = Toned(chosen["detail"], uploads.color_of(chosen)) if chosen and not chosen.get("ask") else ""
+        # A failed row says all of it already.
+        detail = Toned(chosen["detail"], uploads.color_of(chosen)) if chosen and chosen["status"] != "failed" else ""
         for message in (Toned(uploads.trouble, "red"), Toned(uploads.holding, "yellow"), detail,
                         Toned(uploads.shared.trouble, "gray"), self.note):
             if message:
@@ -2902,10 +3030,15 @@ class Browser:
         typed = [f"Received: {self.typed[-width:]}", "Press Enter to continue, or Esc to clear."] if self.typed else []
         vscode = os.environ.get("TERM_PROGRAM") == "vscode"
         lines = head + [""]
+        if self.stack and self.welcome:
+            lines += ["\033[1mYou're all set\033[0m", *wrap(
+                "Drag files or folders into this window to upload them. You'll confirm before anything uploads.",
+                min(79, width - 1)), ""]
         if self.stack:
             lines += ["Files will upload to:", f"  \033[1;36m{self.location()}\033[0m"]
             lines += ["\033[1;7m  DRAG FILES OR FOLDERS HERE, OR PRESS O TO BROWSE  \033[0m"[: width + 11]]
-            lines.append(paint("You'll confirm before anything uploads.", "gray"))
+            if not self.welcome:
+                lines.append(paint("You'll confirm before anything uploads.", "gray"))
         else:
             lines.append("To add files, press Esc and open a drive.")
         if vscode:
@@ -2959,8 +3092,7 @@ class Browser:
         except SystemExit as exc:
             rules = None
             self.note = str(exc)
-        if rules is None:
-            lines.append("Drop your naming-steps text file here once. It stays on this computer.")
+        self.no_rules = rules is None
         if not (self.disk and self.plan is not None):
             self.draw_places(lines, width, height)
             return
@@ -3085,8 +3217,16 @@ class Browser:
         self.listed = (list(self.trail), rows)
         if self.trail:
             self.measure_folders([path for label, path, _plan_it in rows if label.endswith("/")])
-        lines.append(clip(printable(" / ".join(path.name for path in self.trail)), width)
-                     if self.trail else "Choose what to organize:")
+        if self.no_rules and not self.trail:
+            text_width = min(79, width - 1)
+            lines += ["\033[1mAdd your naming steps\033[0m", *wrap(
+                "Drag your naming steps file into this window. It's a text file that tells Drive Tunnel how to name "
+                "your folders. You only need to add it once, and it stays on this Mac.", text_width), "",
+                *wrap(f"Don't have it? Ask {contact()}.", text_width), "",
+                "Without it, you can still open a folder and compress it:"]
+        else:
+            lines.append(clip(printable(" / ".join(path.name for path in self.trail)), width)
+                         if self.trail else "\033[1mWhich folder do you want to organize?\033[0m")
         below = []
         if self.result:
             below = ["", paint(clip(printable(self.result[0]), width), "green" if self.result[0].startswith("Done") else "yellow")]
@@ -3094,15 +3234,18 @@ class Browser:
         if self.typed:
             below.append(printable(f"Received: {self.typed}")[:width])
         if self.note:
-            below += painted(self.note, width - 1)
+            below += ["", *painted(self.note, width - 1)]
         below.append("")
-        keys = [("\u2191\u2193", "move"), ("S", "organize this folder"), ("Enter", "open"), ("\u2190", "back"),
-                ("O", "Finder window")]
+        self.cursor = max(0, min(self.cursor, len(rows) - 1))
+        keys = [("\u2191\u2193", "move"), ("Enter", "open"), ("\u2190", "back"), ("O", "Finder window")]
+        if rows and not self.no_rules:
+            label, chosen, plan_it = rows[self.cursor]
+            if plan_it or not self.trail or label.endswith("/"):
+                keys.insert(1, ("S", f"organize {named(chosen.name)}"))
         if self.trail:
             keys.append(("C", "compress"))
         below += legend([*keys, ("Tab", "folders"), ("Q", "quit")], width)
         room = max(3, height - len(lines) - len(below))
-        self.cursor = max(0, min(self.cursor, len(rows) - 1))
         start = max(0, min(self.cursor - room // 2, len(rows) - room))
         most = max((columns(printable(label)) for label, _path, plan_it in rows if not plan_it), default=0)
         name_width = max(1, min(most, width - 16))  # sizes line up beside the names
@@ -3195,7 +3338,7 @@ class Browser:
         if rules is None:
             self.disk, self.plan = path, None
             self.only = (only.name, organize.identity(only)) if only else ()
-            self.note = "Drop the naming-steps text file first. Then drop the drive again."
+            self.note = Toned("Add your naming steps file first. Then choose the folder again.", "yellow")
             return
         if not keep_note:
             self.result = []
@@ -3228,10 +3371,10 @@ class Browser:
             self.note = str(exc)[:180]
             return
         if not rules.get("events"):
-            self.note = "That file has no event list."
+            self.note = Toned("That isn't a naming steps file: it has no list of events.", "red")
             return
         save_organize_rules(rules)
-        self.note = "Word list saved on this computer."
+        self.note = Toned("\u2713 Naming steps added", "green")
         if self.disk:
             self.use_disk(self.disk, only=Path(self.disk) / self.only[0] if self.only else None)
 
@@ -3247,7 +3390,7 @@ class Browser:
                 # A drag arrives as a real path. Anything else must not stick and block quit.
                 if not self.typed.lstrip().startswith(("/", "~", "'", '"')):
                     self.typed = ""
-                    self.note = "Drop a folder, or the naming-steps text file."
+                    self.note = "Drag in a folder, or your naming steps file."
             return True
         self.typed = ""
         texts = [path for path in paths if path.is_file() and path.suffix.lower() in {".txt", ".json"}]
@@ -3257,36 +3400,84 @@ class Browser:
         if folders:
             self.use_disk(folders[0])
         elif not texts:
-            self.note = "Drop a folder, or the naming-steps text file."
+            self.note = "Drag in a folder, or your naming steps file."
         return True
 
     def ask_to_share(self) -> None:
         """Once for each account: nothing about their uploads goes to Drive before a yes."""
-        yes = self.yes_no("Show your uploads on all your computers?", (
-            "Drive Tunnel would keep your uploads list and daily total in a small file in your own My Drive: names, "
-            "sizes, folders, results and this computer's name. Only you can see it.", "",
-            "Say yes on each computer. You can change this later: press S on UPLOADS."))
+        question = ("Use Drive Tunnel on more than one Mac?", (
+            "You can see the same uploads list on all of them. Drive Tunnel will save it in a small file in your "
+            "own Google Drive.", "",
+            "The file has your file and folder names, sizes, upload results, daily total and this Mac's name. "
+            "Drive Tunnel won't share it with anyone."), "turn on", "not now",
+            "You'll need to turn this on for each Mac. To change it later, press S on the UPLOADS tab.")
+        answer = ""
+        while not answer:
+            answer, event = self.choose(*question)
+            if not answer and (event[0] in ("drop", "piece") or event[1] in ("q", "Q", "QUIT")):
+                self.keyboard.pending.insert(0, event)  # not about this question: act on it, and ask again later
+                return
+        yes = answer == "y"
         set_sharing(yes)
         self.uploads.shared.started = time.monotonic()  # the wait for the others' counts starts now
         self.uploads.shared.wake.set()
+        self.note = (Toned("\u2713 On for this Mac. On your other Macs, press S then L on the UPLOADS tab.", "green") if yes else
+                     Toned("OK, your uploads list stays on this Mac only.", "gray"))
 
-    def yes_no(self, title: str, more: tuple = ()) -> bool:
-        width = max(20, shutil.get_terminal_size().columns - 1)
-        lines = [printable(title)[:width], "", "Y  Yes", "N  No"]
-        screen([*lines, "", *(row for text in more for row in (wrap(text, width) or [""]))])
+    def stop_sharing(self) -> None:
+        set_sharing(False)
+        delete = self.yes_no("Off for this Mac. Delete its saved file too?", (
+            "The file in your Google Drive holds this Mac's uploads list. Deleting it moves it to your Drive trash. "
+            "Your uploaded files stay where they are.",), "delete it", "keep it")
+        self.note = Toned("Off for this Mac. The saved file is still in your Google Drive.", "green")
+        if delete:
+            try:
+                moved, older = self.uploads.shared.discard()
+                text = "The saved file is in your Google Drive trash." if moved else "There was no saved file to delete."
+                if older:
+                    text += ' An older one is still there. To find it, search your Drive for "Drive Tunnel uploads".'
+                self.note = Toned(f"Off for this Mac. {text}", "green")
+            except (SystemExit, OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError):
+                self.note = Toned('Off for this Mac, but the file couldn\'t be deleted. Look for "Drive Tunnel uploads" in your Google Drive.', "red")
+
+    def yes_no(self, title: str, more: tuple = (), yes: str = "Yes", no: str = "No", after: str = "") -> bool:
+        return self.choose(title, more, yes, no, after)[0] == "y"
+
+    def choose(self, title: str, more: tuple, yes: str, no: str, after: str = "") -> tuple:
+        """("y" or "n", the event), or "" when the event answers nothing.
+
+        Plain answers come first, on rows of their own. With words of their own, they come after the
+        explanation, unless the window is too short to show them there.
+        """
+        columns_, height = shutil.get_terminal_size()
+        width = max(20, min(80, columns_) - 1)
+        told = [row for text in more for row in (wrap(text, width) or [""])]
+        if yes == "Yes":
+            lines = [printable(title)[:width], "", "Y  Yes", "N  No", "", *told]
+            spots = {3: [(1, 6, "y")], 4: [(1, 5, "n")]}
+        else:
+            answers = f"Y  {yes}    N  {no}"
+            head = [f"\033[1m{row}\033[0m" for row in wrap(title, width)]
+            lines = [*head, *told, "", answers, "", *wrap(after, width)]
+            if len(lines) >= height:
+                lines = [*head, answers, *told, *wrap(after, width)]
+            split = answers.index("    N  ")
+            spots = {lines.index(answers) + 1: [(1, split, "y"), (split + 5, len(answers), "n")]}
+        screen(lines)
         self.keyboard.discard_keys()
-        kind, value = self.keyboard.next_action()
-        clicked = kind == "click"
-        if clicked:
+        event = kind, value = self.keyboard.next_action()
+        if kind == "click":
             try:
                 column, row = (int(part) for part in value.split(";"))
             except ValueError:
-                return False
-            value = {3: "y", 4: "n"}.get(row, "")
-            if not value or column > len(lines[row - 1]):  # blank space beside the word is not an answer
-                return False
-            kind = "key"
-        return kind == "key" and value in ("y", "Y") and (clicked or self.keyboard.idle(0.1))
+                return "", event
+            # blank space beside the words is not an answer
+            return next((key for start, end, key in spots.get(row, []) if start <= column <= end), ""), event
+        if kind != "key" or value not in ("y", "Y", "n", "N", "ESC"):
+            return "", event
+        if value in ("y", "Y"):
+            return ("y" if self.keyboard.idle(0.1) else ""), event
+        return "n", event
 
     def organize_apply(self) -> None:
         if not self.disk or not self.plan:
@@ -3515,6 +3706,14 @@ class Browser:
 
     def draw_folders(self, head: list, rows: list, width: int, height: int) -> None:
         uploads = self.uploads
+        if self.setup:
+            head = head + [*(painted(self.note, width - 1) if self.note else [""]), "",
+                           "\033[1mStep 3 of 3: Choose your upload folder\033[0m",
+                           *wrap("Where in Google Drive should your files go? You can change this any time.", min(79, width - 1)), ""]
+            below = ["", *legend([("\u2191\u2193", "move"), ("Enter", "open"), ("\u2190", "back"),
+                                  *([("U", f"upload to {named(self.stack[-1]['name'])}")] if self.stack else []), ("Q", "quit")], width)]
+            self.draw_drive_rows(head, rows, below, {}, width, height)
+            return
         below = ["", paint_counts(uploads.summary()[:width])]
         asking_rows: dict = {}
         with uploads.lock:  # what is running and how the latest ones went, without leaving this screen
@@ -3524,7 +3723,7 @@ class Browser:
                 key=lambda item: item.get("ended_at", 0),
             )
             for item in running + ended[-4:]:
-                for label in uploads.rows_for(item, width - 2):
+                for label in uploads.rows_for(item, width - 2, short=height < 36):
                     if needs_choice(item):
                         asking_rows[len(below)] = item
                     below.append(f"  {label}")
@@ -3535,12 +3734,15 @@ class Browser:
             below += painted(self.note, width - 1)
         keys = [("\u2191\u2193", "move"), ("\u2192/Enter", "open"), ("\u2190/Esc", "back"), ("/", "search")]
         if self.stack:
-            below.append("\033[1mDrag files in to upload them here, or press U.\033[0m")
-            keys.append(("U", "upload here"))
+            here = named(self.stack[-1]["name"])
+            below.append(f"\033[1mDrag files in to upload them to {here}, or press U.\033[0m")
+            keys.append(("U", f"upload to {here}"))
         else:
             below.append("Open a drive, then drag your files in.")
         below += legend(keys + [("Tab", "uploads & account"), ("Q", "quit")], width)
+        self.draw_drive_rows(head, rows, below, asking_rows, width, height)
 
+    def draw_drive_rows(self, head: list, rows: list, below: list, asking_rows: dict, width: int, height: int) -> None:
         window = max(3, height - len(below) - len(head) - 2)
         start = max(0, min(self.index - window // 2, len(rows) - window))
         lines = head + [f"\033[1;36m{self.location()}\033[0m"]
@@ -3735,12 +3937,12 @@ class Browser:
             unfinished = sum(item["status"] != "done" for item in uploads.items)
         try:
             screen(
-                [f"Signed in as \033[1;36m{self.account}\033[0m", "",
+                [f"\033[1mSigned in as {self.account}\033[0m", "",
                  "S  switch accounts", "O  sign out and quit",
-                 f"L  show your uploads on all your computers (now {'on' if sharing() else 'off'})",
+                 f"L  {'stop using' if sharing() else 'use'} one uploads list on all your Macs",
                  "N  stay signed in", "",
                  *painted(Toned(
-                     f"Signing out or switching to a different account clears your uploads list ({unfinished} unfinished), your upload folder choice and any upload progress. Your files on this computer and in Drive aren't deleted.", "yellow"),
+                     leaving_warning(unfinished, bool(sharing())), "yellow"),
                      shutil.get_terminal_size().columns - 1,
                  )]
             )
@@ -3751,21 +3953,21 @@ class Browser:
                 return
             if value == "l":
                 if sharing():
-                    set_sharing(False)
+                    self.stop_sharing()
                 else:
                     self.ask_to_share()
                 uploads.shared.forget(fresh=uploads.shared.fresh)
                 uploads.shared.wake.set()
-                self.note = Toned("On. Your other computers will show these uploads." if sharing() else
-                                  "Off. You can delete the \"Drive Tunnel uploads\" files in your My Drive.", "green")
                 return
             if value == "o":
                 screen([paint("Signing out...", "blue")])
                 uploads.shared.sync(leaving=True)
-                sign_out()
-                uploads.auth = None
-                uploads.clear()
-                self.signed_out = True
+                try:
+                    self.leftover = sign_out()
+                finally:  # whatever happens, this window is signed out too
+                    if not TOKEN_PATH.exists():
+                        uploads.auth, self.auth, self.signed_out = None, None, True
+                        uploads.clear()
                 return
             self.switch_account()
         finally:
@@ -3773,14 +3975,10 @@ class Browser:
             uploads.wake.set()
 
     def switch_account(self) -> None:
-        screen(["Choose an account in your browser.", "", paint("Press Esc to cancel.", "gray")])
+        screen([WAITING[0], "", paint(WAITING[1], "gray")])
         self.keyboard.discard_keys()
-
-        def cancelled() -> bool:
-            return self.keyboard.wait(0) and self.keyboard.next()[1] in ("ESC", "q", "Q", "QUIT")
-
         try:
-            token = sign_in(load_client(), cancelled)
+            token = sign_in(load_client(), lambda: waiting_key(self.keyboard))
             if not token:
                 self.note = Toned(f"Cancelled. You're still signed in as {self.account}.", "gray")
                 return
@@ -3836,7 +4034,7 @@ class Browser:
             elif value in ("n", "N", "ESC", "q", "Q", "QUIT"):
                 return False
 
-    def enqueue(self, paths: list) -> None:
+    def use_this_folder(self) -> None:
         folder = self.stack[-1]
         # Saved so put and sync use the same folder, and the next launch opens here.
         remember_destination(
@@ -3848,7 +4046,11 @@ class Browser:
                 "stack": self.stack,
             }
         )
-        added = self.uploads.add(paths, folder["id"], self.location())
+        self.setup = self.welcome = False
+
+    def enqueue(self, paths: list) -> None:
+        self.use_this_folder()
+        added = self.uploads.add(paths, self.stack[-1]["id"], self.location())
         self.note = (Toned(f"Added {added} to your uploads. You can keep adding more.", "green") if added
                      else Toned("Already in your uploads.", "gray"))
 
@@ -3977,8 +4179,14 @@ class Browser:
                     self.ready = True
                     return self.collect(value, rows)
                 return True
-        if value in ("u", "U") and not self.searching and self.stack:
+        if value in ("u", "U") and not self.searching:
+            if not self.stack:
+                self.note = Toned("Open a drive first.", "yellow")
+                return True
             self.ready = True
+            if self.setup:
+                self.use_this_folder()
+                self.welcome = True  # that screen says where files will go
             return True
         if value == "UP":
             self.index = max(0, self.index - 1)
@@ -4034,8 +4242,11 @@ class Browser:
     def run(self) -> None:
         while True:
             try:
-                if self.uploads.auth and sharing() is None:
-                    self.ask_to_share()
+                if self.uploads.auth and sharing() is None and not (self.typed or self.searching) and self.keyboard.idle(0):
+                    with self.uploads.lock:  # asked once there is something to show, not during setup
+                        first_done = any(item["status"] == "done" for item in self.uploads.items)
+                    if first_done:
+                        self.ask_to_share()
                 while self.uploads.changed:  # show what has just arrived in Drive
                     self.cache.pop(self.uploads.changed.pop(), None)
                 rows = [] if self.ready or self.organizing else self.rows()
@@ -4051,7 +4262,10 @@ class Browser:
                     # The saved folder was moved or deleted since last time.
                     self.stack, self.index, self.note, self.ready = [], 0, scrub(str(exc)), False
                     continue
-                message = painted(Toned(scrub(str(exc)), "red"), shutil.get_terminal_size().columns - 1)
+                problem = scrub(str(exc))
+                if isinstance(exc, FileNotFoundError) and exc.filename:  # deleted, or its drive was unplugged
+                    problem = f"Can't find {printable(Path(str(exc.filename)).name)}. Reconnect its drive, then drag it in again."
+                message = painted(Toned(problem, "red"), shutil.get_terminal_size().columns - 1)
                 screen([*message, "", paint("Press any key to try again, ← to go back, or Q to quit.", "red")])
                 _kind, value = self.keyboard.next_action()
                 if value in ("q", "Q", "QUIT"):
@@ -4066,15 +4280,21 @@ def underline(label: str, words: str) -> str:
     return label.replace(words, f"\033[4m{words}\033[24m", 1) if words else label
 
 
+def named(name: str) -> str:
+    """A folder's name in quotes, short enough for the key list."""
+    name = printable(name)
+    return f'"{name}"' if columns(name) <= 24 else f'"{clip(name, 23)}\u2026"'
+
+
 def legend(keys: list, width: int) -> list:
     """The key list at the bottom, wrapped so none of it is cut off."""
     lines, used = [""], 0
     for key, action in keys:
-        length = len(key) + len(action) + 4
+        length = columns(key) + columns(action) + 4
         if used and used + length > width:
             lines.append("")
             used = 0
-        lines[-1] += paint(f"\033[1m{key}\033[22m {action}", "gray") + "\033[22m   "
+        lines[-1] += f"\033[1m{key}\033[22m " + paint(action, "gray") + "   "
         used += length
     return lines
 
@@ -4104,34 +4324,159 @@ def upload_dropped(
     return "uploaded" if counts["uploaded"] else "skipped"
 
 
-def first_time() -> None:
-    """Ask for the connection file, so a new computer needs no commands."""
-    eprint("\033[1mWelcome to Drive Tunnel\033[0m\n")
-    eprint("To upload to Google Drive, you need the connection file from the person who set up")
-    eprint("Drive Tunnel. Its name usually starts with client_secret.\n")
+def say_wrapped(text: str, color: str = "") -> int:
+    """For the plain window before the full-screen view. A terminal would cut a word in two. Returns the rows used."""
+    rows = wrap(text, max(20, min(79, shutil.get_terminal_size().columns - 1)))
+    for row in rows:
+        eprint(tone(row, color) if color else row)
+    return len(rows)
+
+
+class Latest:
+    """The bottom of a setup step: only the latest message, then what the person types."""
+
+    def __init__(self):
+        self.rows = 0
+
+    def say(self, text: str, color: str) -> None:
+        self.rows += say_wrapped(text, color)
+
+    def ask(self) -> str:
+        text = input("> ")
+        self.rows += 1 + max(0, columns(text) + 1) // max(1, shutil.get_terminal_size().columns)
+        self.clear()
+        return text.strip()
+
+    def clear(self) -> None:
+        if self.rows and sys.stderr.isatty():
+            eprint(f"\033[{self.rows}A\r\033[J", end="")
+        self.rows = 0
+
+
+def first_time() -> bool:
+    """Step 1: ask for the connection file, so a new computer needs no commands. False if skipped."""
+    eprint("\033[1mLet's get you set up\033[0m\nThere are three short steps.\n")
+    eprint("\033[1mStep 1 of 3: Add your connection file\033[0m")
+    say_wrapped("This file links Drive Tunnel to your company's Google Drive. You only need to add it once.")
+    eprint("\nDrag the file into this window, then press Enter.\n")
+    say_wrapped("It's probably in your Downloads folder, and its name usually starts with "
+                f'"client_secret". Keep it private. If you don\'t have it, ask {contact()}.')
+    eprint("\nOnly organizing folders today? Type \033[1mskip\033[0m, then press Enter.\n")
+    latest = Latest()
     while True:
-        text = input("Drag that file into this window, then press Enter.\nTo only organize folders for now, just press Enter. ")
-        if not text.strip():
-            return
-        if dropped_connection(text):
-            return
+        text = latest.ask()
+        if text.lower() == "skip":
+            return False
+        if not text:  # people press Enter before dragging: that is not a choice to skip
+            latest.say("Drag your connection file into this window first, or type skip.", "yellow")
+        elif problem := dropped_connection(text):
+            latest.say(problem, "red")
+        else:
+            eprint(tone("\u2713 Connection file added\n", "green"))
+            return True
 
 
-def dropped_connection(text: str) -> bool:
-    """Save a connection file dragged into the window, or say what is wrong with it."""
+def dropped_connection(text: str) -> str:
+    """Save a connection file dragged into the window. Returns what is wrong with it, or ""."""
     try:
-        try:
-            paths = dropped_paths(text)
-        except (OSError, ValueError, RuntimeError):  # typed text that can't be a path
-            paths = []
-        if len(paths) != 1:
-            raise SystemExit("That isn't one file. Drag in only the connection file.")
+        paths = dropped_paths(text)
+    except (OSError, ValueError, RuntimeError):  # typed text that can't be a path
+        paths = []
+    if len(paths) != 1:
+        return NOT_THE_FILE
+    try:
         connect(paths[0])
     except SystemExit as exc:
-        eprint(tone(f"\n{exc}\n", "red"))
-        return False
-    eprint(tone("\nConnected. Once you're signed in, you can delete that file from this computer.\n", "green"))
-    return True
+        return str(exc)
+    return ""
+
+
+def sign_in_step(numbered: bool) -> str:
+    """Step 2: sign in, as many tries as it takes. Returns the account, or "" if skipped."""
+    eprint(f"\033[1m{'Step 2 of 3: ' if numbered else ''}Sign in\033[0m")
+    eprint("Press Enter to open your browser, then choose your \033[1mwork\033[0m account.")
+    eprint("\nOnly organizing folders today? Type \033[1mskip\033[0m, then press Enter.\n")
+    latest = Latest()
+    while True:
+        text = latest.ask()
+        if text.lower() == "skip":
+            return ""
+        if text:  # a new connection file, when Google refuses the old one
+            problem = dropped_connection(text)
+            latest.say(problem or "\u2713 Connection file added. Press Enter to sign in.", "red" if problem else "green")
+            continue
+        try:
+            token = sign_in_with_keys(latest)
+            email = account_of(token) if token else ""
+            latest.clear()  # first, so that a warning from the next step stays on screen
+            if token:
+                keep_sign_in(token, email)
+        except SystemExit as exc:
+            latest.clear()
+            cancelled = str(exc) == CANCELLED  # the person's own choice: nothing went wrong
+            latest.say(try_again(str(exc)), "gray" if cancelled else "red")
+            continue
+        latest.clear()
+        if token:
+            eprint(tone(f"\u2713 Signed in as {email}", "green"))
+            return email
+        latest.say(try_again(CANCELLED), "gray")
+
+
+def try_again(problem: str) -> str:
+    """What went wrong, and that Enter tries again."""
+    if problem.startswith(OFFLINE):
+        return f"{OFFLINE}, then press Enter to try again."
+    if problem == REFUSED:
+        return f"{REFUSED} Press Enter, then choose your work account."
+    if problem.startswith("Google refused the sign-in."):
+        return ("Google refused the sign-in. Press Enter to try again. "
+                f"If it keeps happening, ask {contact()} for a new connection file, then drag it in here.")
+    return f"{problem.replace(' Try signing in again.', '')} Press Enter to try again."
+
+
+def sign_in_with_keys(latest: Latest):
+    """Sign in from the plain window, where Enter opens the browser again and Esc cancels."""
+    import termios
+    import tty
+    fd = sys.stdin.fileno()
+    keyboard, saved = Keyboard(fd), termios.tcgetattr(fd)
+    started, told = time.monotonic(), False
+    for line in WAITING:
+        latest.say(line, "blue")
+
+    def pressed() -> str:
+        nonlocal told
+        if not told and time.monotonic() - started > 30:
+            told = True  # Google shows a blocked account in the browser and never tells Drive Tunnel
+            latest.say("Still signing in? Take your time.", "yellow")
+            latest.say("If Google says your account is blocked, press Enter and choose your work account.", "yellow")
+        return waiting_key(keyboard)
+
+    try:
+        tty.setcbreak(fd)
+        return sign_in(load_client(), pressed)
+    finally:
+        termios.tcsetattr(fd, termios.TCSAFLUSH, saved)  # keys pressed meanwhile answer nothing later
+
+
+def waiting_key(keyboard) -> str:
+    if not keyboard.wait(0):
+        return ""
+    value = keyboard.next()[1]
+    return "again" if value in ("\n", "\r") else "cancel" if value in ("ESC", "q", "Q", "QUIT") else ""
+
+
+def set_up() -> tuple:
+    """Steps 1 and 2, from the first unfinished one: (sign-in, account, ""), or (None, ..., what skipping means)."""
+    numbered = not load_config().get("destination")  # someone signing back in is not setting up
+    skipped = "Skipped for now. You can organize folders. To upload, open the FOLDERS tab and "
+    if "client_id" not in load_config() and not first_time():
+        return None, "not signed in", skipped + "add your connection file."
+    account = sign_in_step(numbered)
+    if not account:
+        return None, "not signed in", skipped + "sign in."
+    return Auth(), account, ""
 
 
 def newer_version() -> str:
@@ -4156,7 +4501,7 @@ def command_start(_args, ready: bool = False) -> None:
     if not sys.stdin.isatty():
         raise SystemExit("The full-screen view needs a terminal window. Use the put or sync command instead.")
     lock = only_window()
-    organizing, auth, account = False, None, "not signed in"
+    auth, account = None, "not signed in"
     if load_json(TOKEN_PATH, {}).get("refresh_token"):
         try:
             auth = Auth()
@@ -4165,24 +4510,10 @@ def command_start(_args, ready: bool = False) -> None:
         except SignInEnded:
             auth = None
             eprint(tone("Google ended your last sign-in. Your uploads list is still here.\n", "yellow"))
+    skipped = ""
     if not auth:
-        if "client_id" not in load_config():
-            first_time()
-        organizing = "client_id" not in load_config()
-        if not organizing:
-            eprint("To only organize folders for now, type O and press Enter.")
-            eprint("If Google refuses the sign-in, ask for a new connection file and drag it in here.")
-            while text := input("Sign in to continue. Press Enter to open your browser, or Ctrl-C to quit. ").strip():
-                if text.upper() == "O":
-                    organizing = True
-                    break
-                dropped_connection(text)
-        if not organizing:  # organizing a disk does not need Google; uploads stay closed
-            token = sign_in(load_client())
-            keep_sign_in(token, account_of(token))
-            auth = Auth()
-            account = signed_in_email(auth)
-            use_account(account)
+        auth, account, skipped = set_up()
+    organizing = bool(skipped)  # organizing a disk does not need Google; uploads stay closed
     keep_awake()
 
     fd = sys.stdin.fileno()
@@ -4197,11 +4528,37 @@ def command_start(_args, ready: bool = False) -> None:
     if os.environ.get("DRIVE_TUNNEL_APP"):  # the installed app; a git copy is updated with git
         threading.Thread(target=lambda: setattr(browser, "update", newer_version()), daemon=True).start()
     if organizing:
-        browser.note = "Choose a folder to organize. Uploads need a sign-in."
+        browser.note = Toned(skipped, "yellow")
+    elif not load_config().get("destination"):
+        browser.setup, browser.note = True, Toned(f"\u2713 Signed in as {account}", "green")
     elif uploads.paused:
         browser.note = Toned("Some uploads are paused. Press Tab, then P to resume all or Space for one.", "yellow")
     # own screen, bracketed paste, no cursor, clicks reported
-    eprint("\033[?1049h\033[?2004h\033[?25l\033[?1000h\033[?1006h\033[?7l", end="")
+    view_on, view_off = ("\033[?1049h\033[?2004h\033[?25l\033[?1000h\033[?1006h\033[?7l",
+                         "\033[?7h\033[?1006l\033[?1000l\033[?25h\033[?2004l\033[?1049l")
+
+    def finish_setup(browser) -> bool:
+        """The steps that were skipped, in the plain window, and back to the view."""
+        global SINK
+        termios.tcsetattr(fd, termios.TCSAFLUSH, saved)
+        eprint(view_off + "\033[H\033[J", end="")
+        SINK = None
+        try:
+            signed_in, name, skipped = set_up()
+        finally:
+            SINK, LOCAL.frame = uploads, None
+            tty.setcbreak(fd)
+            eprint(view_on, end="")
+        if not signed_in:
+            browser.note = Toned(skipped, "yellow")
+            return False
+        browser.late_sign_in(signed_in, name)
+        uploads.shared.thread.start()
+        uploads.wake.set()
+        return True
+
+    browser.finish_setup = finish_setup
+    eprint(view_on, end="")
     try:
         tty.setcbreak(fd)
         SINK = uploads
@@ -4212,14 +4569,14 @@ def command_start(_args, ready: bool = False) -> None:
     finally:
         STOP.set()
         termios.tcsetattr(fd, termios.TCSADRAIN, saved)
-        eprint("\033[?7h\033[?1006l\033[?1000l\033[?25h\033[?2004l\033[?1049l", end="")
+        eprint(view_off, end="")
         if uploads.current:
             eprint("Stopping the upload safely...")
         uploads.close()
         SINK = None
         lock.close()
     if browser.signed_out:
-        eprint("You're signed out. Open Drive Tunnel again to sign back in.")
+        eprint(f"You're signed out. {browser.leftover or 'Open Drive Tunnel again to sign back in.'}")
 
 
 def command_selftest(_args) -> None:

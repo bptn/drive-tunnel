@@ -1,0 +1,7 @@
+#!/bin/bash
+# After a first install, opens Drive Tunnel as the person who is logged in, never as an administrator.
+[ -e "$(dirname "$0")/first-install" ] || exit 0
+person=$(/usr/bin/stat -f %Su /dev/console)
+case "$person" in ""|root|loginwindow|_mbsetupuser) exit 0 ;; esac
+/bin/launchctl asuser "$(/usr/bin/id -u "$person")" /usr/bin/sudo -u "$person" /usr/bin/open "/Applications/Drive Tunnel.app"
+exit 0  # it is installed either way

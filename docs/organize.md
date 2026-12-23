@@ -12,7 +12,7 @@ The word lists (which events, cities, and contractors exist) come from a rules f
 
 Open Drive Tunnel. Click the **ORGANIZE** tab.
 
-1. Drop the naming-steps text file once. It is saved on this computer and is not uploaded.
+1. Drag in your naming steps file once. It is saved on this computer and is not uploaded. Without it, folders can be compressed but not renamed.
 2. Pick a folder: move with the arrow keys, open with Enter or Right, go back with Left or Esc, and choose **Organize the folders inside** it. To organize just one folder, highlight it and press `S`: the plan covers its own name and every folder inside it, and nothing beside it. Or press `O` for a Finder window, or drag a folder onto the window. Tab moves between ORGANIZE, FOLDERS and UPLOADS.
 3. Read the plan. `skip` means that folder is left alone.
 4. Click **Rename these folders**, then click **Yes**.

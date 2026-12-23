@@ -1,12 +1,20 @@
 #!/bin/bash
 # Makes dist/Drive-Tunnel-<version>.pkg on a Mac with an Apple chip. See docs/install.md.
 set -euo pipefail
+umask 022  # everyone on the Mac can open the app, whoever built it
 cd "$(dirname "$0")/.."
 
 PYTHON_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz"
 PYTHON_SHA256="31560ea435133f1f81691492e56a84471e618ce242a835eb87e24c79c57c993c"
 VERSION=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' drive_tunnel.py)
 [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "VERSION in drive_tunnel.py must look like 1.2.3"; exit 1; }
+
+# Who people should ask for help: installer/contact.txt, one line such as "Name, name@company.com".
+# Anyone who has the installer can read it, so that copy is marked private: never put it on a public page.
+CONTACT="" PRIVATE=""
+[ ! -f installer/contact.txt ] || CONTACT=$(head -1 installer/contact.txt)
+[ -z "$CONTACT" ] || PRIVATE="-private"
+[ -n "$CONTACT" ] || echo "NOTE: no installer/contact.txt, so it says \"the person who manages Drive Tunnel\"."
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
@@ -30,15 +38,16 @@ tar -xzf "$WORK/python.tar.gz" -C "$INSIDE"
 )
 
 echo "Building the app..."
-cp drive_tunnel.py compress.py organize.py filetypes.py LICENSE installer/third-party-licenses.txt "installer/Drive Tunnel.command" "$INSIDE/"
+cp drive_tunnel.py compress.py organize.py filetypes.py tidy.py LICENSE installer/third-party-licenses.txt "installer/Drive Tunnel.command" "$INSIDE/"
 chmod 755 "$INSIDE/Drive Tunnel.command"
+[ -z "$CONTACT" ] || printf '%s\n' "$CONTACT" > "$INSIDE/contact.txt"
+cp -R installer/pages installer/scripts "$WORK/"
+CONTACT="${CONTACT:-the person who manages Drive Tunnel}" "$INSIDE/python/bin/python3.14" -I -B -c '
+import os, sys
+page = open(sys.argv[1], encoding="utf-8").read()
+open(sys.argv[1], "w", encoding="utf-8").write(page.replace("@CONTACT@", os.environ["CONTACT"]))' "$WORK/pages/welcome.txt"
 clang -arch arm64 -mmacosx-version-min=13.0 -Wall -Werror -Os -o "$APP/MacOS/Drive Tunnel" installer/launcher.c
-mkdir "$WORK/icon.iconset"
-for size in 16 32 128 256 512; do
-    sips -z $size $size installer/icon.png --out "$WORK/icon.iconset/icon_${size}x${size}.png" >/dev/null
-    sips -z $((size * 2)) $((size * 2)) installer/icon.png --out "$WORK/icon.iconset/icon_${size}x${size}@2x.png" >/dev/null
-done
-iconutil -c icns -o "$INSIDE/icon.icns" "$WORK/icon.iconset"
+cp installer/app-icon.icns "$INSIDE/icon.icns"
 cat > "$APP/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -63,8 +72,17 @@ codesign --verify --strict "$WORK/root/Drive Tunnel.app"
 echo "Making the installer..."
 pkgbuild --analyze --root "$WORK/root" "$WORK/app.plist" >/dev/null
 plutil -replace 0.BundleIsRelocatable -bool NO "$WORK/app.plist"  # always /Applications, never another copy
-pkgbuild --quiet --root "$WORK/root" --component-plist "$WORK/app.plist" --identifier com.bptn.drive-tunnel \
+pkgbuild --quiet --root "$WORK/root" --component-plist "$WORK/app.plist" --scripts "$WORK/scripts" --identifier com.bptn.drive-tunnel \
     --version "$VERSION" --install-location /Applications --ownership recommended "$WORK/app.pkg"
-productbuild --quiet --distribution installer/distribution.xml --resources installer/pages \
-    --package-path "$WORK" "dist/Drive-Tunnel-$VERSION.pkg"
-echo "Done: dist/Drive-Tunnel-$VERSION.pkg"
+productbuild --quiet --distribution installer/distribution.xml --resources "$WORK/pages" \
+    --package-path "$WORK" "dist/Drive-Tunnel-$VERSION$PRIVATE.pkg"
+# The installer file's own icon. Sending the file as a plain download can drop it, which harms nothing.
+osascript -l JavaScript - "$PWD/installer/installer-icon.icns" "$PWD/dist/Drive-Tunnel-$VERSION$PRIVATE.pkg" >/dev/null <<'JS' || echo "NOTE: couldn't set the installer file's icon. The installer itself is fine."
+ObjC.import('AppKit');
+function run([icon, file]) {
+    const image = $.NSImage.alloc.initWithContentsOfFile(icon);
+    if (!$.NSWorkspace.sharedWorkspace.setIconForFileOptions(image, file, 0)) throw new Error('Could not set the icon');
+}
+JS
+echo "Done: dist/Drive-Tunnel-$VERSION$PRIVATE.pkg"
+[ -z "$PRIVATE" ] || echo "It contains your contact details. Share it privately; do not attach it to a public release."

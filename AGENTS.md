@@ -38,9 +38,12 @@ Everything is in `drive_tunnel.py`.
 - `Browser` is the full-screen view. `run_picker` is the older `dest` picker, which leads into it.
 - A folder dropped into the view arrives as a folder. `sync` uploads only its contents.
 
-- `first_time` asks for the connection file when a computer has none. Then the usual sign-in follows.
 - `filetypes.py` is the one list of video, photo, sound and helper file types. `organize.py` and `evidence.py` both use it.
-- `installer/build.sh` makes the Mac installer ([docs/install.md](docs/install.md)). The app only opens Terminal on `Drive Tunnel.command`, with its own Python. `DRIVE_TUNNEL_APP` marks that copy, and only that copy looks for a newer release (`newer_version`). A new `.py` file must be added to the `cp` line there.
+- The first start has three steps: `first_time` (connection file), `sign_in_step`, then `Browser.setup` (upload folder). Each is skipped once its result is saved, so quitting partway continues at the same step. Enter alone never skips the first one.
+- Someone who skips a step can finish it by opening FOLDERS or UPLOADS: `Browser.finish_setup` leaves the view, runs `set_up`, and comes back.
+- `Latest` keeps only the newest message on screen during steps 1 and 2.
+- `Browser.ask_to_share` runs after the first upload finishes, never during setup.
+- `installer/build.sh` makes the Mac installer ([docs/install.md](docs/install.md)). The app only opens Terminal on `Drive Tunnel.command`, with its own Python. `DRIVE_TUNNEL_APP` marks that copy, and only that copy looks for a newer release (`newer_version`). A new `.py` file must be added to the `cp` line there. `installer/scripts` opens the app after a first install only, and refuses to replace a running copy. The help contact comes from `installer/contact.txt`, which git ignores. Never commit it, and never attach a `-private` installer to a release.
 
 ## Behavior to know about
 
