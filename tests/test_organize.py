@@ -138,11 +138,26 @@ class Plan(unittest.TestCase):
         self.assertEqual(item["new_name"], "Northstar_2024_Baycity")
 
     def test_two_folders_that_would_share_a_name_are_skipped(self):
-        self.folder("Northstar 2024 Baycity/talks", filename="a.mp4")
-        self.folder("Northstar 2024 Baycity/more", filename="b.mp4")
+        self.folder("Northstar 2024 Baycity/talks day", filename="a.mp4")
+        self.folder("Northstar 2024 Baycity/talks_day", filename="b.mp4")
         rows = self.names()
-        self.assertEqual(rows["Northstar 2024 Baycity/talks"]["action"], "needs-decision")
-        self.assertEqual(rows["Northstar 2024 Baycity/more"]["action"], "needs-decision")
+        self.assertEqual(rows["Northstar 2024 Baycity/talks day"]["action"], "needs-decision")
+        self.assertEqual(rows["Northstar 2024 Baycity/talks_day"]["action"], "needs-decision")
+
+    def test_words_the_lists_do_not_cover_stay_in_the_name(self):
+        self.folder("Northstar 2024 Baycity/00_Opening remarks", filename="a.mp4")
+        self.folder("Northstar_2024_Baycity_Video_RawFootage_UPLOADED-TO-DRIVE")
+        rows = self.names()
+        self.assertEqual(rows["Northstar 2024 Baycity/00_Opening remarks"]["new_name"],
+                         "Northstar_2024_Video_Opening_remarks")
+        self.assertEqual(rows["Northstar_2024_Baycity_Video_RawFootage_UPLOADED-TO-DRIVE"]["action"], "keep")
+
+    def test_card_copies_and_ingest_records_are_left_alone(self):
+        for inner in ("zz_IngestRecords/TransferLogs", "Panasonic_PRIVATE/PANA_GRP", "Transfer Logs"):
+            self.folder(f"Northstar 2024 Baycity/{inner}", filename="log.txt")
+        self.folder("Northstar 2024 Private Dinner")
+        paths = set(self.names())
+        self.assertEqual(paths, {"Northstar 2024 Baycity", "Northstar 2024 Private Dinner"})
 
     def test_case_only_rename_is_skipped(self):
         self.folder("northstar_2024_baycity_video")
@@ -175,6 +190,53 @@ class Plan(unittest.TestCase):
         plan = organize.build_plan(self.root, RULES)
         self.assertEqual(plan["counts"]["mov"], 1)
         self.assertEqual(plan["counts"]["files"], 0)
+
+
+class TopDown(unittest.TestCase):
+    setUp, folder = Plan.setUp, Plan.folder
+    rules = dict(RULES, events=["Northstar", "Harbor", "Star_Gala"], locations=["Baycity", "Lakeside"],
+                 components=["Day1", "Mainstage", "Panel Discussions", "Lounges"])
+
+    def names(self):
+        return {item["path"]: item for item in organize.build_plan(self.root, self.rules)["changes"]}
+
+    def test_a_skipped_parent_still_hands_down_its_event_and_year(self):
+        self.folder("Northstar 2024/Harbor 2025 Baycity Lakeside/Day1", filename="a.mp4")
+        rows = self.names()
+        self.assertEqual(rows["Northstar 2024/Harbor 2025 Baycity Lakeside"]["action"], "needs-decision")
+        self.assertEqual(rows["Northstar 2024/Harbor 2025 Baycity Lakeside/Day1"]["new_name"],
+                         "Harbor_2025_Video_Day1")
+
+    def test_an_event_with_an_underscore_reaches_subfolders(self):
+        self.folder("Star_Gala 2025/Day1", filename="a.mp4")
+        self.assertEqual(self.names()["Star_Gala 2025/Day1"]["new_name"], "Star_Gala_2025_Video_Day1")
+
+    def test_a_year_on_a_folder_with_no_event_reaches_subfolders(self):
+        self.folder("2024/Northstar talks", filename="a.mp4")
+        self.assertEqual(self.names()["2024/Northstar talks"]["new_name"], "Northstar_2024_Video_talks")
+
+    def test_two_word_terms_and_several_components_are_kept(self):
+        self.folder("Northstar 2024 Baycity/panel_discussions Lounges Day1", filename="a.mp4")
+        item = self.names()["Northstar 2024 Baycity/panel_discussions Lounges Day1"]
+        self.assertEqual(item["new_name"], "Northstar_2024_Video_PanelDiscussions_Lounges_Day1")
+
+    def test_camera_card_video_makes_a_folder_mixed(self):
+        folder = self.folder("Northstar 2024 Baycity raw Day1", filename="face.JPG")
+        (folder / "DCIM").mkdir()
+        (folder / "DCIM" / "a.mp4").write_bytes(b"frame")
+        self.assertEqual(self.names()["Northstar 2024 Baycity raw Day1"]["new_name"], "Northstar_2024_Baycity")
+
+    def test_planning_again_changes_nothing(self):
+        self.folder("Northstar 2024 Baycity/Day1 raw footage", filename="a.mp4")
+        self.folder("Northstar 2024 Baycity/panel discussions", filename="b.jpg")
+        self.folder("Star_Gala sizzle Lakeside", filename="c.mov")
+        organize.apply_plan(self.root, organize.build_plan(self.root, self.rules))
+        again = [item for item in self.names().values() if item["action"] == "rename"]
+        self.assertEqual(again, [])
+
+    def test_every_city_is_imported(self):
+        rules = organize.lists_from_text("Location: Baycity, Lakeside.\nEvent: Northstar.")
+        self.assertEqual(rules["locations"], ["Baycity", "Lakeside"])
 
 
 class Apply(unittest.TestCase):

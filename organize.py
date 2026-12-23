@@ -28,6 +28,8 @@ RAW_WORDS = ("rawfootage", "rushes", "footage", "original", "raw")
 EDITED_WORDS = ("exported", "edited", "recap", "outro", "sizzle", "edit")
 PLAN_NAME = ".drive-tunnel-organize-plan.json"
 UNDO_NAME = ".drive-tunnel-organize-undo.json"
+# Copies of a camera card and the copy tool's own records: paths inside them must not change.
+RECORDS = re.compile(r"(?i:ingest[ _]?records|transfer[ _]?logs|duplicate[ _]?logs|pana_grp)|(?<![A-Za-z])PRIVATE(?![A-Za-z])")
 SYSTEM_DIRS = {"$recycle.bin", "system volume information", "found.000"}
 
 
@@ -77,9 +79,11 @@ def lists_from_text(text: str) -> dict:
         elif line.startswith("ContentType:"):
             rules["content_types"] = comma_words(line.split(":", 1)[1])
         elif line.startswith("Location:"):
-            first = line.split(":", 1)[1].strip().split(" ")[0].strip(",.")
-            if first:
-                rules["locations"] = [first]
+            # The first city may be followed by a sentence about it; later ones stand alone.
+            first, *others = line.split(":", 1)[1].split(".")[0].split(",")
+            cities = first.split()[:1] + [part.strip() for part in others if len(part.split()) == 1]
+            if cities:
+                rules["locations"] = cities
         elif "EventComponent" in line and ":" in line:
             rules["components"] = comma_words(line.split(":", 1)[1])
         elif line.lower().startswith("contractor") and ":" in line:
@@ -88,11 +92,11 @@ def lists_from_text(text: str) -> dict:
 
 
 def comma_words(blob: str) -> list:
-    blob = blob.split(".")[0]
+    """The comma-separated words before the first full stop. A search term may be two or three words."""
     words = []
-    for part in blob.split(","):
+    for part in blob.split(".")[0].split(","):
         word = part.strip()
-        if word and " " not in word:
+        if word and len(word.split()) <= 3:
             words.append(word)
     return words
 
@@ -116,27 +120,36 @@ def protected(path: Path, root: Path) -> bool:
     relative = path.relative_to(root)
     if any(part in CARD_ROOTS or part.startswith(ADOBE_PREFIXES) for part in relative.parts):
         return True
-    return bool(CARD_NAME.match(path.name))
+    return bool(CARD_NAME.match(path.name)) or any(RECORDS.search(part) for part in relative.parts)
+
+
+def word_pattern(word: str) -> str:
+    """'Panel Discussions' also matches Panel_Discussions and PanelDiscussions."""
+    pieces = [re.escape(piece) for piece in re.split(r"[\s_-]+", word.strip()) if piece]
+    return rf"(?<![A-Za-z0-9]){r'[\s_-]*'.join(pieces)}(?![A-Za-z0-9])"
 
 
 def boundary_matches(name: str, words: list) -> list:
-    """Vocabulary words that appear as their own word, longest first."""
-    found = []
-    for word in words:
-        if re.search(rf"(?<![A-Za-z0-9]){re.escape(word)}(?![A-Za-z0-9])", name, re.IGNORECASE):
-            found.append(word)
-    found.sort(key=len, reverse=True)
-    return found
+    """Vocabulary words written in the name, in the order they appear. A longer one wins an overlap."""
+    taken: list = []
+    for word in sorted(words, key=len, reverse=True):
+        for match in re.finditer(word_pattern(word), name, re.IGNORECASE):
+            if all(match.end() <= start or match.start() >= end for start, end, _ in taken):
+                taken.append((match.start(), match.end(), word))
+    return list(dict.fromkeys(word for _start, _end, word in sorted(taken)))
 
 
 def boundary_find(name: str, words: list) -> str | None:
-    """Longest vocabulary word that appears as its own word. None when two tie."""
+    """The one vocabulary word in the name. None when there is none, or more than one."""
     found = boundary_matches(name, words)
-    if not found:
-        return None
-    if len(found) > 1 and len(found[0]) == len(found[1]):
-        return None
-    return found[0]
+    return found[0] if len(found) == 1 else None
+
+
+def label(word: str) -> str:
+    """How a word is written in a folder name: two words are joined, not split by underscores."""
+    if " " not in word:
+        return word
+    return "".join(piece[:1].upper() + piece[1:] for piece in word.split())
 
 
 def kind_word(name: str) -> str | None:
@@ -181,20 +194,54 @@ def file_kinds(directory: Path) -> set:
 
 
 def own_facts(name: str, rules: dict) -> dict:
-    years = re.findall(r"(?<!\d)(20\d{2})(?!\d)", name)
+    """What this folder's own name says."""
+    events = boundary_matches(name, rules["events"])
+    years = sorted(set(re.findall(r"(?<!\d)(20\d{2})(?!\d)", name)))
+    locations = boundary_matches(name, rules["locations"])
     return {
-        "event": boundary_find(name, rules["events"]),
-        "year": years[0] if len(years) == 1 else None,
+        "events": events,
         "years": years,
-        "location": boundary_find(name, rules["locations"]),
+        "locations": locations,
+        "event": events[0] if len(events) == 1 else None,
+        "year": years[0] if len(years) == 1 else None,
+        "location": locations[0] if len(locations) == 1 else None,
         "content": boundary_find(name, rules["content_types"]),
-        "component": boundary_find(name, [word for word in rules["components"] if word not in KIND_LABELS]),
-        "event_count": len(boundary_matches(name, rules["events"])),
-        "location_count": len(boundary_matches(name, rules["locations"])),
-        "contractor": boundary_find(name, rules["contractors"]),
+        "components": boundary_matches(name, [word for word in rules["components"] if word not in KIND_LABELS]),
+        "contractors": boundary_matches(name, rules["contractors"]),
         "kind": kind_word(name),
-        "shared": boundary_find(name, rules.get("shared_words", [])),
+        "shared": bool(boundary_matches(name, rules.get("shared_words", []))),
     }
+
+
+def other_words(name: str, rules: dict) -> list:
+    """The words the lists do not cover. They stay in the name, so nothing about a folder is lost."""
+    patterns = [word_pattern(word) for key in ("events", "locations", "content_types", "components", "contractors")
+                for word in rules[key]]
+    patterns += [rf"(?<![A-Za-z0-9]){word}(?![A-Za-z0-9])" for word in (*RAW_WORDS, *EDITED_WORDS)]
+    patterns += [r"(?<!\d)20\d{2}(?!\d)", "YearUnconfirmed", "LocationUnconfirmed"]
+    for pattern in patterns:
+        name = re.sub(pattern, " ", name, flags=re.IGNORECASE)
+    words = [word.strip("-.") for word in re.split(r"[\s_,()\[\]]+", name)]
+    words = [word for word in words if word]
+    while words and words[0].isdigit():  # "00_" and "01 " only put folders in order
+        words.pop(0)
+    return words
+
+
+def handed_down(facts: dict, inherited: dict) -> dict:
+    """What a folder's subfolders take from it, whether or not the folder itself can be renamed.
+
+    Its own clear event and year replace the ones from above. If it names two, neither is passed on.
+    """
+    context = dict(inherited)
+    for key, found in (("event", facts["events"]), ("year", facts["years"])):
+        if len(found) == 1:
+            context[key] = found[0]
+        elif found:
+            context.pop(key, None)
+    if len(facts["events"]) > 1:
+        context.pop("year", None)
+    return context
 
 
 def walk_dirs(root: Path) -> list:
@@ -212,38 +259,36 @@ def walk_dirs(root: Path) -> list:
     return found
 
 
-def subtree_contents(path: Path, rules: dict) -> set:
-    """Content words and file kinds under path, not on path itself. Symlinks are skipped."""
-    contents = set()
+def contents_of(path: Path, rules: dict) -> tuple:
+    """(kinds of media files, content words on subfolders) anywhere under this folder.
+
+    Files inside camera card folders count. The names of those folders are not read.
+    """
+    kinds, words = set(file_kinds(path)), set()
     if path.is_symlink() or not path.is_dir():
-        return contents
+        return kinds, words
     for dirpath, dirnames, _filenames in os.walk(path, followlinks=False):
         current = Path(dirpath)
-        kept = []
-        for name in dirnames:
-            child = current / name
-            if name.startswith(".") or child.is_symlink() or protected(child, path):
-                continue
-            kept.append(name)
-        dirnames[:] = kept
+        dirnames[:] = [
+            name for name in dirnames
+            if not name.startswith((".", *ADOBE_PREFIXES)) and not (current / name).is_symlink()
+        ]
         if current == path:
             continue
-        fact = own_facts(current.name, rules)["content"]
-        if fact:
-            contents.add(fact)
-        contents.update(file_kinds(current))
-    return contents
+        kinds.update(file_kinds(current))
+        if not protected(current, path):
+            word = own_facts(current.name, rules)["content"]
+            if word:
+                words.add(word)
+    return kinds, words
 
 
 def propose(path: Path, root: Path, rules: dict, inherited: dict) -> dict:
     relative = path.relative_to(root)
     facts = own_facts(path.name, rules)
-    if facts["event_count"] > 1:
-        return row(relative, "needs-decision", "", "The name has more than one event. Nothing was guessed.")
-    if facts["location_count"] > 1:
-        return row(relative, "needs-decision", "", "The name has more than one city. Nothing was guessed.")
-    if len(facts["years"]) > 1:
-        return row(relative, "needs-decision", "", "The name has more than one year. Nothing was guessed.")
+    for key, what in (("events", "event"), ("locations", "city"), ("years", "year")):
+        if len(facts[key]) > 1:
+            return row(relative, "needs-decision", "", f"The name has more than one {what}. Nothing was guessed.")
     event = facts["event"] or inherited.get("event")
     year = facts["year"] or inherited.get("year") or "YearUnconfirmed"
     top = len(relative.parts) == 1
@@ -257,28 +302,24 @@ def propose(path: Path, root: Path, rules: dict, inherited: dict) -> dict:
         return ready_or_same(relative, new_name, "No event name on the folder. Treated as shared material.")
     if not event:
         return row(relative, "needs-decision", "", "No event name on this folder or its parent. Nothing was guessed.")
+    kinds, words = contents_of(path, rules)
+    if facts["content"]:
+        words.add(facts["content"])
+    mixed = len(kinds) > 1 or len(words) > 1
     content = facts["content"]
-    below = subtree_contents(path, rules)
-    below.update(file_kinds(path))
-    if content:
-        below.add(content)
-    if top and len(below) > 1:
-        content = None
-    elif len(below) == 1 and not content:
-        content = next(iter(below))
-    parts = [event, year]
+    if not content and not mixed:
+        content = next(iter(words or kinds), None)
+    parts = [label(event), year]
     if top:
-        parts.append(facts["location"] or "LocationUnconfirmed")
+        parts.append(label(facts["location"]) if facts["location"] else "LocationUnconfirmed")
     elif facts["location"]:
-        parts.append(facts["location"])
-    if content and not (top and content is None):
-        parts.append(content)
-    if facts["kind"] and facts["kind"] not in parts:
-        parts.append(facts["kind"])
-    if facts["component"] and facts["component"] not in parts:
-        parts.append(facts["component"])
-    if facts["contractor"] and facts["contractor"] not in parts:
-        parts.append(facts["contractor"])
+        parts.append(label(facts["location"]))
+    if not (top and mixed):  # a top folder holding several kinds stops at the place
+        rest = [content, facts["kind"], *facts["components"], *facts["contractors"]]
+        rest += other_words(path.name, rules)
+        for word in rest:
+            if word and label(word).casefold() not in [part.casefold() for part in parts]:
+                parts.append(label(word))
     new_name = "_".join(parts)
     note = "Event and year come from the parent." if not facts["event"] or not facts["year"] else "Built only from words already on the folder."
     if top and "LocationUnconfirmed" in parts:
@@ -339,28 +380,10 @@ def build_plan(root: Path, rules: dict) -> dict:
     counts = count_media(root)
     changes = []
     inherited_by = {Path("."): {}}
-    for path in walk_dirs(root):
-        parent = path.parent.relative_to(root)
-        inherited = inherited_by.get(parent, {})
-        item = propose(path, root, rules, inherited)
-        changes.append(item)
-        parts = item["new_name"].split("_") if item["new_name"] else []
-        if (
-            item["action"] in {"rename", "keep"}
-            and len(parts) >= 2
-            and (parts[1].isdigit() or parts[1] == "YearUnconfirmed")
-        ):
-            inherited_by[path.relative_to(root)] = {"event": parts[0], "year": parts[1]}
-        else:
-            facts = own_facts(path.name, rules)
-            unclear = set()
-            if facts["event_count"] > 1:
-                unclear.add("event")
-            if len(facts["years"]) > 1:
-                unclear.add("year")
-            inherited_by[path.relative_to(root)] = {k: v for k, v in inherited.items() if k not in unclear}
-            if "event" in unclear:
-                inherited_by[path.relative_to(root)] = {}
+    for path in walk_dirs(root):  # parents come before their subfolders
+        inherited = inherited_by.get(path.parent.relative_to(root), {})
+        changes.append(propose(path, root, rules, inherited))
+        inherited_by[path.relative_to(root)] = handed_down(own_facts(path.name, rules), inherited)
     settle_targets(changes)
     for item in changes:
         if item["action"] != "rename":
@@ -411,7 +434,9 @@ def drive_note_name(root: Path) -> str:
 
 
 def readme_text(new_name: str, old_name: str, note: str) -> str:
-    search = ", ".join(new_name.split("_"))
+    words = new_name.split("_") + re.split(r"[\s_,-]+", old_name)  # the old words stay searchable
+    seen = {word.casefold(): word for word in reversed(words) if word}
+    search = ", ".join(sorted(seen.values(), key=lambda word: words.index(word)))
     return (
         f"{new_name}\n"
         f"Renamed from {old_name}. {note}\n"

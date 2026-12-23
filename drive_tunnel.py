@@ -2549,15 +2549,23 @@ class Browser:
         if self.disk and self.plan is not None:
             ready = sum(item["action"] == "rename" for item in changes)
             lines.append(printable(f"Plan for {Path(self.disk).name}: {ready} folders can be renamed.")[:width])
-            window = max(3, height - len(lines) - 8)
-            start = max(0, min(self.plan_index, max(0, len(changes) - window)))
+            room = max(3, height - len(lines) - 8)
+            start = max(0, min(self.plan_index, len(changes) - 1))
             self.plan_index = start
-            for item in changes[start : start + window]:
+            used = 0
+            for item in changes[start:]:
                 if item["action"] == "rename":
-                    text = f"rename  {item['path']}  ->  {item['new_name']}"
+                    old, new = printable(item["path"]), printable(item["new_name"])
+                    text = [f"  rename  {old}  ->  {new}"]
+                    if columns(text[0]) > width:  # never cut off the name about to be approved
+                        text = [f"  rename  {row}" for row in wrap(old, width - 10)]
+                        text += [f"      ->  {row}" for row in wrap(new, width - 10)]
                 else:
-                    text = f"skip    {item['path']}"
-                lines.append(("  " + printable(text))[:width])
+                    text = [clip(printable(f"  skip    {item['path']}"), width)]
+                if used and used + len(text) > room:
+                    break
+                lines.extend(text)
+                used += len(text)
             if not changes:
                 lines.append("  Nothing to rename.")
         if self.typed:

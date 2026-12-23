@@ -918,6 +918,24 @@ class OrganizeScreen(Base):
         self.assertTrue(browser.organizing)
         self.assertFalse(browser.ready)
 
+    def test_a_long_new_name_is_shown_in_full(self):
+        self.rules()
+        disk = self.tmp / "SSD"
+        folder = disk / ("Northstar 2024 Baycity footage " + "x" * 80)
+        folder.mkdir(parents=True)
+        (folder / "clip.MOV").write_bytes(b"frame")
+        os.environ["COLUMNS"], os.environ["LINES"] = "60", "40"
+        self.addCleanup(os.environ.pop, "COLUMNS", None)
+        self.addCleanup(os.environ.pop, "LINES", None)
+        self.d.connected_disks = lambda: [disk]
+        frames = []
+        self.d.screen = frames.append
+        browser = self.browser()
+        browser.use_disk(disk)
+        browser.draw_organize([], 59, 40)
+        shown = "".join(line.strip().removeprefix("->").strip() for line in frames[-1])
+        self.assertIn("Northstar_2024_Baycity_Video_RawFootage", shown.replace("rename  ", ""))
+
     def test_clicking_a_drive_plans_and_rename_is_a_click(self):
         self.rules()
         disk = self.event()

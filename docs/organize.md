@@ -46,6 +46,8 @@ From the folder's own name, and from the parent for the event and the year only:
 
 A missing year becomes `YearUnconfirmed`. A top-level event folder with no city becomes `LocationUnconfirmed`. A city, stage, or contractor that is not already written on the folder is not added. A top-level folder that holds more than one kind of media stops at `Event_Year_Location`.
 
+Folders are read from the top down. A subfolder takes the event and year from the nearest folder above that states them clearly, even if that folder is skipped. Files inside camera card folders count toward the kind of media. Two-word search terms are joined, as in `PanelDiscussions`. Words the lists do not cover stay at the end of the name, so nothing is lost (a mixed top folder still stops at the place). Camera card copies and ingest or transfer log folders are left alone, along with everything inside them. The folder's old words also stay on the Search line of its note.
+
 ## What this does not do yet
 
 It does not zip the folder, compare the zip to the original, or delete the original. Those stay a separate step, and only after you ask.
