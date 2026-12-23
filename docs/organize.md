@@ -54,13 +54,13 @@ Each renamed folder gets a note named for that folder, `Folder_Name_README.txt`.
 
 ## What a name is made of
 
-From the folder's own name, and from the parent for the event and the year only:
+From the folder's own name, and from the folders above for the event, year, city, day and stage:
 
 `Event_Year_Location_ContentType_Component_Contractor`
 
-The parent also passes down whether the footage is raw or edited. A missing year becomes `YearUnconfirmed`. A top-level event folder with no city becomes `LocationUnconfirmed`. A city, stage, or contractor that is not already written on the folder is not added. A top-level folder that holds more than one kind of media stops at `Event_Year_Location`.
+The parent also passes down whether the footage is raw or edited. A missing year becomes `YearUnconfirmed`. A top-level event folder with no city becomes `LocationUnconfirmed`. A city, stage, or contractor that is not already written on the folder or above it is not added. If a folder states its own city, day or stage, that one is used. A folder for a different event or year takes none of them. A top-level folder that holds more than one kind of media stops at `Event_Year_Location`.
 
-Folders are read from the top down. If you choose an event folder (its name states an event and a year), the folders inside take both from it, and the event folder itself keeps its name. A drive's own name is never used. A subfolder takes the event and year from the nearest folder above that states them clearly, even if that folder is skipped. Files inside camera card folders count toward the kind of media. Two-word search terms are joined, as in `PanelDiscussions`. Words the lists do not cover stay at the end of the name, so nothing is lost (a mixed top folder still stops at the place). Camera card copies (RED and AVCHD folders too) and ingest or transfer log folders are left alone, along with everything inside them. The folder's old words also stay on the Search line of its note.
+Folders are read from the top down. If you choose an event folder (its name states an event and a year), the folders inside take both from it, and the event folder itself keeps its name. A drive's own name is never used. A subfolder takes the event and year from the nearest folder above that states them clearly, even if that folder is skipped. Files inside camera card folders count toward the kind of media. Two-word search terms are joined, as in `PanelDiscussions`. Words the lists do not cover stay at the end of the name, so nothing is lost. The exceptions are "misc", "stuff", "untitled", "folder" and "new folder", which go once the name says what was filmed. If two folders would then share a name, their number or the old words stay (a mixed top folder still stops at the place). Camera card copies (RED and AVCHD folders too) and ingest or transfer log folders are left alone, along with everything inside them. The folder's old words also stay on the Search line of its note.
 
 Some details:
 

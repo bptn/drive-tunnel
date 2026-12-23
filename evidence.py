@@ -21,12 +21,12 @@ SPOKEN = VIDEO | AUDIO | PHOTOS
 # (what the owner's rules may call it, file types that can show it, clear words, unclear words)
 SUBJECTS = (
     (("interview", "interviews"), SPOKEN,
-     ("interview", "talking head", "sit down", "vox pop", "testimonial"), ("int",)),
-    (("broll", "b-roll", "b roll"), VIDEO,
-     ("b roll", "cutaway"), ("crowd", "audience", "drone", "venue", "slow motion", "slow mo")),
+     ("interview", "talking head", "sit down", "vox pop", "testimonial"), ("int", "intv", "intvw")),
+    (("broll", "b-roll", "b roll"), SPOKEN,
+     ("b roll", "b rol", "b rolll", "cutaway"), ("crowd", "audience", "drone", "venue", "slow motion", "slow mo")),
     (("panel", "panels", "panel discussion", "panel discussions"), SPOKEN,
      ("panel discussion", "panelist", "round table", "fireside chat"), ("panel",)),
-    (("keynote", "keynotes"), SPOKEN, ("keynote",), ("opening", "speech")),
+    (("keynote", "keynotes"), SPOKEN, ("keynote", "key note"), ("opening", "speech")),
     (("behindthescenes", "behind the scenes", "bts"), SPOKEN, ("behind the scenes", "bts"), ("setup",)),
     (("headshot", "headshots"), PHOTOS, ("headshot",), ("portrait",)),
     (("promotionalassets", "promotional assets"), None,
@@ -35,10 +35,15 @@ SUBJECTS = (
 )
 # A view of the room, not a subject of its own: "panel_audience" is still the panel.
 VIEWS = {"broll"}
+# "led_panel" is equipment, not a discussion. It is no clue, so the person is asked what it is.
+NEGATED = re.compile(r"(?<![a-z])(?:no|not)[\s_.-]*$", re.IGNORECASE)
+CAMERA = re.compile(r"(?<![a-z])(?:cam(?:era)?[\s_-]*0?([a-d1-9])(?![a-z0-9])|([a-d])[\s_-]*cam(?:era)?(?![a-z]))", re.IGNORECASE)
+EQUIPMENT = re.compile(r"(?<![a-z])(?:led|lcd|solar|control|electrical)[\s_.-]*$", re.IGNORECASE)
 CAMERA_WORDS = {
     "pana", "dsc", "dscf", "dscn", "gopr", "gopro", "sony", "canon", "nikon", "tascam", "bmpcc", "mavic",
     "dji", "zoom", "img", "mvi", "movi", "lumix", "osmo", "insta", "hero",
 }
+CAMERA_NUMBER = re.compile(rf"(?<![A-Za-z])(?:{'|'.join(sorted(CAMERA_WORDS))})[_-]?\d+|(?<![A-Za-z])[A-Z]{{1,3}}\d{{4,}}", re.IGNORECASE)
 # Words that say nothing about what is in a folder, so nobody is asked about them.
 GENERAL = CAMERA_WORDS | {
     "about", "after", "again", "angle", "audio", "backup", "before", "best", "camera", "card", "clip", "clips",
@@ -53,7 +58,6 @@ GENERAL = CAMERA_WORDS | {
     "april", "june", "july", "august", "september", "october", "november", "december", "morning", "afternoon",
     "evening", "night",
 }
-YEAR_EDGE = r"(?<=[A-Za-z])(?=20\d\d(?!\d))|(?<=20\d\d)(?=[A-Za-z])"  # "Harbor2024" is two words
 STRONG_FILES, STRONG_SHARE, STRONG_ODD, MIXED_ODD = 3, 0.8, 0.05, 0.2
 ASK_FILES, ASK_SHARE = 3, 0.2
 
@@ -78,23 +82,47 @@ def phrase_pattern(phrase: str) -> str:
     return r"(?<![A-Za-z])" + r"[\s_.-]*".join(map(re.escape, phrase.split())) + r"s?(?![A-Za-z])"
 
 
+def squeezed(word: str) -> str:
+    """'Panel Discussions', 'panel_discussions' and 'PanelDiscussions' are one label."""
+    return re.sub(r"[\s_-]", "", word).casefold()
+
+
 class Words:
     """What the words in a name mean, from the owner's rules and the clear and unclear words above."""
 
     def __init__(self, rules: dict):
         self.rules = rules
         self.subjects, slips = [], set()
-        listed = {word.casefold(): word for key in ("content_types", "components") for word in rules[key]}
+        listed = {squeezed(word): word for key in ("content_types", "components") for word in rules[key]}
+        named = {squeezed(called) for names, *_rest in SUBJECTS for called in names}
         for called, types, clear, unclear in SUBJECTS:
-            own = next((listed[name] for name in listed if name.replace("_", " ") in called), None)
+            own = next((listed[squeezed(name)] for name in called if squeezed(name) in listed), None)
             if own is None:
                 continue  # the owner's rules do not have it, so it is never suggested
+            # A word the owner uses as a label of its own, such as Testimonials, means that label.
+            clear, unclear = (tuple(word for word in some if squeezed(word) in called
+                                    or not {squeezed(word), squeezed(word) + "s"} & (listed.keys() - named))
+                              for some in (clear, unclear))
+            self.subjects.append((organize.label(own), called[0], types, clear, unclear))
+        for plain, own in listed.items():
+            if own in rules["components"] and plain not in named and plain not in GENERAL and not (
+                    organize.is_day(own) or organize.is_place(own)):
+                word = re.sub(r"s$", "", re.sub(r"[\s_-]+", " ", split_joined(own)).casefold())
+                self.subjects.append((organize.label(own), plain, None, (word,), ()))
+        for _own, _called, _types, clear, _unclear in self.subjects:
             slips.update(form for word in clear if " " not in word and len(word) >= 5 for form in (word, word + "s"))
-            self.subjects.append((organize.label(own), called[0], types, self.pattern(clear), self.pattern(unclear)))
-        self.listed = {piece.casefold() for key in ("events", "locations", "content_types", "components", "contractors")
-                       for word in rules[key] for piece in re.findall(r"[^\W\d_]+", without_accents(split_joined(word)))}
+        self.subjects = [(own, called, types, self.pattern(clear), self.pattern(unclear))
+                         for own, called, types, clear, unclear in self.subjects]
+        self.listed = {form for key in ("events", "locations", "content_types", "components", "contractors", "shared_words")
+                       for word in rules.get(key, []) for piece in re.findall(
+                           r"[^\W\d_]+", without_accents(split_joined(word)).casefold())
+                       for form in (piece, re.sub(r"s$", "", piece))}
         self.told = {wrong.casefold(): right for wrong, right in rules.get("spelling", {}).items()}
         self.slips, self.seen, self.read = slips, {}, {}
+        lists = ("events", "locations", "content_types", "components", "contractors")
+        self.written = {without_accents(word): word for key in lists for word in rules[key]}
+        self.plain = {**rules, **{key: [without_accents(word) for word in rules[key]] for key in lists}}
+        self.numbers = {digits for word in self.written for digits in re.findall(r"\d{2,}", word)}
 
     @staticmethod
     def pattern(phrases: tuple):
@@ -110,7 +138,7 @@ class Words:
         return self.seen[low] or word
 
     def text(self, name: str) -> tuple:
-        """(the name as written and with joined words apart, its corrected words)."""
+        """([the name as written, the name with joined words apart], its corrected words)."""
         fixed = []
 
         def fix(match):
@@ -121,23 +149,28 @@ class Words:
 
         plain = without_accents(name)
         whole, apart = (re.sub(r"[A-Za-z]+", fix, each) for each in (plain, split_joined(plain)))
-        return f"{whole}\n{apart}", [list(pair) for pair in dict.fromkeys(map(tuple, fixed))]
+        return [whole, apart], [list(pair) for pair in dict.fromkeys(map(tuple, fixed))]
 
     def clues(self, name: str, ending: str | None = None) -> tuple:
         """({subject: (clear, the word)}, corrected words) for one file, or for a folder's own name."""
-        text, fixed = self.text(name)
+        texts, fixed = self.text(name)
         found, views = {}, set()
         for subject, called, types, clear, unclear in self.subjects:
             if ending is not None and types is not None and ending not in types:
                 continue
             for sure, pattern in ((True, clear), (False, unclear)):
-                match = next((each for each in pattern.finditer(text)
-                              if not re.search(r"(?<![a-z])(?:no|not)[\s_.-]*$", text[:each.start()], re.IGNORECASE)),
+                if not sure and called in VIEWS and ending is not None and ending not in VIDEO:
+                    continue  # a photo of the crowd is a photo
+                match = next((each for text in texts for each in pattern.finditer(text)
+                              if not NEGATED.search(text[:each.start()])
+                              and not (called == "panel" and not sure and EQUIPMENT.search(text[:each.start()]))),
                              None) if pattern else None
                 if match:
                     found[subject] = (sure, re.sub(r"[\s_.-]+", " ", match.group()).casefold())
                     if called in VIEWS:
                         views.add(subject)
+                        if ending is None and not sure:
+                            del found[subject]  # a folder called "Drone" keeps that word, and it says no more
                     break
         if any(sure for sure, _word in found.values()):  # "interview_crowd" is an interview
             found = {subject: clue for subject, clue in found.items() if clue[0]}
@@ -150,16 +183,20 @@ class Words:
 
     def listed_in(self, filename: str) -> dict:
         """The owner's events, years, cities, stages, days and camera teams written in a file name."""
-        stem = without_accents(Path(filename).stem)
-        # Numbered takes say the same thing, so each name is read once. Years and single digits (Day 1) stay.
-        key = re.sub(r"\d{2,}", lambda digits: digits.group() if re.fullmatch(r"20\d\d", digits.group()) else "00", stem)
+        stem = organize.short_year(without_accents(Path(filename).stem), self.plain)
+        stem = CAMERA_NUMBER.sub(" ", stem)
+        # Numbered takes say the same thing, so each name is read once. Years and the rules' own numbers stay.
+        key = re.sub(r"\d{2,}", lambda digits: digits.group() if re.fullmatch(r"20\d\d", digits.group())
+                     or digits.group() in self.numbers else "00", stem)
         if key not in self.read:
-            facts = organize.own_facts(f"{key}\n{re.sub(YEAR_EDGE, ' ', split_joined(key))}", self.rules)
-            subjects = {subject for subject, *_rest in self.subjects}
+            # The bar keeps a phrase from being made of the end of one spelling and the start of the next.
+            facts = organize.own_facts(f"{key} | {re.sub(organize.YEAR_EDGE, ' ', split_joined(key))}", self.plain)
             self.read[key] = {
                 "event": facts["events"], "year": facts["years"], "location": facts["locations"],
-                "components": [word for word in facts["components"] if organize.label(word) not in subjects],
+                "components": [word for word in facts["components"] if organize.is_day(word) or organize.is_place(word)],
                 "contractors": facts["contractors"]}
+            for name, found in self.read[key].items():
+                self.read[key][name] = [self.written.get(word, word) for word in found]
         return self.read[key]
 
     def unknown(self, filename: str, known: set) -> list:
@@ -186,23 +223,23 @@ def spoken(words: list) -> str:
 def decide(names: list, words: Words, context: str = "") -> dict:
     """The subject of these files. `context` is what the folder and those above it are called."""
     names = counted(names)
-    support: dict = {}  # subject: {file: (clear, word)}
+    support: dict = {}  # subject: {which file: (clear, word)}
     spelling, silent = [], []
-    for name in names:
+    for at, name in enumerate(names):
         clues, fixed = words.file(name)
         if clues:
             spelling += [pair for pair in fixed if pair not in spelling]
         else:
             silent.append(name)
         for subject, clue in clues.items():
-            support.setdefault(subject, {})[name] = clue
+            support.setdefault(subject, {})[at] = clue
     total, told = len(names), len(names) - len(silent)
     ranked = sorted(support, key=lambda subject: len(support[subject]), reverse=True)
     answer = result("nothing", why="The file names don't say what's inside.")
     if ranked:
         lead = ranked[0]
         files = support[lead]
-        odd = sorted({name for subject in ranked[1:] for name in support[subject]})
+        odd = [names[at] for at in sorted({at for subject in ranked[1:] for at in support[subject]})]
         clear = sum(sure for sure, _word in files.values())
         said = [word for word, _count in Counter(word for _sure, word in files.values()).most_common(2)]
         why = f"{'All' if len(files) == total else 'Only' if len(files) < STRONG_SHARE * total else ''} " \
@@ -216,7 +253,7 @@ def decide(names: list, words: Words, context: str = "") -> dict:
             answer = result("strong", lead, subjects=ranked, odd=odd, why=why)
         else:
             answer = result("weak", lead, subjects=ranked, odd=odd, why=why)
-        answer.update(spelling=spelling, clear=clear > 0)
+        answer.update(spelling=spelling, clear=clear)
     if answer["status"] != "strong":
         repeated = repeated_word(silent, words, context)
         if repeated and repeated[1] >= ASK_SHARE * total:
@@ -240,7 +277,11 @@ def repeated_word(names: list, words: Words, context: str) -> tuple | None:
     top = max(files.values(), key=len)
     if len(top) < ASK_FILES:
         return None
-    return " ".join([word for word in files if files[word] == top][:3]), len(top)
+    together = [word for word in files if files[word] == top][:3]
+    said = re.compile(phrase_pattern(" ".join(together)), re.IGNORECASE)
+    if not all(said.search(split_joined(without_accents(names[at]))) for at in top):
+        together = together[:1]
+    return " ".join(together), len(top)
 
 
 def direct_files(folder: Path) -> tuple:
@@ -277,23 +318,21 @@ def together(parts: list) -> dict:
     if len(subjects) > 1:
         return result("mixed", subjects=subjects, why=f"This folder has {spoken(subjects)}.")
     if subjects and all(part["subject"] for part in parts):
-        return result("weak" if any(part["status"] == "weak" for part in parts) else "strong", subjects[0],
-                      subjects=subjects, why=f"Everything inside is {subjects[0]}.",
-                      odd=[name for part in parts for name in part["odd"]])
+        odd = [name for part in parts for name in part["odd"]]
+        sure = not odd and all(part["status"] == "strong" for part in parts)
+        return result("strong" if sure else "weak", subjects[0], subjects=subjects, odd=odd, clear=sum(part.get("clear", 0) for part in parts),
+            why=f"Everything inside is {subjects[0]}{', apart from the odd files' if odd else ''}.")
     return result("nothing", why="The folders inside don't all say the same thing.")
 
 
 def own_name(folder: Path, answer: dict, formats: Counter, words: Words) -> dict:
     """What the owner wrote on the folder wins. If its contents say something else, ask."""
-    clues, fixed = words.clues(folder.name)
+    name = organize.spelled(folder.name, words.rules)[0]
+    clues, fixed = words.clues(name)
     clear = [subject for subject, (sure, _word) in clues.items() if sure]
-    sure_inside = answer["status"] == "strong" or (answer["status"] == "weak" and answer.get("clear"))
-    if len(clear) == 1:
-        if sure_inside and answer["subject"] != clear[0]:
-            return result("ask", subjects=[clear[0], answer["subject"]], odd=answer["odd"],
-                          why=f'"{folder.name}" says {clear[0]}, but its files say {answer["subject"]}.')
-        return result("strong", clear[0], subjects=clear, spelling=fixed, why="The folder's own name says so.")
-    stated = organize.own_facts(folder.name, words.rules)["contents"]
+    # One stray clip among numbered ones is not a disagreement.
+    sure_inside = answer["status"] == "strong" or (answer.get("clear", 0) >= STRONG_FILES)
+    stated = organize.own_facts(name, words.rules)["contents"]
     if len(stated) == 1 and stated[0] in ("Video", "Photos", "Audio") and formats:
         most, count = formats.most_common(1)[0]
         total = sum(formats.values())
@@ -301,10 +340,23 @@ def own_name(folder: Path, answer: dict, formats: Counter, words: Words) -> dict
             kind = {"Video": "video", "Photos": "photos", "Audio": "sound"}[most]
             return result("ask", subjects=answer["subjects"], why=f'"{folder.name}" says {stated[0]}, but '
                           f"{count} of its {total} files are {kind}.")
+    if len(clear) == 1:
+        if answer["status"] == "mixed" or (sure_inside and answer["subject"] != clear[0]):
+            held = spoken(answer["subjects"] if answer["status"] == "mixed" else [answer["subject"]])
+            return result("ask", subjects=list(dict.fromkeys([clear[0], *answer["subjects"]])), odd=answer["odd"],
+                          why=f'"{folder.name}" says {clear[0]}, but its files say {held}.')
+        odd = answer["odd"] if answer["subject"] == clear[0] else []
+        return result("strong", clear[0], subjects=clear, odd=odd, spelling=fixed, why="The folder's own name says so.")
     if answer["status"] == "nothing" and len(clues) == 1:
         (subject, (_sure, word)), = clues.items()
         return result("weak", subject, subjects=[subject], why=f'The folder\'s own name says "{word}".')
     return answer
+
+
+def camera_in(name: str) -> str:
+    """'A' or '2' for a name that says A cam or Cam 2, else nothing."""
+    match = CAMERA.search(split_joined(without_accents(name)))
+    return (match.group(1) or match.group(2)).upper() if match else ""
 
 
 def weakest(*statuses: str) -> str:
@@ -315,67 +367,72 @@ def placed(names: list, known: dict, folder: Path, words: Words, split: bool) ->
     """(what the file names add to what is already written, "strong" or "weak", a question if they disagree, odd files).
 
     `known` is what the folder and those above it say. `split` is True when the files are in several subfolders.
-    A year counts only beside an event's name: on its own it is as likely to be a camera's number.
+    A year counts only beside an event's or a city's name: on its own it is as likely to be a camera's number.
     """
     names = counted(names)
-    read = {name: words.listed_in(name) for name in names}
-    adds, status, odd = {}, "strong", []
+    read = list(map(words.listed_in, names))
+    adds, status, odd, known = {}, "strong", [], dict(known)
     where = f'"{folder.name}"'
     for key, what in (("event", "event"), ("year", "year"), ("location", "city")):
         event = known.get("event") or adds.get("event")
-        said = {name: facts[key] for name, facts in read.items() if facts[key] and (
-            key == "event" or (event in facts["event"] if key == "year" else set(facts["event"]) <= {event}))}
+        if key == "location" and event and not known.get(key):
+            confirmed = organize.confirmed_city(event, known.get("year") or adds.get("year"), words.rules)
+            if confirmed:
+                known[key] = confirmed
+        said = {at: facts[key] for at, facts in enumerate(read) if facts[key] and (key == "event" or (
+            set(facts["event"]) <= {event} and (key == "location" or facts["event"] or facts["location"])))}
         if not said:
             continue
         tally = Counter(value for values in said.values() for value in values)
         value = known.get(key) or tally.most_common(1)[0][0]
-        others = [name for name, values in said.items() if values != [value]]
-        if len(others) > MIXED_ODD * len(said):
-            if known.get(key):
+        others = [at for at, values in said.items() if values != [value]]
+        if known.get(key):
+            if len(others) > MIXED_ODD * len(said):
                 other = next(each for each, _count in tally.most_common() if each != value)
-                return {}, "", f"The {what} above or on {where} is {value}, but {tally[other]} of its files say {other}.", others
-            if key == "event":
-                question = "" if split else f"The files name more than one event: {spoken(sorted(tally))}."
-                return {}, "", question, others
-            continue  # the name says it is not confirmed, or leaves it out
-        odd += others
-        if not known.get(key):
+                return {}, "", f"The {what} above or on {where} is {value}, but {tally[other]} of its files say {other}.", \
+                    [names[at] for at in others]
+        elif split and others:
+            if key == "location":
+                continue
+            return {}, "", "", []  # it holds more than one, so it is named for neither
+        elif len(others) > MIXED_ODD * len(said):
+            return {}, "", f"The files name more than one {what}: {spoken(sorted(tally))}.", [names[at] for at in others]
+        else:
             adds[key] = value
             if tally[value] < STRONG_FILES or tally[value] < STRONG_SHARE * len(names) \
                     or len(others) >= STRONG_ODD * len(said):
                 status = "weak"
+        odd += [names[at] for at in others]
+    if "event" in adds and not {"year", "location"} & {*adds, *known}:
+        status = "weak"  # one word, such as "harbor", may only be a word
+    here, there = camera_in(folder.name), Counter(filter(None, map(camera_in, names)))
+    other, count = next(iter(there.most_common(1)), ("", 0))
+    if here and count >= STRONG_FILES and other != here and other.isdigit() == here.isdigit():  # A and 1 may be one camera
+        return {}, "", f"{where} says camera {here}, but {count} of its files say camera {other}.", []
     for key in ("components", "contractors"):
-        tally = Counter(value for facts in read.values() for value in facts[key])
+        tally = Counter(value for facts in read for value in facts[key])
+        day = next(filter(organize.is_day, known.get(key, [])), None)
+        days = Counter({value: count for value, count in tally.items() if organize.is_day(value)})
+        other, count = next(iter(Counter({value: count for value, count in days.items() if value != day}).most_common(1)),
+                            ("", 0))
+        if day and count >= STRONG_FILES and count > MIXED_ODD * sum(days.values()):
+            return {}, "", f"The day above or on {where} is {day}, but {count} of its files say {other}.", []
         for value, count in tally.items():
-            if count < STRONG_FILES or count < STRONG_SHARE * len(names) or value in known.get(key, []):
+            if count < STRONG_SHARE * len(names) or value in known.get(key, []):
                 continue
-            day = next((each for each in known.get(key, []) if is_day(each) and is_day(value)), None)
-            if day:
-                return {}, "", f"The day above or on {where} is {day}, but {count} of its files say {value}.", []
             adds.setdefault(key, []).append(value)
+            if count < STRONG_FILES:
+                status = "weak"
     return adds, status, "", odd
-
-
-def is_day(word: str) -> bool:
-    return bool(re.fullmatch(r"day[\s_-]*\d+", word, re.IGNORECASE))
 
 
 def handed(folder: Path, above: dict, words: Words) -> dict:
     """What is known in this folder: what it says itself, then what the folders above say."""
-    facts = organize.own_facts(organize.spelled(folder.name, words.rules)[0], words.rules)
-    known = {**organize.handed_down(facts, above)}
-    if len(facts["locations"]) == 1:
-        known["location"] = facts["locations"][0]
-    elif facts["event"] and facts["event"] != above.get("event"):
-        known.pop("location", None)
-    if known.get("event") and not known.get("location"):
-        city = organize.confirmed_city(known["event"], known.get("year"), words.rules)
-        if city:
-            known["location"] = city
-    days = any(is_day(word) for word in facts["components"])
-    for key in ("components", "contractors"):
-        kept = [word for word in above.get(key, []) if not (days and is_day(word))]
-        known[key] = facts[key] + [word for word in kept if word not in facts[key]]
+    name = organize.spelled(folder.name, words.rules)[0]
+    facts = organize.own_facts(name, words.rules)
+    known = organize.handed_down(name, facts, above, words.rules)
+    known["components"] = list(dict.fromkeys(known["places"] + facts["components"]))
+    known["contractors"] = facts["contractors"]
     return known
 
 
@@ -391,13 +448,13 @@ def look_inside(top: Path, words: Words, above: dict | None = None) -> dict:
         context = f"{over} {folder.name}"
         known = handed(folder, inherited, words)
         formats = Counter(kind for kind in map(format_of, names) if kind)
-        parts = [decide(names, words, context)] if counted(names) else []
+        parts = [decide(names, words, over)] if counted(names) else []
         every = list(names)
         for child in inside:
             answer, held, below = visit(child, context, known)
             formats.update(held)
             every += below
-            if answer:
+            if answer and (held or answer["subject"]):  # a folder of notes has no say in what was filmed
                 parts.append(answer)
         if not parts:
             return None, formats, every
@@ -423,6 +480,8 @@ def look_inside(top: Path, words: Words, above: dict | None = None) -> dict:
             else:
                 shown["why"] = f"{answer['why']} {extra}"
             shown["odd"] = sorted({*answer["odd"], *odd})
+        if answer["status"] == "ask" and "word" not in answer:  # the folder and its files disagree: answer that first
+            shown["adds"] = {}
         answers[folder] = shown
         return answer, formats, every
 
@@ -438,13 +497,18 @@ def suggestions(root: Path, rules: dict, only: str = "") -> list:
     words = Words(rules)
     above = organize.event_above(root, rules)
     answers = {}
-    for top in [root / only] if only else direct_files(root)[1]:
+    for top in direct_files(root)[1]:  # leaves out templates and the like, chosen or not
+        if only and top.name != only:
+            continue
         answers.update(look_inside(top, words, above))
     found = {path: answer["adds"] for path, answer in answers.items() if answer["adds"]}
     today = organize.build_plan(root, rules, only)["changes"]
-    better = organize.build_plan(root, rules, only, found)["changes"]
+    better = {row["path"]: row for row in organize.build_plan(root, rules, only, found)["changes"]}
     rows = []
-    for before, after in zip(today, better):
+    for before in today:
+        after = better.get(before["path"])
+        if after is None:  # it went while the disk was being read
+            continue
         answer = dict(answers.get(root / before["path"]) or result("nothing", why="There are no files to go by."))
         if answer["status"] in ("strong", "weak") and not after["new_name"]:
             answer.update(status="nothing", why=after["note"])  # the subject alone is not a name

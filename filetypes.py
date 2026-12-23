@@ -10,7 +10,7 @@ PHOTOS = {".jpg", ".jpeg", ".png", ".heic", ".tif", ".tiff", ".gif", ".webp",
 AUDIO = {".wav", ".aif", ".aiff", ".mp3", ".aac", ".m4a", ".flac"}
 SUBTITLES = {".srt", ".vtt", ".ass", ".sbv"}
 # Written beside a clip or photo by a camera or an editing program. They say nothing about what was filmed.
-HELPERS = {".xml", ".lrv", ".thm", ".xmp"} | SUBTITLES
+HELPERS = {".xml", ".lrv", ".thm", ".xmp", ".sidecar"} | SUBTITLES
 
 
 def extension(filename: str) -> str:
