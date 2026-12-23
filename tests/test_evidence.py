@@ -130,6 +130,13 @@ class EvidenceTests(unittest.TestCase):
         slides = ["water_slide_01.mov", "water_slide_02.mov", "water_slide_03.mov"]
         self.assertEqual(evidence.choices_for(slides), list(evidence.STARTING))
         self.assertEqual(evidence.choices_for([f"gopr_hero_0{i}.mp4" for i in range(1, 4)]), list(evidence.STARTING))
+        mixed_hero = ["gopr_hero_01.mp4", "gopro_hero_02.mp4", "gopr_hero_03.mp4"]
+        self.assertEqual(evidence.choices_for(mixed_hero), list(evidence.STARTING))
+        self.assertEqual(evidence.choices_for([f"pana_lumix_0{i}.mp4" for i in range(1, 4)]), list(evidence.STARTING))
+        self.assertEqual(evidence.choices_for([f"dji_osmo_0{i}.mp4" for i in range(1, 4)]), list(evidence.STARTING))
+        self.assertEqual(evidence.choices_for([f"not_recipe_0{i}.txt" for i in range(1, 4)]), list(evidence.STARTING))
+        broll = [f"dji_broll_0{i}.mov" for i in range(1, 4)]
+        self.assertEqual(evidence.check(broll, reply("BRoll", broll), evidence.STARTING)["suggestion"], "strong")
         notes = [f"notes_please_print_0{i}.txt" for i in range(1, 4)]
         self.assertNotIn("Notes", evidence.choices_for(notes))
         self.assertFalse(evidence.check(notes, reply("Notes", notes), list(evidence.STARTING) + ["Notes"])["ok"])

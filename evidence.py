@@ -257,8 +257,12 @@ def kinds_in(filename: str, choices: list) -> list:
     for choice in choices:
         if choice in known or choice in found:
             continue
-        if _plain(choice) in tokens and _plain(choice) not in STOP and _plain(choice) not in LINK_WORDS:
-            found.append(choice)
+        plain = _plain(choice)
+        if plain not in tokens or plain in STOP or plain in LINK_WORDS:
+            continue
+        if any(prev in NEGATION for prev in tokens[: tokens.index(plain)]):
+            continue
+        found.append(choice)
     return found
 
 
@@ -281,13 +285,15 @@ def _inferred(names: list, context: str = "") -> str | None:
         tokens = _tokens(name)
         if (
             _poisoned(tokens)
-            or any(token in MILD_ORDERS for token in tokens)
+            or any(token in MILD_ORDERS or token in CAMERA_PREFIXES for token in tokens)
             or _camera(name)
             or kinds_in(name, linked)
         ):
             continue
         for token in set(tokens):
             if len(token) < 4 or token in STOP:
+                continue
+            if any(prev in NEGATION for prev in tokens[: tokens.index(token)]):
                 continue
             counts[token] = counts.get(token, 0) + 1
     ranked = sorted((count, token) for token, count in counts.items() if count >= 3)
