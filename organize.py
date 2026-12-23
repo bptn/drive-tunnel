@@ -126,7 +126,8 @@ def protected(path: Path, root: Path) -> bool:
 def word_pattern(word: str) -> str:
     """'Panel Discussions' also matches Panel_Discussions and PanelDiscussions."""
     pieces = [re.escape(piece) for piece in re.split(r"[\s_-]+", word.strip()) if piece]
-    return rf"(?<![A-Za-z0-9]){r'[\s_-]*'.join(pieces)}(?![A-Za-z0-9])"
+    joined = r"[\s_-]*".join(pieces)
+    return rf"(?<![A-Za-z0-9]){joined}(?![A-Za-z0-9])"
 
 
 def boundary_matches(name: str, words: list) -> list:
@@ -205,7 +206,7 @@ def own_facts(name: str, rules: dict) -> dict:
         "event": events[0] if len(events) == 1 else None,
         "year": years[0] if len(years) == 1 else None,
         "location": locations[0] if len(locations) == 1 else None,
-        "content": boundary_find(name, rules["content_types"]),
+        "contents": boundary_matches(name, rules["content_types"]),
         "components": boundary_matches(name, [word for word in rules["components"] if word not in KIND_LABELS]),
         "contractors": boundary_matches(name, rules["contractors"]),
         "kind": kind_word(name),
@@ -277,9 +278,7 @@ def contents_of(path: Path, rules: dict) -> tuple:
             continue
         kinds.update(file_kinds(current))
         if not protected(current, path):
-            word = own_facts(current.name, rules)["content"]
-            if word:
-                words.add(word)
+            words.update(own_facts(current.name, rules)["contents"])
     return kinds, words
 
 
@@ -303,19 +302,18 @@ def propose(path: Path, root: Path, rules: dict, inherited: dict) -> dict:
     if not event:
         return row(relative, "needs-decision", "", "No event name on this folder or its parent. Nothing was guessed.")
     kinds, words = contents_of(path, rules)
-    if facts["content"]:
-        words.add(facts["content"])
+    words.update(facts["contents"])
     mixed = len(kinds) > 1 or len(words) > 1
-    content = facts["content"]
+    content = facts["contents"]  # every one the folder itself states
     if not content and not mixed:
-        content = next(iter(words or kinds), None)
+        content = sorted(words or kinds)
     parts = [label(event), year]
     if top:
         parts.append(label(facts["location"]) if facts["location"] else "LocationUnconfirmed")
     elif facts["location"]:
         parts.append(label(facts["location"]))
     if not (top and mixed):  # a top folder holding several kinds stops at the place
-        rest = [content, facts["kind"], *facts["components"], *facts["contractors"]]
+        rest = [*content, facts["kind"], *facts["components"], *facts["contractors"]]
         rest += other_words(path.name, rules)
         for word in rest:
             if word and label(word).casefold() not in [part.casefold() for part in parts]:
@@ -399,6 +397,11 @@ def build_plan(root: Path, rules: dict) -> dict:
     return {"root": str(root.resolve()), "identity": identity(root), "counts": counts, "changes": changes}
 
 
+def shown(text: str) -> str:
+    """One row on screen, whatever is in a folder name."""
+    return "".join(char if char.isprintable() else "?" for char in text)
+
+
 def render(plan: dict) -> str:
     lines = [
         f"Media before: {plan['counts']['mov']} MOV, {plan['counts']['mxf']} MXF, "
@@ -408,11 +411,11 @@ def render(plan: dict) -> str:
     ]
     for item in plan["changes"]:
         if item["action"] == "rename":
-            lines.append(f"rename  {item['path']}  ->  {item['new_name']}")
-            lines.append(f"        {item['note']}")
+            lines.append(shown(f"rename  {item['path']}  ->  {item['new_name']}"))
+            lines.append(shown(f"        {item['note']}"))
         elif item["action"] == "needs-decision":
-            lines.append(f"skip    {item['path']}")
-            lines.append(f"        {item['note']}")
+            lines.append(shown(f"skip    {item['path']}"))
+            lines.append(shown(f"        {item['note']}"))
     if not any(item["action"] == "rename" for item in plan["changes"]):
         lines.append("No renames are ready.")
     return "\n".join(lines)

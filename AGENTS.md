@@ -50,7 +50,7 @@ Run all three before asking for a review. None needs a Google account.
 - `python3 -m unittest discover tests`: the rules that protect files and accounts. Seconds.
 - `no_proxy='*' python3 tests/end_to_end.py`: the whole program against a fake Drive, driven through a terminal. A few minutes. `no_proxy` avoids a macOS crash in forked processes.
 - Add a test with every behavior change.
-- Tested on macOS with Python 3.14 only. Python 3.9, Linux and Windows are untested.
+- Tested on macOS with Python 3.9 and 3.14. Run both before merging. Linux and Windows are untested.
 
 ## Working together
 

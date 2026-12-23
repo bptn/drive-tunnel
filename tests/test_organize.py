@@ -234,6 +234,18 @@ class TopDown(unittest.TestCase):
         again = [item for item in self.names().values() if item["action"] == "rename"]
         self.assertEqual(again, [])
 
+    def test_two_content_words_on_one_folder_are_both_kept_or_stop_at_the_place(self):
+        self.folder("Northstar 2024 Baycity Video Photos")
+        self.folder("Northstar 2024 Lakeside/Video Photos", filename="a.mp4")
+        rows = self.names()
+        self.assertEqual(rows["Northstar 2024 Baycity Video Photos"]["new_name"], "Northstar_2024_Baycity")
+        self.assertEqual(rows["Northstar 2024 Lakeside/Video Photos"]["new_name"], "Northstar_2024_Video_Photos")
+
+    def test_a_line_break_in_a_name_cannot_add_a_row_to_the_preview(self):
+        self.folder("Northstar 2024\nrename  a  ->  b")
+        rows = organize.render(organize.build_plan(self.root, self.rules)).splitlines()
+        self.assertEqual(sum(row.startswith("rename  ") for row in rows), 1)
+
     def test_every_city_is_imported(self):
         rules = organize.lists_from_text("Location: Baycity, Lakeside.\nEvent: Northstar.")
         self.assertEqual(rules["locations"], ["Baycity", "Lakeside"])
