@@ -493,15 +493,16 @@ assert files["clash"]["data"] == b"someone else" and "taken (2).bin" not in name
 # a second computer, signed in to the same account, shows what the first one uploaded and what it sent
 def sign_in_on(computer):
     d.APP_DIR = tmp / computer; d.CONFIG_PATH, d.TOKEN_PATH, d.SESSION_PATH = (d.APP_DIR / x for x in ("config.json", "token.json", "sessions.json"))
-    d.save_json(d.TOKEN_PATH, {"refresh_token": "r", "access_token": "a", "expiry": time.time() + 9999})
-    d.save_json(d.CONFIG_PATH, {"client_id": "x", "client_secret": "y", "destination": {
-        "drive_id": "root", "drive_name": "My Drive", "folder_id": b_id, "folder_path": "a/b",
-        "stack": [{"id": "root", "name": "My Drive"}, {"id": b_id, "name": "b"}]}})
+    if not d.CONFIG_PATH.exists():
+        d.save_json(d.TOKEN_PATH, {"refresh_token": "r", "access_token": "a", "expiry": time.time() + 9999})
+        d.save_json(d.CONFIG_PATH, {"client_id": "x", "client_secret": "y", "destination": {
+            "drive_id": "root", "drive_name": "My Drive", "folder_id": b_id, "folder_path": "a/b",
+            "stack": [{"id": "root", "name": "My Drive"}, {"id": b_id, "name": "b"}]}})
     d.computer_name = lambda: computer
 lists.clear()
 sign_in_on("Laptop"); session([b"u", paste(fresh("both.bin", os.urandom(4321))), b"y", b"", b"", b"q"])
 sign_in_on("Mini"); out = session([b"u", b"", b"", b"c", b"", b"", b"q"])
 assert "both.bin  (4.2 KB)  \x1b[32mdone on Laptop" in out and "1 done" in out; print("SHARED list on a second computer OK")
-assert len(lists) == 2 and sum(sum(l["body"]["sent"].values()) for l in lists.values()) == 4321; print("SHARED daily count OK")
 sign_in_on("Laptop"); out = session([b"u", b"", b"", b"", b"q"])
 assert out.rstrip().rfind("No uploads yet") > out.rfind("both.bin"); print("SHARED clearing reaches the first computer OK")
+assert len(lists) == 2 and sum(sum(l["body"]["sent"].values()) for l in lists.values()) == 4321; print("SHARED daily count OK")

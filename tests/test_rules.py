@@ -794,8 +794,9 @@ class PretendDrive:
     def __init__(self, d):
         self.d, self.files, self.offline, self.token = d, {}, False, {}
 
-    def call(self, url, method="GET", body=None, headers=None, retry=None):
+    def call(self, url, method="GET", body=None, headers=None, retry=None, timeout=0, patient=True):
         d = self.d
+        assert timeout == 10 and not patient, "the list must never hold anything up"
         if self.offline:
             raise SystemExit("Can't reach Google.")
         parts = d.urllib.parse.urlparse(url)
@@ -811,13 +812,14 @@ class PretendDrive:
             assert "'me' in owners" in query["q"][0]
             reply = {"files": [
                 {"id": key, "md5Checksum": hashlib.md5(file["data"]).hexdigest(), "size": str(len(file["data"])),
-                 "appProperties": file["appProperties"]} for key, file in self.files.items() if not file["trashed"]]}
+                 "shared": file.get("shared", False), "appProperties": file["appProperties"]} for key, file in self.files.items() if not file["trashed"]]}
         elif file_id not in self.files:
             return 404, {}, b"{}"
         elif "alt" in query:
             return 200, {}, self.files[file_id]["data"]
         else:
-            reply = {"id": file_id, "trashed": self.files[file_id]["trashed"]}
+            reply = {"id": file_id, "trashed": self.files[file_id]["trashed"],
+                     "shared": self.files[file_id].get("shared", False)}
         return 200, {}, d.json.dumps(reply).encode()
 
 
@@ -830,8 +832,10 @@ class SeveralComputers(Base):
     def computer(self, name):
         """The program on another computer, signed in to the same account."""
         uploads = self.d.Uploads(self.drive)
-        uploads.path = self.tmp / f"{name}.json"
-        uploads.shared.fresh = not uploads.path.exists()
+        uploads.path = self.tmp / name / "queue.json"
+        uploads.path.parent.mkdir(exist_ok=True)
+        uploads.items = self.d.load_json(uploads.path, [])
+        uploads.shared = self.d.SharedList(uploads)
         uploads.name = name
         return uploads
 
@@ -894,10 +898,105 @@ class SeveralComputers(Base):
         self.sync(laptop), self.sync(mini), self.sync(laptop)
         laptop.clear_done()
         self.assertEqual(self.names(laptop), [("two.zip", "failed")])
-        mini.items.append(self.done("later.zip", 2000.0))
+        mini.items.append(self.done("later.zip", 1.0))  # a clock that runs behind changes nothing
         self.sync(laptop), self.sync(mini), self.sync(laptop)
         for uploads in (laptop, mini):
-            self.assertEqual(sorted(self.names(uploads)), [("later.zip", "done"), ("two.zip", "failed")])
+            self.assertEqual(sorted(self.names(uploads)),
+                             [("later.zip", "done"), ("two.zip", "failed")])
+            self.assertEqual(uploads.shared.cleared, set(), "nothing left to remember")
+
+    def test_a_clear_without_internet_arrives_later(self):
+        laptop, mini = self.computer("Laptop"), self.computer("Mini")
+        laptop.items = [self.done("one.zip")]
+        self.sync(laptop), self.sync(mini)
+        self.drive.offline = True
+        mini.clear_done()
+        mini.close()
+        self.drive.offline = False
+        mini = self.computer("Mini")
+        self.sync(mini), self.sync(laptop)
+        self.assertEqual(self.names(mini) + self.names(laptop), [])
+
+    def test_a_key_acts_on_the_upload_that_was_on_screen(self):
+        d, laptop, mini = self.d, self.computer("Laptop"), self.computer("Mini")
+        mini.items = [self.done("one.zip"), self.queued("two.zip", id="2", status="paused"),
+                      self.queued("three.zip", id="3", status="paused")]
+        self.sync(mini), self.sync(laptop)
+
+        class Keys:
+            def idle(self, seconds):
+                return True
+
+        browser = d.Browser(self.drive, "a@x.test", Keys(), mini)
+        browser.ready, browser.following, browser.chosen = True, False, 1
+        d.screen = lambda lines: None
+        browser.draw([])
+        laptop.clear_done()
+        self.sync(laptop), self.sync(mini)  # the first row goes before the key is read
+        browser.queue_key("x")
+        self.assertEqual(self.names(mini), [("three.zip", "paused")])
+        mini.items.insert(0, self.done("four.zip"))
+        browser.chosen = 0
+        browser.draw([])
+        self.sync(mini), self.sync(laptop), laptop.clear_done(), self.sync(laptop), self.sync(mini)
+        browser.queue_key("x")
+        self.assertEqual(self.names(mini), [("three.zip", "paused")])
+        self.assertIn("another computer", browser.note)
+
+    def test_no_upload_starts_before_the_other_computers_are_counted(self):
+        mini = self.computer("Mini")
+        mini.items = [self.queued("one.zip")]
+        with mock.patch.object(mini.shared.thread, "is_alive", return_value=True):
+            self.assertIsNone(mini.next_waiting())
+            mini.shared.started -= 30  # a slow connection does not hold it for ever
+            self.assertIsNotNone(mini.next_waiting())
+            mini.shared.started += 30
+            self.sync(mini)
+            self.assertIsNotNone(mini.next_waiting())
+
+    def test_the_file_is_kept_up_to_date_while_waiting_and_at_the_end(self):
+        d, mini, minute = self.d, self.computer("Mini"), str(int(time.time() // 60))
+        mini.items = [self.queued("one.zip")]
+        self.sync(mini)
+        written = lambda: d.json.loads(self.drive.files["f0"]["data"])
+        first = written()["updated"]
+        with mock.patch("time.time", return_value=time.time() + 130):
+            self.sync(mini)
+        self.assertGreater(written()["updated"], first)
+        mini.shared.closing = True
+        with mock.patch.object(d, "usage_buckets", return_value={minute: 9}):
+            self.sync(mini)
+        self.assertEqual(written()["sent"], {minute: 9})
+
+    def test_a_long_history_does_not_push_out_current_uploads(self):
+        mini = self.computer("Mini")
+        mini.items = [self.queued("now.zip", id="now", status="paused")] + [self.done(f"{n}.zip") for n in range(600)]
+        self.sync(mini)
+        items = self.d.json.loads(self.drive.files["f0"]["data"])["items"]
+        self.assertEqual((len(items), items[0]["path"], items[-1]["path"]), (501, "now.zip", "599.zip"))
+
+    def test_nothing_new_is_written_to_a_file_others_can_read(self):
+        mini = self.computer("Mini")
+        self.sync(mini)
+        for uploads in (mini, self.computer("Mini")):
+            newest = f"f{len(self.drive.files) - 1}"
+            self.drive.files[newest]["shared"] = True
+            before = self.drive.files[newest]["data"]
+            uploads.items = [self.done("private.zip")]
+            uploads.shared.written = None
+            self.sync(uploads)
+            self.assertEqual(self.drive.files[newest]["data"], before)
+        self.assertEqual(len(self.drive.files), 3)
+
+    def test_a_command_line_upload_is_counted_everywhere(self):
+        d = self.d
+        d.Auth = lambda: self.drive
+        with d.uploading():
+            pass
+        self.assertEqual(self.drive.files, {})
+        with d.uploading():
+            d.record_sent(77)
+        self.assertEqual(sum(d.json.loads(self.drive.files["f0"]["data"])["sent"].values()), 77)
 
     def test_finished_uploads_come_back_after_signing_out_and_in(self):
         laptop = self.computer("Laptop")
@@ -933,8 +1032,8 @@ class SeveralComputers(Base):
         d, mini = self.d, self.computer("Mini")
         mini.items = [self.done("mine.zip")]
         item = {"id": "x", "path": "a\x1b[2Jb", "size": 1, "status": "done", "location": "", "ended_at": 5}
-        far = {"sent": {"99999999999": 9e20}, "items": [item, {**item, "status": "odd"}], "name": "N\x1b[31m", "cleared": 0}
-        for data in (b"{", b"[]", b'{"items": 5}', b'{"items": [{"status": "done", "size": Infinity}]}', b'{"cleared": "x"}',
+        far = {"sent": {"99999999999": 9e20}, "items": [item, {**item, "status": "odd"}], "name": "N\x1b[31m"}
+        for data in (b"{", b"[]", b'{"items": 5}', b'{"items": [{"status": "done", "size": Infinity}]}', b'{"cleared": 5}', b'{"cleared": [{}]}',
                      d.json.dumps(far).encode()):
             self.drive.files["bad"] = {"data": data, "trashed": False, "appProperties": {"computer": "Bad"}}
             self.sync(mini)
