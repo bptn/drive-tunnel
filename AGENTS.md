@@ -29,7 +29,7 @@ Everything is in `drive_tunnel.py`.
 - `Hasher` computes the MD5 from the bytes being sent. On resume it re-reads the part already sent.
 - `sync_tree` creates folders first, then uploads files in parallel. `STOP` ends the workers.
 - `Uploads` is the queue: one worker thread, saved to `queue.json`. While it runs, `SINK` sends messages and progress to the screen instead of printing.
-- `SharedList` keeps the list and the daily count the same on an account's computers. Each writes only its own file in My Drive, found by `appProperties`. `Uploads.items` is this computer's queue; `Uploads.listed()` adds the others for the screen, and nothing from them may enter `items`. `SharedList.busy` is held while the account changes, so one account's list is never written to another.
+- `SharedList` keeps the list and the daily count the same on an account's computers. Each writes only its own file in My Drive, found by `appProperties`. `Uploads.items` is this computer's queue; `Uploads.listed()` adds the others for the screen, and nothing from them may enter `items`. It does nothing before the person says yes (`sharing()`), and it is an estimate: two computers can still start uploads at the same moment. `SharedList.busy` is held while the account changes, so one account's list is never written to another.
 - `sign_in`, `keep_sign_in` and `sign_out` handle accounts, from the command line and from `S` in the view. `Uploads.frozen` holds the queue while the account changes.
 - The view reports mouse clicks. `Browser.clicks` maps screen rows to actions, so lines must not wrap.
 - `Browser` is the full-screen view. `run_picker` is the older `dest` picker, which leads into it.

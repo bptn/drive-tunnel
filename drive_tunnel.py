@@ -353,8 +353,19 @@ def client_from_file(path: Path) -> dict:
 
 def connect(path: Path) -> None:
     """Remember the company's connection file. The file itself is not needed again."""
-    config = {**load_config(), **client_from_file(path)}
-    save_json(CONFIG_PATH, config)
+    client = client_from_file(path)
+    with STATE_LOCK:
+        save_json(CONFIG_PATH, {**load_config(), **client})
+
+
+def sharing() -> bool | None:
+    """Whether this person said yes to keeping their uploads list in their My Drive. None: not asked yet."""
+    return load_config().get("share_list")
+
+
+def set_sharing(yes: bool) -> None:
+    with STATE_LOCK:
+        save_json(CONFIG_PATH, {**load_config(), "share_list": yes})
 
 
 def load_config() -> dict:
@@ -378,19 +389,19 @@ def saved_destination() -> dict:
 
 
 def remember_destination(dest: dict) -> None:
-    config = load_config()
-    config["destination"] = dest
-    # client_id and client_secret stay in the same file. Keep them.
-    save_json(CONFIG_PATH, config)
+    with STATE_LOCK:  # client_id and client_secret stay in the same file. Keep them.
+        save_json(CONFIG_PATH, {**load_config(), "destination": dest})
 
 
 def forget_work() -> None:
     """Remove the queue, saved folder and half-finished uploads. The daily count stays."""
     for path in (APP_DIR / "queue.json", APP_DIR / "cleared.json", SESSION_PATH):
         path.unlink(missing_ok=True)
-    config = load_config()
-    if config.pop("destination", None) is not None:
-        save_json(CONFIG_PATH, config)
+    with STATE_LOCK:
+        config = load_config()
+        kept = {key: value for key, value in config.items() if key not in ("destination", "share_list")}
+        if kept != config:
+            save_json(CONFIG_PATH, kept)
 
 
 def connected_disks() -> list:
@@ -436,9 +447,8 @@ def use_account(email: str) -> None:
     carried = usage_path()
     if before:
         forget_work()
-    config = load_config()
-    config["account"] = email
-    save_json(CONFIG_PATH, config)
+    with STATE_LOCK:
+        save_json(CONFIG_PATH, {**load_config(), "account": email})
     if not before and carried.exists():  # counted before accounts were tracked
         carried.replace(usage_path())
 
@@ -462,35 +472,47 @@ class Auth:
         secure_dir()
         self.client = load_client()
         self.token = load_json(TOKEN_PATH, {})
+        self.renewing = threading.Lock()  # not STATE_LOCK: the screen must not wait for Google
 
-    def access_token(self) -> str:
-        with STATE_LOCK:
-            return self._access_token()
+    def access_token(self, timeout: int = 120, patient: bool = True) -> str:
+        token = self.token
+        if token.get("access_token") and time.time() < token.get("expiry", 0) - 60:
+            return token["access_token"]
+        if not self.renewing.acquire(timeout=-1 if patient else timeout):
+            raise SystemExit("Still renewing your sign-in. Try again in a moment.")
+        try:
+            return self._access_token(timeout, patient)
+        finally:
+            self.renewing.release()
 
-    def _access_token(self) -> str:
-        expiry = self.token.get("expiry", 0)
-        if self.token.get("access_token") and time.time() < expiry - 60:
-            return self.token["access_token"]
-        if not self.token.get("refresh_token"):
+    def _access_token(self, timeout: int, patient: bool) -> str:
+        token = self.token  # signing in as someone else replaces it
+        if token.get("access_token") and time.time() < token.get("expiry", 0) - 60:
+            return token["access_token"]
+        if not token.get("refresh_token"):
             raise SystemExit("You're not signed in. To sign in, run: python3 drive_tunnel.py auth")
         status, _headers, payload = post_form(
             TOKEN_URL,
             {
                 "client_id": self.client["client_id"],
                 "client_secret": self.client["client_secret"],
-                "refresh_token": self.token["refresh_token"],
+                "refresh_token": token["refresh_token"],
                 "grant_type": "refresh_token",
             },
+            patient,
+            timeout,
         )
         data = json.loads(payload.decode() or "{}")
         if status in (400, 401):
             raise SignInEnded("Google ended your sign-in. Close Drive Tunnel and open it again to sign back in.")
         if status != 200:
             raise SystemExit(f"Google couldn't renew your sign-in just now ({status}). Try again in a few minutes.")
-        self.token["access_token"] = data["access_token"]
-        self.token["expiry"] = time.time() + int(data.get("expires_in", 3600))
-        save_json(TOKEN_PATH, self.token)
-        return self.token["access_token"]
+        with STATE_LOCK:
+            token["access_token"] = data["access_token"]
+            token["expiry"] = time.time() + int(data.get("expires_in", 3600))
+            if token is self.token:
+                save_json(TOKEN_PATH, token)
+        return token["access_token"]
 
     def call(
         self,
@@ -509,7 +531,7 @@ class Auth:
         attempt = 0
         refreshed = False
         while True:
-            token = self.access_token()
+            token = self.access_token(timeout, patient)
             status, response_headers, payload = api_request(token, url, method, body, headers, retry, timeout)
             if status == 401 and not refreshed:
                 refreshed = True
@@ -525,11 +547,11 @@ class Auth:
             return status, response_headers, payload
 
 
-def post_form(url: str, fields: dict):
+def post_form(url: str, fields: dict, retry: bool = True, timeout: int = 120):
     data = urllib.parse.urlencode(fields).encode()
     headers = {"Content-Type": "application/x-www-form-urlencoded"}
     try:
-        return request(url, "POST", data, headers, retry=True)
+        return request(url, "POST", data, headers, retry, timeout)
     except (OSError, http.client.HTTPException) as exc:
         raise SystemExit(f"Can't reach Google. Check your internet connection. Details: {exc}") from exc
 
@@ -1565,6 +1587,12 @@ def keep_sign_in(token: dict, email: str) -> None:
     save_json(TOKEN_PATH, token)
 
 
+def leave_list(email: str = "") -> None:
+    """Before this account goes: its other computers should not go on showing uploads this one forgets."""
+    if load_json(TOKEN_PATH, {}).get("refresh_token") and sharing() and load_config().get("account") != email:
+        Uploads(Auth()).shared.sync(leaving=True)
+
+
 def sign_out() -> None:
     refresh = load_json(TOKEN_PATH, {}).get("refresh_token")
     if refresh:
@@ -1580,6 +1608,7 @@ def command_auth(args) -> None:
         connect(Path(args.client).expanduser())
     token = sign_in(load_client())
     email = account_of(token)
+    leave_list(email)
     keep_sign_in(token, email)
     lock.close()
     eprint(tone(f"You're signed in as {email}. Your sign-in is saved on this computer, and other users can't read it.", "green"))
@@ -1588,6 +1617,7 @@ def command_auth(args) -> None:
 
 def command_logout(_args) -> None:
     lock = only_window()  # an open window would write the queue back
+    leave_list()
     sign_out()
     lock.close()
     eprint(tone("You're signed out. Your uploads list and upload folder choice are cleared. Giving this computer to someone else? Also remove Drive Tunnel at https://myaccount.google.com/permissions", "green"))
@@ -2290,6 +2320,8 @@ class Uploads:
     def move(self, item: dict, step: int) -> int:
         """Change the order. Returns where the item ends up."""
         with self.lock:
+            if item not in self.items:  # cleared on another computer a moment ago
+                return 0
             here = self.items.index(item)
             there = max(0, min(len(self.items) - 1, here + step))
             self.items[here], self.items[there] = self.items[there], self.items[here]
@@ -2412,7 +2444,6 @@ class SharedList:
         self.uploads = uploads
         self.items: list = []  # what the other computers list, and finished ones from before a sign-out
         self.trouble = ""
-        self.notice = ""  # said once, when this computer's file is made
         self.wake = threading.Event()
         self.busy = threading.Lock()  # held for a whole pass, and while the account changes
         self.closing = False
@@ -2439,7 +2470,7 @@ class SharedList:
 
     def counted(self) -> bool:
         """Whether the other computers' share of the daily limit is known, or not coming soon."""
-        waiting = self.thread.is_alive() and not (self.read_own or self.trouble)
+        waiting = self.thread.is_alive() and sharing() and not (self.read_own or self.trouble)
         return not waiting or time.monotonic() - self.started > 20
 
     def work(self) -> None:
@@ -2452,7 +2483,7 @@ class SharedList:
             self.wake.clear()
 
     def sync(self, leaving: bool = False) -> None:
-        if not self.uploads.auth:  # signed out
+        if not self.uploads.auth or not sharing():  # signed out, or not wanted
             return
         self.deadline = time.monotonic() + (10 if leaving or self.closing else 60)
         try:
@@ -2498,7 +2529,7 @@ class SharedList:
             page = reply.get("nextPageToken")
             if not page:
                 break
-        others, seen = [], {}
+        others, seen = {}, {}
         for file in records:
             mine = file["appProperties"].get("computer") == me
             if mine:
@@ -2506,6 +2537,8 @@ class SharedList:
                     self.file_id = self.file_id or file["id"]
                 if self.read_own or file["id"] != self.file_id:
                     continue
+            elif file.get("shared"):  # that computer has started a private one
+                continue
             if int(file.get("size", 0)) > 5_000_000:
                 continue
             known = self.seen.get(file["id"])
@@ -2522,9 +2555,11 @@ class SharedList:
                 self.cleared |= record["cleared"]
             else:
                 seen[file["id"]] = (file.get("md5Checksum"), record)
-                others.append(record)
+                computer = file["appProperties"].get("computer", file["id"])
+                if computer not in others or others[computer]["updated"] < record["updated"]:
+                    others[computer] = record
         self.read_own, self.seen = True, seen
-        self.show(others)
+        self.show(list(others.values()))
 
     def show(self, others: list) -> None:
         now, sent, listed = time.time(), {}, []
@@ -2574,7 +2609,7 @@ class SharedList:
             items = [{**item, "kept": True} for item in self.kept] + items
             cleared = sorted(self.cleared)
         done = [item for item in items if item["status"] == "done"]
-        items = [item for item in items if item["status"] != "done"] + done[-500:]
+        items = [item for item in items if item["status"] != "done"][:300] + done[-300:]  # well under the size read() accepts
         steady = [[item for key, item in entry.items() if key != "progress"] for entry in items], cleared
         with STATE_LOCK:
             sent = usage_buckets()
@@ -2595,7 +2630,6 @@ class SharedList:
                 "description": "Drive Tunnel keeps your uploads list the same on all your computers with this file.",
                 "appProperties": {self.MARK: "uploads", "computer": computer_id()},
             })["id"]
-            self.notice = "Your uploads list is now kept in your My Drive too, so your other computers can show it."
         self.ask(f"{UPLOAD}/{self.file_id}?uploadType=media&fields=id", "PATCH",
                  {"name": name, "updated": time.time(), "cleared": cleared, "items": items, "sent": sent})
         self.written, self.written_sent, self.written_at = steady, sent, time.time()
@@ -2611,7 +2645,7 @@ class SharedList:
             detail = "needs an answer there"
         path = Path(item["path"])
         return {"id": item["id"], "path": path.name + ("/" if path.is_dir() else ""), "size": item["size"],
-                "location": item["location"], "status": status, "detail": detail, "progress": progress,
+                "location": item["location"][:300], "status": status, "detail": detail[:300], "progress": progress,
                 "ended_at": item.get("ended_at", 0), "unchecked": bool(item.get("unchecked")), "kept": False}
 
 
@@ -2625,14 +2659,14 @@ def shared_record(data: dict) -> dict:
         items.append({
             **{key: printable(str(item.get(key, "")))[:2000] for key in ("id", "path", "location", "status")},
             "detail": printable(str(item.get("progress") or item.get("detail") or ""))[:2000],
-            "size": max(0, int(item["size"])), "ended_at": min(now, float(item.get("ended_at", 0))),
+            "size": min(10**15, max(0, int(item["size"]))), "ended_at": min(now, float(item.get("ended_at", 0))),
             "unchecked": bool(item.get("unchecked")), "kept": bool(item.get("kept")),
         })
     return {
         "name": printable(str(data.get("name") or "another computer"))[:40],
         "updated": min(now, float(data.get("updated", 0))), "cleared": {str(one) for one in data.get("cleared", [])},
         "items": items,
-        "sent": {str(int(minute)): max(0, int(count)) for minute, count in data.get("sent", {}).items()
+        "sent": {str(int(minute)): min(10**13, max(0, int(count))) for minute, count in data.get("sent", {}).items()
                  if int(minute) * 60 <= now + 60},
     }
 
@@ -2839,7 +2873,7 @@ class Browser:
         below = [""]
         detail = Toned(chosen["detail"], uploads.color_of(chosen)) if chosen and not chosen.get("ask") else ""
         for message in (Toned(uploads.trouble, "red"), Toned(uploads.holding, "yellow"), detail,
-                        Toned(uploads.shared.trouble or uploads.shared.notice, "gray"), self.note):
+                        Toned(uploads.shared.trouble, "gray"), self.note):
             if message:
                 below += painted(message, width - 1)
         said = below[1:2]
@@ -3184,10 +3218,19 @@ class Browser:
             self.note = "Drop a folder, or the naming-steps text file."
         return True
 
-    def yes_no(self, title: str) -> bool:
+    def ask_to_share(self) -> None:
+        """Once for each account: nothing about their uploads goes to Drive before a yes."""
+        yes = self.yes_no("Show your uploads on all your computers?", (
+            "Drive Tunnel would keep your uploads list and daily total in a small file in your own My Drive: names, "
+            "sizes, folders, results and this computer's name. Only you can see it.", "",
+            "Say yes on each computer. You can change this later: press S on UPLOADS."))
+        set_sharing(yes)
+        self.uploads.shared.wake.set()
+
+    def yes_no(self, title: str, more: tuple = ()) -> bool:
         width = max(20, shutil.get_terminal_size().columns - 1)
         lines = [printable(title)[:width], "", "Y  Yes", "N  No"]
-        screen(lines)
+        screen([*lines, "", *(row for text in more for row in (wrap(text, width) or [""]))])
         self.keyboard.discard_keys()
         kind, value = self.keyboard.next_action()
         clicked = kind == "click"
@@ -3633,7 +3676,9 @@ class Browser:
         try:
             screen(
                 [f"Signed in as \033[1;36m{self.account}\033[0m", "",
-                 "S  switch accounts", "O  sign out and quit", "N  stay signed in", "",
+                 "S  switch accounts", "O  sign out and quit",
+                 f"L  show your uploads on all your computers (now {'on' if sharing() else 'off'})",
+                 "N  stay signed in", "",
                  *painted(Toned(
                      f"Signing out or switching to a different account clears your uploads list ({unfinished} unfinished), your upload folder choice and any upload progress. Your files on this computer and in Drive aren't deleted.", "yellow"),
                      shutil.get_terminal_size().columns - 1,
@@ -3642,7 +3687,13 @@ class Browser:
             self.keyboard.discard_keys()
             kind, value = self.keyboard.next_action()
             value = value.lower() if len(value) == 1 else value
-            if kind != "key" or value not in ("s", "o") or not self.keyboard.idle(0.1):
+            if kind != "key" or value not in ("s", "o", "l") or not self.keyboard.idle(0.1):
+                return
+            if value == "l":
+                set_sharing(not sharing())
+                uploads.shared.forget(fresh=False)
+                self.note = Toned("On. Your other computers will show these uploads." if sharing() else
+                                  "Off. You can delete the \"Drive Tunnel uploads\" files in your My Drive.", "green")
                 return
             if value == "o":
                 screen([paint("Signing out...", "blue")])
@@ -3917,6 +3968,8 @@ class Browser:
     def run(self) -> None:
         while True:
             try:
+                if self.uploads.auth and sharing() is None:
+                    self.ask_to_share()
                 while self.uploads.changed:  # show what has just arrived in Drive
                     self.cache.pop(self.uploads.changed.pop(), None)
                 rows = [] if self.ready or self.organizing else self.rows()

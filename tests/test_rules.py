@@ -827,6 +827,7 @@ class SeveralComputers(Base):
     def setUp(self):
         super().setUp()
         self.d.secure_dir()
+        self.d.set_sharing(True)
         self.drive = PretendDrive(self.d)
 
     def computer(self, name):
@@ -973,7 +974,7 @@ class SeveralComputers(Base):
         mini.items = [self.queued("now.zip", id="now", status="paused")] + [self.done(f"{n}.zip") for n in range(600)]
         self.sync(mini)
         items = self.d.json.loads(self.drive.files["f0"]["data"])["items"]
-        self.assertEqual((len(items), items[0]["path"], items[-1]["path"]), (501, "now.zip", "599.zip"))
+        self.assertEqual((len(items), items[0]["path"], items[-1]["path"]), (301, "now.zip", "599.zip"))
 
     def test_nothing_new_is_written_to_a_file_others_can_read(self):
         mini = self.computer("Mini")
@@ -987,6 +988,9 @@ class SeveralComputers(Base):
             self.sync(uploads)
             self.assertEqual(self.drive.files[newest]["data"], before)
         self.assertEqual(len(self.drive.files), 3)
+        laptop = self.computer("Laptop")
+        self.sync(laptop)
+        self.assertEqual(self.names(laptop), [("private.zip", "done")], "one list for each computer")
 
     def test_a_command_line_upload_is_counted_everywhere(self):
         d = self.d
@@ -1041,6 +1045,72 @@ class SeveralComputers(Base):
         self.assertEqual(len(mini.listed()), 2)
         self.assertNotIn("\x1b", mini.line(mini.listed()[1]))
         self.assertEqual(d.sent_last_day(), 0)
+        self.drive.files["bad"]["data"] = d.json.dumps(
+            {"sent": {str(int(time.time() // 60)): 10**400}, "items": [{**item, "size": 10**400}]}).encode()
+        self.sync(mini)
+        mini.summary(), [mini.line(one) for one in mini.listed()]
+
+    def test_nothing_is_sent_without_a_yes(self):
+        d, mini = self.d, self.computer("Mini")
+        mini.items = [self.done("mine.zip")]
+        answers = ["n", "l"]
+
+        class Keys:
+            def discard_keys(self):
+                pass
+
+            def next_action(self):
+                return "key", answers.pop(0)
+
+            def idle(self, seconds):
+                return True
+
+        browser = d.Browser(self.drive, "a@x.test", Keys(), mini)
+        shown = []
+        d.screen = lambda lines: shown.append(" ".join(lines))
+        d.forget_work()
+        self.assertIsNone(d.sharing(), "each account is asked for itself")
+        self.sync(mini)
+        browser.ask_to_share()
+        self.assertIn("your own My Drive", shown[-1])
+        self.sync(mini)
+        self.assertEqual((d.sharing(), self.drive.files), (False, {}))
+        browser.account_menu()
+        self.sync(mini)
+        self.assertEqual((d.sharing(), len(self.drive.files)), (True, 1))
+
+    def test_a_slow_sign_in_renewal_does_not_hold_the_screen(self):
+        d = self.d
+        d.save_json(d.CONFIG_PATH, {"client_id": "c", "client_secret": "s"})
+        d.save_json(d.TOKEN_PATH, {"refresh_token": "r"})
+        auth, asked = d.Auth(), []
+
+        def slow(url, fields, retry=True, timeout=120):
+            free = []
+
+            def screen():
+                free.append(d.STATE_LOCK.acquire(timeout=1))
+                if free[0]:
+                    d.STATE_LOCK.release()
+
+            other = d.threading.Thread(target=screen)
+            other.start(), other.join()
+            asked.append((retry, timeout, free))
+            return 200, {}, b'{"access_token": "new"}'
+
+        d.post_form = slow
+        self.assertEqual(auth.access_token(10, False), "new")
+        self.assertEqual(asked, [(False, 10, [True])])
+        self.assertEqual(d.load_json(d.TOKEN_PATH, {})["access_token"], "new")
+
+    def test_signing_out_from_the_command_line_tells_the_others(self):
+        d = self.d
+        d.save_json(d.TOKEN_PATH, {"refresh_token": "r"})
+        d.save_json(d.APP_DIR / "queue.json", [self.done("one.zip"), self.queued("two.zip", id="2", status="paused")])
+        d.Auth, d.revoke, d.eprint = lambda: self.drive, lambda token: None, lambda *args, **more: None
+        d.command_logout(None)
+        [file] = self.drive.files.values()
+        self.assertEqual([item["path"] for item in d.json.loads(file["data"])["items"]], ["one.zip"])
 
     def test_no_internet_is_said_and_harmless(self):
         mini = self.computer("Mini")

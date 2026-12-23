@@ -30,7 +30,7 @@ Press `S` on the UPLOADS tab and sign out. Then drag Drive Tunnel from Applicati
 
 - Send the connection file privately, such as through a password manager. Do not put it on the shared drive, in chat, or in this repository.
 - Each person signs in with their own account. Do not copy the `drive-tunnel` settings folder from one Mac to another: it contains a sign-in.
-- Google allows 750 GB a day for each account. Macs signed in to the same account share one count and one uploads list, as long as they are online and up to date.
+- Google allows 750 GB a day for each account. Macs signed in to the same account that say yes to it share one uploads list and one count. The count is an estimate: another Mac's uploads appear a minute or two later, and what it still has to send is not included. Near the limit, upload from one Mac at a time. If Google stops an upload, it waits and can continue the next day.
 
 ### Make the installer
 
