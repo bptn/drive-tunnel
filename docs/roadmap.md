@@ -47,7 +47,7 @@ Built. The Mac installer brings its own Python, and the first start asks for the
 
 ### Upload queue
 
-Built. Items upload one at a time, the queue is saved, and it holds before 750 GB in 24 hours. Drive does not report that figure, so it counts only uploads made by this tool on this computer.
+Built. Items upload one at a time, the queue is saved, and it holds before 750 GB in 24 hours. Drive does not report that figure, so it counts only uploads made by this tool, on all the account's computers.
 
 ### Prepare a folder before upload
 

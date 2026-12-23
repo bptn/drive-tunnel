@@ -14,6 +14,7 @@ import drive_tunnel as d
 
 FOLDER = d.FOLDER_MIME
 files, sessions, lock = {}, {}, threading.Lock()
+lists = {}  # each computer's own file, kept apart from the uploads
 faults = {"drop": 3, "rate": 2, "partial": 2}
 n = [0]
 def new_id():
@@ -34,6 +35,13 @@ class H(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path); q = urllib.parse.parse_qs(u.query)
         if u.path == "/drive/v3/drives":
             return self.reply(200, {"drives": [{"id": "team", "name": "Team drive"}]})
+        i = u.path.rsplit("/", 1)[-1]
+        if "appProperties has" in q.get("q", [""])[0]:
+            with lock:
+                return self.reply(200, {"files": [{"id": k, "appProperties": f["appProperties"], "size": str(len(json.dumps(f["body"]))),
+                    "md5Checksum": hashlib.md5(json.dumps(f["body"]).encode()).hexdigest()} for k, f in lists.items()]})
+        if i in lists:
+            return self.reply(200, lists[i]["body"] if "alt" in q else {"id": i})
         if u.path == "/drive/v3/files":
             parent = re.search(r"'([^']+)' in parents", q["q"][0]).group(1)
             only = "mimeType =" in q["q"][0]
@@ -47,6 +55,12 @@ class H(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         u = urllib.parse.urlparse(self.path)
         with lock:
+            if "appProperties" in body:
+                i = new_id(); lists[i] = {"appProperties": body["appProperties"], "body": {}}
+                return self.reply(200, {"id": i})
+            if u.path.rsplit("/", 1)[-1] in lists:
+                lists[u.path.rsplit("/", 1)[-1]]["body"] = body
+                return self.reply(200, {})
             if faults["rate"]:
                 faults["rate"] -= 1
                 return self.reply(403, {"error": {"message": "User rate limit exceeded.", "errors": [{"reason": "userRateLimitExceeded"}]}})
@@ -90,7 +104,7 @@ _scratch = tempfile.TemporaryDirectory(prefix="drive-tunnel-test-")  # removed o
 tmp = Path(_scratch.name).resolve()
 os.environ.pop("NO_COLOR", None)  # the colors are checked below
 d.APP_DIR = tmp / "app"; d.organize.UNDO_DIR = d.APP_DIR / "organize-undo"; d.CONFIG_PATH, d.TOKEN_PATH, d.SESSION_PATH = (d.APP_DIR / x for x in ("config.json", "token.json", "sessions.json"))
-d.save_json(d.CONFIG_PATH, {"client_id": "x", "client_secret": "y"})
+d.save_json(d.CONFIG_PATH, {"client_id": "x", "client_secret": "y", "share_list": True})
 d.save_json(d.TOKEN_PATH, {"refresh_token": "r", "access_token": "a", "expiry": time.time() + 9999})
 auth = d.Auth()
 
@@ -147,7 +161,7 @@ one = tmp / "solo file.bin"; one.write_bytes(os.urandom(4000))
 d.keep_awake = lambda: None
 _call = d.Auth.call
 d.Auth.call = lambda self, url, *a, **k: (200, {}, b'{"user":{"emailAddress":"t@example.com"}}') if "/about" in url else _call(self, url, *a, **k)
-d.save_json(d.CONFIG_PATH, {"client_id": "x", "client_secret": "y"})
+d.save_json(d.CONFIG_PATH, {"client_id": "x", "client_secret": "y", "share_list": True})
 import select
 def session(steps):
     pid, fd = pty.fork()
@@ -189,7 +203,7 @@ assert "belong to you, not a team" in out
 print("VIEW upload to My Drive OK", names(b_id))
 # the shared drive is the second choice, and says nothing about ownership
 saved = d.load_config()
-d.save_json(d.CONFIG_PATH, {"client_id": "x", "client_secret": "y"})
+d.save_json(d.CONFIG_PATH, {"client_id": "x", "client_secret": "y", "share_list": True})
 (tmp / "for team.bin").write_bytes(b"team")
 out = session([b"\x1b[B", b"\r", paste(tmp / "for team.bin"), b"y", b"", b"", b"q"])
 assert "for team.bin" in names("team") and "for team.bin" not in names("root") and "belong to you, not a team" not in out
@@ -206,7 +220,7 @@ print(out.split("\x1b[H\x1b[2J")[-1])
 out = session([b"u", ("'%s'" % (tmp / "vs code.zip")).encode(), b"y", b"", b"", b"q"])
 assert "DRAG FILES" in out and "vs code.zip" in names(b_id); print("READY screen OK")
 # dest picker: u goes straight to the drop screen
-d.save_json(d.CONFIG_PATH, {"client_id": "x", "client_secret": "y"})
+d.save_json(d.CONFIG_PATH, {"client_id": "x", "client_secret": "y", "share_list": True})
 (tmp / "after dest.bin").write_bytes(b"abc")
 import argparse
 _start = d.command_start
@@ -253,7 +267,7 @@ d.stream_file = stream; print("FIX3 changed file OK")
 
 kb = d.Keyboard(os.open(os.devnull, os.O_RDONLY)); kb.pending = [("key", "y"), ("drop", "/x")]
 kb.discard_keys(); assert kb.pending == [("drop", "/x")]
-d.save_json(d.CONFIG_PATH, {"client_id": "x", "client_secret": "y"})
+d.save_json(d.CONFIG_PATH, {"client_id": "x", "client_secret": "y", "share_list": True})
 (tmp / "early.bin").write_bytes(b"early")
 out = session([paste(tmp / "early.bin") + b"y", b"n", b"q"]) if False else None
 one_read = paste(tmp / "early.bin") + b"y"
@@ -288,7 +302,7 @@ for status, depth in ((404, 0), (500, 2)):
 print("FIX5 keeps place OK"); d.screen = _screen
 
 # every way a terminal might deliver a drop
-d.save_json(d.CONFIG_PATH, {"client_id": "x", "client_secret": "y", "destination": {"drive_id": "root", "drive_name": "My Drive", "folder_id": b_id, "folder_path": "a/b", "stack": [{"id": "root", "name": "My Drive"}, {"id": b_id, "name": "b"}]}})
+d.save_json(d.CONFIG_PATH, {"client_id": "x", "client_secret": "y", "share_list": True, "destination": {"drive_id": "root", "drive_name": "My Drive", "folder_id": b_id, "folder_path": "a/b", "stack": [{"id": "root", "name": "My Drive"}, {"id": b_id, "name": "b"}]}})
 def view(chunks, gap):
     pid, fd = pty.fork()
     if pid == 0:
@@ -422,7 +436,7 @@ session([b"\t", b"some x c text", b"q"]); assert len(state()) == 1; print("ITEM 
 
 # switching accounts
 def ids(): return d.load_json(d.APP_DIR / "queue.json", [])
-d.save_json(d.CONFIG_PATH, {"client_id": "x", "client_secret": "y", "destination": {"folder_id": "f", "drive_name": "M"}})
+d.save_json(d.CONFIG_PATH, {"client_id": "x", "client_secret": "y", "share_list": True, "destination": {"folder_id": "f", "drive_name": "M"}})
 d.save_json(d.APP_DIR / "usage.json", {str(int(time.time()//60)): 5000})
 d.save_json(d.APP_DIR / "queue.json", [item("1", "paused")])
 d.SENT["pending"] = 0
@@ -445,10 +459,10 @@ assert not ids() and not d.TOKEN_PATH.exists() and not d.SESSION_PATH.exists() a
 def answer(*keys):
     # The logout test above signed out; sign back in.
     d.save_json(d.TOKEN_PATH, {"refresh_token": "r", "access_token": "a", "expiry": time.time() + 9999})
-    d.save_json(d.CONFIG_PATH, {"client_id": "x", "client_secret": "y", "destination": {
+    d.save_json(d.CONFIG_PATH, {"client_id": "x", "client_secret": "y", "share_list": True, "destination": {
         "drive_id": "root", "drive_name": "My Drive", "folder_id": b_id, "folder_path": "a/b",
         "stack": [{"id": "root", "name": "My Drive"}, {"id": b_id, "name": "b"}]}})
-    (d.APP_DIR / "queue.json").unlink(missing_ok=True)
+    (d.APP_DIR / "queue.json").unlink(missing_ok=True); lists.clear()
     local = fresh("taken.bin", os.urandom(1234))
     for i in [i for i, f in files.items() if f["name"].startswith("taken") and f["parent"] == b_id]: del files[i]
     files["clash"] = {"name": "taken.bin", "parent": b_id, "mime": "application/octet-stream", "data": b"someone else"}
@@ -476,3 +490,20 @@ out = session([b"/", b"u", b"q", b"\x1b", b"q"])
 assert "Search: uq" in out and "DRAG FILES" not in out.split("Search: uq")[0]; print("SEARCH with u and q OK")
 local, out = answer(b"r", b"3")
 assert files["clash"]["data"] == b"someone else" and "taken (2).bin" not in names(b_id); print("CLASH leave it OK")
+# a second computer, signed in to the same account, shows what the first one uploaded and what it sent
+def sign_in_on(computer):
+    d.APP_DIR = tmp / computer; d.CONFIG_PATH, d.TOKEN_PATH, d.SESSION_PATH = (d.APP_DIR / x for x in ("config.json", "token.json", "sessions.json"))
+    if not d.CONFIG_PATH.exists():
+        d.save_json(d.TOKEN_PATH, {"refresh_token": "r", "access_token": "a", "expiry": time.time() + 9999})
+        d.save_json(d.CONFIG_PATH, {"client_id": "x", "client_secret": "y", "share_list": True, "destination": {
+            "drive_id": "root", "drive_name": "My Drive", "folder_id": b_id, "folder_path": "a/b",
+            "stack": [{"id": "root", "name": "My Drive"}, {"id": b_id, "name": "b"}]}})
+    d.computer_name = lambda: computer
+lists.clear()
+sign_in_on("Laptop"); session([b"u", paste(fresh("both.bin", os.urandom(4321))), b"y", b"", b"", b"q"])
+sign_in_on("Mini"); d.forget_work(); d.remember_destination(json.loads((tmp / "Laptop/config.json").read_text())["destination"])
+out = session([b"y", b"u", b"", b"", b"c", b"", b"", b"q"])
+assert "both.bin  (4.2 KB)  \x1b[32mdone on Laptop" in out and "1 done" in out; print("SHARED list on a second computer OK")
+sign_in_on("Laptop"); out = session([b"u", b"", b"", b"", b"q"])
+assert out.rstrip().rfind("No uploads yet") > out.rfind("both.bin"); print("SHARED clearing reaches the first computer OK")
+assert len(lists) == 2 and sum(sum(l["body"]["sent"].values()) for l in lists.values()) == 4321; print("SHARED daily count OK")
