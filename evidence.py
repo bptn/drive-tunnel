@@ -325,7 +325,7 @@ def together(parts: list) -> dict:
     # A question with no agreed subject must reach the folder above. Otherwise that folder's
     # own name is shown as certain while the files asked for something else.
     questions = [part for part in parts if part["status"] == "ask"]
-    if questions and not any(part.get("subject") for part in parts):
+    if questions:  # a sibling with a subject must not hide a question
         return questions[0]
     subjects = list(dict.fromkeys(subject for part in parts for subject in (
         part["subjects"] if part["status"] == "mixed" else [part["subject"]]) if subject))
@@ -496,7 +496,8 @@ def placed(names: list, known: dict, folder: Path, words: Words, split: bool) ->
     others = Counter({camera: count for camera, count in there.items()
                       if camera != here and camera.isdigit() == here.isdigit()})  # A and 1 may be one camera
     other, count = next(iter(others.most_common(1)), ("", 0))
-    if here and count >= STRONG_FILES and count > MIXED_ODD * sum(there.values()):
+    if here and count > MIXED_ODD * sum(there.values()) and (
+            count >= STRONG_FILES or count >= STRONG_SHARE * len(names)):
         return {}, "", f"{where} says camera {here}, but {count} of its files say camera {other}.", []
     for key in ("components", "contractors"):
         tally = Counter(value for facts in read for value in facts[key])
@@ -566,7 +567,8 @@ def look_inside(top: Path, words: Words, above: dict | None = None) -> dict:
         reported = [upward] if stated or upward["status"] == "ask" else ([*parts, upward] if sure_count > 1 else parts)
         adds, status, question, odd = placed(every, known, folder, words, len(parts) > 1)
         if question:
-            asked = {**answer, "status": "ask", "subject": None, "why": question, "odd": odd, "adds": {}}
+            asked = result("ask", why=question, odd=odd)
+            asked["adds"] = {}
             answers[folder] = asked
             return asked, formats, every, [asked]
         shown = dict(answer, adds=dict(adds))
