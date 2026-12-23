@@ -234,6 +234,12 @@ class Plan(unittest.TestCase):
         self.assertEqual(rows["Northstar 2024 Baycity/Day 1/Harbor 2025/B"], "Harbor_2025_Video_B")
         self.assertEqual(rows["Northstar 2024 Baycity/Day 1/Harbor 2025"], "Harbor_2025_Video")
         self.assertEqual(rows["Northstar Baycity/Day 1/Harbor 2025"], "Harbor_2025_Video")
+        self.folder("Northstar 2024 Baycity/Harbor/E")
+        self.folder("2024/Northstar talks")
+        rows.update({item["path"]: item["new_name"] for item in organize.build_plan(self.root, rules)["changes"]})
+        self.assertEqual(rows["Northstar 2024 Baycity/Harbor"], "Harbor_YearUnconfirmed_Video")
+        self.assertEqual(rows["Northstar 2024 Baycity/Harbor/E"], "Harbor_YearUnconfirmed_Video_E")
+        self.assertEqual(rows["2024/Northstar talks"], "Northstar_2024_Video_talks")
         self.assertEqual(rows["Northstar Baycity/2025/D"], "Northstar_2025_Baycity_Video_D")
         self.assertEqual(rows["Northstar 2024 Baycity/Mainstage/Lounge/C"], "Northstar_2024_Baycity_Video_Lounge_C")
 
