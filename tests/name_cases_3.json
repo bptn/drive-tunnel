@@ -1,0 +1,2750 @@
+[
+  {
+    "id": "s001",
+    "tree": {
+      "Baycity/2025/Day 1/misc": [
+        "Northstar_INT_Priya_T01.mov",
+        "Northstar_INT_Okafor_T02.mov",
+        "Northstar_INT_Priya_T01.xml"
+      ],
+      "Baycity/2025/Day 1/recorder": [
+        "ZOOM0001.WAV",
+        "ZOOM0002.WAV"
+      ]
+    },
+    "target": "Baycity/2025/Day 1/misc",
+    "want": "name",
+    "parts": {
+      "event": "Northstar",
+      "year": "2025",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [
+        "Day1"
+      ],
+      "kind": "Interviews",
+      "team": null
+    },
+    "needs": "both",
+    "why": "The clip names supply Northstar and the interview label."
+  },
+  {
+    "id": "s002",
+    "tree": {
+      "untitled drive/Apr 18/Lounge selects": [
+        "HARBOR_20240418_LAKESIDE_LOUNGE_BROLL_001.MP4",
+        "HARBOR_20240418_LAKESIDE_LOUNGE_BROLL_002.MP4"
+      ]
+    },
+    "target": "untitled drive/Apr 18/Lounge selects",
+    "want": "name",
+    "parts": {
+      "event": "Harbor",
+      "year": "2024",
+      "city": "Lakeside",
+      "format": "Video",
+      "stage_day": [
+        "Lounge"
+      ],
+      "kind": "Broll",
+      "team": null
+    },
+    "needs": "both",
+    "why": "Both clips identify Harbor in Lakeside in 2024 and label the footage as Broll."
+  },
+  {
+    "id": "s003",
+    "tree": {
+      "2025/Day02/Main Stage/Keynotes/A cam/card03": [
+        "SummitGala_Baycity_CameraOne_Keynote_Veya_T1.mov",
+        "SummitGala_Baycity_CameraOne_Keynote_Veya_T2.mov"
+      ],
+      "2025/Day02/Main Stage/Keynotes/B cam/card02": [
+        "SummitGala_Baycity_CameraTwo_Keynote_Veya_T1.mov"
+      ]
+    },
+    "target": "2025/Day02/Main Stage/Keynotes/A cam/card03",
+    "want": "name",
+    "parts": {
+      "event": "Summit Gala",
+      "year": "2025",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [
+        "Mainstage",
+        "Day2"
+      ],
+      "kind": "Keynotes",
+      "team": "CameraOne"
+    },
+    "needs": "event",
+    "why": "The clips supply the event, city, and camera team for the Mainstage keynote card."
+  },
+  {
+    "id": "s004",
+    "tree": {
+      "cards to clear/Card 07/stills": [
+        "NorthStar2026BayCity_Lounge_001.CR3",
+        "NorthStar2026BayCity_Lounge_002.CR3",
+        "NorthStar2026BayCity_Lounge_002.xmp"
+      ]
+    },
+    "target": "cards to clear/Card 07/stills",
+    "want": "name",
+    "parts": {
+      "event": "Northstar",
+      "year": "2026",
+      "city": "Baycity",
+      "format": "Photos",
+      "stage_day": [
+        "Lounge"
+      ],
+      "kind": null,
+      "team": null
+    },
+    "needs": "event",
+    "why": "The RAW basenames identify Northstar in Baycity in 2026 and place the photos in the Lounge."
+  },
+  {
+    "id": "s005",
+    "tree": {
+      "Delivery/Interviews/cam two": [
+        "Harbor_Lakeside_2025_Interview_Neri_01.mxf",
+        "Harbor_Lakeside_2025_Interview_Neri_02.mxf",
+        "Harbor_Lakeside_2025_Interview_Neri_02.xml"
+      ]
+    },
+    "target": "Delivery/Interviews/cam two",
+    "want": "name",
+    "parts": {
+      "event": "Harbor",
+      "year": "2025",
+      "city": "Lakeside",
+      "format": "Video",
+      "stage_day": [],
+      "kind": "Interviews",
+      "team": "CameraTwo"
+    },
+    "needs": "event",
+    "why": "The clip names fill in the Harbor event, Lakeside, and 2025 for the CameraTwo interviews."
+  },
+  {
+    "id": "s006",
+    "tree": {
+      "dropbox dump/for vision mixer": [
+        "Summit Gala 2024 Lakeside Logo White.png",
+        "Summit Gala 2024 Lakeside Title Card.psd",
+        "Summit Gala 2024 Lakeside Logo Dark.ai"
+      ]
+    },
+    "target": "dropbox dump/for vision mixer",
+    "want": "name",
+    "parts": {
+      "event": "Summit Gala",
+      "year": "2024",
+      "city": "Lakeside",
+      "format": "PromotionalAssets",
+      "stage_day": [],
+      "kind": null,
+      "team": null
+    },
+    "needs": "event",
+    "why": "The logo and title card names identify the event, year, city, and graphics format."
+  },
+  {
+    "id": "s007",
+    "tree": {
+      "Lakeside/2023/field unit/RED MAG 2": [
+        "Northstar_PanelDiscussion_Fen_01.R3D",
+        "Northstar_PanelDiscussion_Fen_02.R3D",
+        "Northstar_PanelDiscussion_Fen_02.RMD"
+      ]
+    },
+    "target": "Lakeside/2023/field unit/RED MAG 2",
+    "want": "name",
+    "parts": {
+      "event": "Northstar",
+      "year": "2023",
+      "city": "Lakeside",
+      "format": "Video",
+      "stage_day": [],
+      "kind": "Panel Discussions",
+      "team": null
+    },
+    "needs": "both",
+    "why": "The RED clip names label the Lakeside footage as a Northstar panel discussion."
+  },
+  {
+    "id": "s008",
+    "tree": {
+      "2026/Baycity/D3/zoom": [
+        "Harbor_Day3_Panel_Discussion_iso1.WAV",
+        "Harbor_Day3_Panel_Discussion_iso2.WAV"
+      ],
+      "2026/Baycity/D3/action cam": [
+        "GX010078.MP4",
+        "GL010078.LRV",
+        "GX010078.THM"
+      ]
+    },
+    "target": "2026/Baycity/D3/zoom",
+    "want": "name",
+    "parts": {
+      "event": "Harbor",
+      "year": "2026",
+      "city": "Baycity",
+      "format": "Audio",
+      "stage_day": [
+        "Day3"
+      ],
+      "kind": "Panel Discussions",
+      "team": null
+    },
+    "needs": "both",
+    "why": "The recorder track names supply Harbor and identify the audio as a panel discussion."
+  },
+  {
+    "id": "s009",
+    "tree": {
+      "editor inbound/Nov 09/one shot": [
+        "20251109_SummitGala_Lakeside_Mainstage_Keynote_Tarin.mp4"
+      ]
+    },
+    "target": "editor inbound/Nov 09/one shot",
+    "want": "name",
+    "parts": {
+      "event": "Summit Gala",
+      "year": "2025",
+      "city": "Lakeside",
+      "format": "Video",
+      "stage_day": [
+        "Mainstage"
+      ],
+      "kind": "Keynotes",
+      "team": null
+    },
+    "needs": "both",
+    "why": "The single clip explicitly names the event, date, city, stage, and keynote."
+  },
+  {
+    "id": "s010",
+    "tree": {
+      "Oct media/CameraOne/Day-2/stuff": [
+        "northstar_20241006_baycity_b-roll_rigging_010.MOV",
+        "northstar_20241006_baycity_b-roll_roomwide_011.MOV",
+        "roomtone_01.wav"
+      ]
+    },
+    "target": "Oct media/CameraOne/Day-2/stuff",
+    "want": "name",
+    "parts": {
+      "event": "Northstar",
+      "year": "2024",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [
+        "Day2"
+      ],
+      "kind": "Broll",
+      "team": "CameraOne"
+    },
+    "needs": "both",
+    "why": "The two labeled video clips identify the Northstar Broll and the lone room-tone file is ancillary."
+  },
+  {
+    "id": "s011",
+    "tree": {
+      "2025/Baycity/Main Stage/untitled folder": [
+        "HARBOR_KEYNOTE_04_SOLA.MOV",
+        "HARBOR_KEYNOTE_05_NEMI.MOV",
+        "C0176.MOV"
+      ]
+    },
+    "target": "2025/Baycity/Main Stage/untitled folder",
+    "want": "name",
+    "parts": {
+      "event": "Harbor",
+      "year": "2025",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [
+        "Mainstage"
+      ],
+      "kind": "Keynotes",
+      "team": null
+    },
+    "needs": "both",
+    "why": "Two explicitly labeled Harbor keynote clips establish the folder's subject alongside one generic clip."
+  },
+  {
+    "id": "s012",
+    "tree": {
+      "copy before format/2024/Day 1/media/cam": [
+        "SummitGala_Lakeside_INT_Edrin_T01.mov",
+        "SummitGala_Lakeside_INT_Edrin_T02.mov"
+      ],
+      "copy before format/2024/Day 1/media/rec": [
+        "SummitGala_Lakeside_INT_Edrin_T01.wav",
+        "SummitGala_Lakeside_INT_Edrin_T02.wav"
+      ]
+    },
+    "target": "copy before format/2024/Day 1/media",
+    "want": "name",
+    "parts": {
+      "event": "Summit Gala",
+      "year": "2024",
+      "city": "Lakeside",
+      "format": null,
+      "stage_day": [
+        "Day1"
+      ],
+      "kind": "Interviews",
+      "team": null
+    },
+    "needs": "both",
+    "why": "Both child folders identify the same Summit Gala interviews and hold equally represented video and audio."
+  },
+  {
+    "id": "s013",
+    "tree": {
+      "Baycity/2024/interviews/pickups": [
+        "NORTHSTAR_CameraTwo_INT_Ren_Tk03.braw",
+        "NORTHSTAR_CameraTwo_INT_Ren_Tk04.braw"
+      ]
+    },
+    "target": "Baycity/2024/interviews/pickups",
+    "want": "name",
+    "parts": {
+      "event": "Northstar",
+      "year": "2024",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [],
+      "kind": "Interviews",
+      "team": "CameraTwo"
+    },
+    "needs": "event",
+    "why": "The Blackmagic clip names supply Northstar and CameraTwo for the labeled interviews."
+  },
+  {
+    "id": "s014",
+    "tree": {
+      "export from cards/02 Mainstage/review": [
+        "Harbor2025LakesidePanelDiscussion_001.mp4",
+        "Harbor2025LakesidePanelDiscussion_002.mp4"
+      ]
+    },
+    "target": "export from cards/02 Mainstage/review",
+    "want": "name",
+    "parts": {
+      "event": "Harbor",
+      "year": "2025",
+      "city": "Lakeside",
+      "format": "Video",
+      "stage_day": [
+        "Mainstage"
+      ],
+      "kind": "Panel Discussions",
+      "team": null
+    },
+    "needs": "both",
+    "why": "The joined clip names spell out Harbor, 2025, Lakeside, and Panel Discussion."
+  },
+  {
+    "id": "s015",
+    "tree": {
+      "2026/graphics intake/Day 2": [
+        "summit_gala_baycity_lower_third_v3.png",
+        "summit_gala_baycity_stage_title_v2.png"
+      ]
+    },
+    "target": "2026/graphics intake/Day 2",
+    "want": "name",
+    "parts": {
+      "event": "Summit Gala",
+      "year": "2026",
+      "city": "Baycity",
+      "format": "PromotionalAssets",
+      "stage_day": [
+        "Day2"
+      ],
+      "kind": null,
+      "team": null
+    },
+    "needs": "event",
+    "why": "The two graphics explicitly provide Summit Gala and Baycity for the 2026 delivery."
+  },
+  {
+    "id": "s016",
+    "tree": {
+      "Baycity/Day 3/B-Roll/Cam 2/Card A": [
+        "Northstar_20230909_Broll_doors_0001.MTS",
+        "Northstar_20230909_Broll_entry_0002.MTS"
+      ]
+    },
+    "target": "Baycity/Day 3/B-Roll/Cam 2/Card A",
+    "want": "name",
+    "parts": {
+      "event": "Northstar",
+      "year": "2023",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [
+        "Day3"
+      ],
+      "kind": "Broll",
+      "team": "CameraTwo"
+    },
+    "needs": "event",
+    "why": "The Broll clip names provide Northstar and the capture year 2023."
+  },
+  {
+    "id": "s017",
+    "tree": {
+      "ingest/2024/sound pack 2": [
+        "Lakeside_Harbor_Keynote_Maelin_mix.wav",
+        "Lakeside_Harbor_Keynote_Maelin_lav.wav",
+        "Lakeside_Harbor_Keynote_Maelin_podium.wav"
+      ]
+    },
+    "target": "ingest/2024/sound pack 2",
+    "want": "name",
+    "parts": {
+      "event": "Harbor",
+      "year": "2024",
+      "city": "Lakeside",
+      "format": "Audio",
+      "stage_day": [],
+      "kind": "Keynotes",
+      "team": null
+    },
+    "needs": "both",
+    "why": "All three audio tracks label the same Harbor keynote in Lakeside."
+  },
+  {
+    "id": "s018",
+    "tree": {
+      "Baycity/2026/Lounge/zzz": [
+        "SummitGala_Lounge_Panel_Discussion_Wide.mov",
+        "SummitGala_Lounge_Panel_Discussion_Tight.mov"
+      ]
+    },
+    "target": "Baycity/2026/Lounge/zzz",
+    "want": "name",
+    "parts": {
+      "event": "Summit Gala",
+      "year": "2026",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [
+        "Lounge"
+      ],
+      "kind": "Panel Discussions",
+      "team": null
+    },
+    "needs": "both",
+    "why": "The two angles identify Summit Gala and a panel discussion in the Lounge."
+  },
+  {
+    "id": "s019",
+    "tree": {
+      "BTS/recopy/2025": [
+        "Northstar_Lakeside_BTS_Broll_loadin_01.MP4",
+        "Northstar_Lakeside_BTS_Broll_cable_run_02.MP4",
+        "Northstar_Lakeside_BTS_Broll_cable_run_02.LRV"
+      ]
+    },
+    "target": "BTS/recopy/2025",
+    "want": "name",
+    "parts": {
+      "event": "Northstar",
+      "year": "2025",
+      "city": "Lakeside",
+      "format": "Video",
+      "stage_day": [],
+      "kind": "Broll",
+      "team": null
+    },
+    "needs": "both",
+    "why": "Both clips name Northstar in Lakeside and explicitly label the behind-the-scenes footage as Broll."
+  },
+  {
+    "id": "s020",
+    "tree": {
+      "cards/Card H3/Day 1/CameraOne": [
+        "Harbor 2026 Baycity Interview Siven Take 1.MOV",
+        "Harbor 2026 Baycity Interview Siven Take 2.MOV"
+      ]
+    },
+    "target": "cards/Card H3/Day 1/CameraOne",
+    "want": "name",
+    "parts": {
+      "event": "Harbor",
+      "year": "2026",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [
+        "Day1"
+      ],
+      "kind": "Interviews",
+      "team": "CameraOne"
+    },
+    "needs": "both",
+    "why": "The two takes supply Harbor, 2026, Baycity, and Interviews."
+  },
+  {
+    "id": "s021",
+    "tree": {
+      "on site/transfer 6/mainstge/day 3": [
+        "SummitGala_2024_Lakeside_Keynotes_CameraTwo_01.mxf",
+        "SummitGala_2024_Lakeside_Keynotes_CameraTwo_02.mxf"
+      ]
+    },
+    "target": "on site/transfer 6/mainstge/day 3",
+    "want": "name",
+    "parts": {
+      "event": "Summit Gala",
+      "year": "2024",
+      "city": "Lakeside",
+      "format": "Video",
+      "stage_day": [
+        "Mainstage",
+        "Day3"
+      ],
+      "kind": "Keynotes",
+      "team": "CameraTwo"
+    },
+    "needs": "both",
+    "why": "The clip names identify the event, year, city, keynote footage, and CameraTwo."
+  },
+  {
+    "id": "s022",
+    "tree": {
+      "Lakeside/picture desk/Day 2": [
+        "Northstar_20251112_panel_discussion_Orin_001.NEF",
+        "Northstar_20251112_panel_discussion_Orin_002.NEF",
+        "Northstar_20251112_panel_discussion_Orin_002.xmp"
+      ]
+    },
+    "target": "Lakeside/picture desk/Day 2",
+    "want": "name",
+    "parts": {
+      "event": "Northstar",
+      "year": "2025",
+      "city": "Lakeside",
+      "format": "Photos",
+      "stage_day": [
+        "Day2"
+      ],
+      "kind": "Panel Discussions",
+      "team": null
+    },
+    "needs": "both",
+    "why": "The photo basenames identify Northstar in 2025 and say the photos cover a panel discussion."
+  },
+  {
+    "id": "s023",
+    "tree": {
+      "2024/Day 2/intervws": [
+        "Harbor_Baycity_INT_Arven_cam1_take01.MP4",
+        "Harbor_Baycity_INT_Arven_cam1_take02.MP4"
+      ]
+    },
+    "target": "2024/Day 2/intervws",
+    "want": "name",
+    "parts": {
+      "event": "Harbor",
+      "year": "2024",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [
+        "Day2"
+      ],
+      "kind": "Interviews",
+      "team": "CameraOne"
+    },
+    "needs": "event",
+    "why": "Both takes identify Harbor, Baycity, and CameraOne and confirm the abbreviated interview folder label."
+  },
+  {
+    "id": "s024",
+    "tree": {
+      "2023/ready to copy/card 05": [
+        "SummitGala_Lakeside_Mainstage_PanelDiscussions_AngleA_01.mov",
+        "SummitGala_Lakeside_Mainstage_PanelDiscussions_AngleB_01.mov"
+      ]
+    },
+    "target": "2023/ready to copy/card 05",
+    "want": "name",
+    "parts": {
+      "event": "Summit Gala",
+      "year": "2023",
+      "city": "Lakeside",
+      "format": "Video",
+      "stage_day": [
+        "Mainstage"
+      ],
+      "kind": "Panel Discussions",
+      "team": null
+    },
+    "needs": "both",
+    "why": "The angle labels agree on Summit Gala, Lakeside, Mainstage, and panel discussions."
+  },
+  {
+    "id": "s025",
+    "tree": {
+      "unmatched media/CameraTwo/Day01": [
+        "northstar24_baycity_lounge_interview_Liora_T001.mov",
+        "northstar24_baycity_lounge_interview_Liora_T002.mov",
+        "northstar_2024_baycity_lounge_interview_Liora_T003.mov"
+      ]
+    },
+    "target": "unmatched media/CameraTwo/Day01",
+    "want": "name",
+    "parts": {
+      "event": "Northstar",
+      "year": "2024",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [
+        "Lounge",
+        "Day1"
+      ],
+      "kind": "Interviews",
+      "team": "CameraTwo"
+    },
+    "needs": "both",
+    "why": "The fully dated third take resolves the year shorthand and all three label the same Lounge interview."
+  },
+  {
+    "id": "s026",
+    "tree": {
+      "2025/Lakeside/desk mix": [
+        "Harbor-Lounge-Interview-Ivren-BOOM_T01.wav",
+        "Harbor-Lounge-Interview-Ivren-LAV_T01.wav"
+      ]
+    },
+    "target": "2025/Lakeside/desk mix",
+    "want": "name",
+    "parts": {
+      "event": "Harbor",
+      "year": "2025",
+      "city": "Lakeside",
+      "format": "Audio",
+      "stage_day": [
+        "Lounge"
+      ],
+      "kind": "Interviews",
+      "team": null
+    },
+    "needs": "both",
+    "why": "The channel labels put this interview recording in the Lounge at Harbor."
+  },
+  {
+    "id": "s027",
+    "tree": {
+      "2025/Baycity/Mainstage/Keynotes/transfer new/Cam1": [
+        "Summit Gala Keynote 01 Wide.mov",
+        "Summit Gala Keynote 02 Wide.mov"
+      ],
+      "2025/Baycity/Mainstage/Keynotes/transfer new/Cam2": [
+        "Summit Gala Keynote 01 Tight.mov",
+        "Summit Gala Keynote 02 Tight.mov"
+      ]
+    },
+    "target": "2025/Baycity/Mainstage/Keynotes/transfer new",
+    "want": "name",
+    "parts": {
+      "event": "Summit Gala",
+      "year": "2025",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [
+        "Mainstage"
+      ],
+      "kind": "Keynotes",
+      "team": null
+    },
+    "needs": "event",
+    "why": "The two camera folders agree on Summit Gala and the target covers both teams."
+  },
+  {
+    "id": "s028",
+    "tree": {
+      "Day 1/Camera One/Copy from 128GB": [
+        "Northstar_2026_Baycity_BROLL_D01_0001.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0002.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0003.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0004.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0005.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0006.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0007.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0008.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0009.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0010.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0011.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0012.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0013.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0014.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0015.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0016.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0017.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0018.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0019.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0020.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0021.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0022.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0023.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0024.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0025.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0026.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0027.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0028.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0029.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0030.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0031.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0032.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0033.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0034.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0035.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0036.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0037.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0038.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0039.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0040.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0041.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0042.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0043.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0044.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0045.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0046.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0047.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0048.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0049.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0050.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0051.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0052.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0053.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0054.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0055.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0056.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0057.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0058.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0059.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0060.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0061.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0062.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0063.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0064.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0065.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0066.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0067.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0068.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0069.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0070.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0071.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0072.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0073.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0074.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0075.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0076.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0077.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0078.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0079.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0080.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0081.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0082.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0083.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0084.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0085.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0086.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0087.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0088.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0089.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0090.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0091.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0092.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0093.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0094.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0095.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0096.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0097.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0098.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0099.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0100.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0101.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0102.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0103.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0104.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0105.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0106.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0107.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0108.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0109.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0110.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0111.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0112.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0113.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0114.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0115.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0116.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0117.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0118.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0119.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0120.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0121.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0122.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0123.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0124.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0125.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0126.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0127.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0128.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0129.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0130.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0131.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0132.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0133.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0134.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0135.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0136.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0137.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0138.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0139.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0140.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0141.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0142.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0143.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0144.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0145.MP4",
+        "Northstar_2026_Baycity_BROLL_D01_0141.XML",
+        "Northstar_2026_Baycity_BROLL_D01_0142.XML",
+        "Northstar_2026_Baycity_BROLL_D01_0143.XML",
+        "Northstar_2026_Baycity_BROLL_D01_0144.XML",
+        "Northstar_2026_Baycity_BROLL_D01_0145.XML"
+      ]
+    },
+    "target": "Day 1/Camera One/Copy from 128GB",
+    "want": "name",
+    "parts": {
+      "event": "Northstar",
+      "year": "2026",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [
+        "Day1"
+      ],
+      "kind": "Broll",
+      "team": "CameraOne"
+    },
+    "needs": "both",
+    "why": "The batch-renamed clips consistently identify 2026 Northstar Day1 Broll in Baycity."
+  },
+  {
+    "id": "s029",
+    "tree": {
+      "2023/Day 3/panels/podcast recorder": [
+        "Harbor_Lakeside_PanelDiscussion_Osta_mix.wav",
+        "Harbor_Lakeside_PanelDiscussion_Osta_backup.wav"
+      ]
+    },
+    "target": "2023/Day 3/panels/podcast recorder",
+    "want": "name",
+    "parts": {
+      "event": "Harbor",
+      "year": "2023",
+      "city": "Lakeside",
+      "format": "Audio",
+      "stage_day": [
+        "Day3"
+      ],
+      "kind": "Panel Discussions",
+      "team": null
+    },
+    "needs": "event",
+    "why": "The two recorder files fill in Harbor and Lakeside for the Day3 panel folder."
+  },
+  {
+    "id": "s030",
+    "tree": {
+      "card_02/for switcher": [
+        "SummitGala_2024_Baycity_Mainstage_Keynote_Ruvo_clean.mxf",
+        "SummitGala_2024_Baycity_Mainstage_Keynote_Ruvo_wide.mxf",
+        "switcher_notes.txt"
+      ]
+    },
+    "target": "card_02/for switcher",
+    "want": "name",
+    "parts": {
+      "event": "Summit Gala",
+      "year": "2024",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [
+        "Mainstage"
+      ],
+      "kind": "Keynotes",
+      "team": null
+    },
+    "needs": "both",
+    "why": "The clean and wide feeds carry matching event and keynote labels."
+  },
+  {
+    "id": "s031",
+    "tree": {
+      "Lakeside/2025/Int/Loose": [
+        "Northstar_INT_Okafor_Take-1.WAV",
+        "Northstar_INT_Okafor_Take-2.WAV",
+        "Northstar_INT_Okafor_Take-3.WAV"
+      ]
+    },
+    "target": "Lakeside/2025/Int/Loose",
+    "want": "name",
+    "parts": {
+      "event": "Northstar",
+      "year": "2025",
+      "city": "Lakeside",
+      "format": "Audio",
+      "stage_day": [],
+      "kind": "Interviews",
+      "team": null
+    },
+    "needs": "event",
+    "why": "The sound filenames fill in Northstar for the folder labeled Int."
+  },
+  {
+    "id": "s032",
+    "tree": {
+      "stage drive/Day02/logo swap": [
+        "HARBOR2026BAYCITY_LOGO_NEW.SVG",
+        "HARBOR2026BAYCITY_LOGO_1BIT.PNG"
+      ]
+    },
+    "target": "stage drive/Day02/logo swap",
+    "want": "name",
+    "parts": {
+      "event": "Harbor",
+      "year": "2026",
+      "city": "Baycity",
+      "format": "PromotionalAssets",
+      "stage_day": [
+        "Day2"
+      ],
+      "kind": null,
+      "team": null
+    },
+    "needs": "event",
+    "why": "The two logo versions identify Harbor in Baycity in 2026."
+  },
+  {
+    "id": "s033",
+    "tree": {
+      "2024/Lakeside/CameraTwo/action cam": [
+        "Summit Gala - BRoll - stage reset - GX010214.MP4",
+        "Summit Gala - BRoll - crew doors - GX010215.MP4",
+        "GL010214.LRV",
+        "GX010214.THM"
+      ]
+    },
+    "target": "2024/Lakeside/CameraTwo/action cam",
+    "want": "name",
+    "parts": {
+      "event": "Summit Gala",
+      "year": "2024",
+      "city": "Lakeside",
+      "format": "Video",
+      "stage_day": [],
+      "kind": "Broll",
+      "team": "CameraTwo"
+    },
+    "needs": "both",
+    "why": "The full-resolution clips identify Summit Gala and Broll and the camera helpers carry generic names."
+  },
+  {
+    "id": "s034",
+    "tree": {
+      "2026/Day-3/Mainstage/card_99": [
+        "Northstar Baycity Panel Discussion 02 Camera One.mov"
+      ]
+    },
+    "target": "2026/Day-3/Mainstage/card_99",
+    "want": "name",
+    "parts": {
+      "event": "Northstar",
+      "year": "2026",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [
+        "Mainstage",
+        "Day3"
+      ],
+      "kind": "Panel Discussions",
+      "team": "CameraOne"
+    },
+    "needs": "both",
+    "why": "The lone clip names Northstar, Baycity, the panel discussion, and CameraOne."
+  },
+  {
+    "id": "s035",
+    "tree": {
+      "Lakeside/2025/portables": [
+        "Harbor_D2_BROLL_signage.MP4",
+        "Harbor_D2_BROLL_concourse.MP4",
+        "Harbor_D2_BROLL_concourse.LRV"
+      ]
+    },
+    "target": "Lakeside/2025/portables",
+    "want": "name",
+    "parts": {
+      "event": "Harbor",
+      "year": "2025",
+      "city": "Lakeside",
+      "format": "Video",
+      "stage_day": [
+        "Day2"
+      ],
+      "kind": "Broll",
+      "team": null
+    },
+    "needs": "both",
+    "why": "Both clip names identify Harbor and explicitly mark the Day2 shots as Broll."
+  },
+  {
+    "id": "s036",
+    "tree": {
+      "2026/Baycity/transfer/booth": [
+        "SummitGala_Lounge_Interview_Elsa_T01.flac",
+        "SummitGala_Lounge_Interview_Elsa_T02.flac"
+      ]
+    },
+    "target": "2026/Baycity/transfer/booth",
+    "want": "name",
+    "parts": {
+      "event": "Summit Gala",
+      "year": "2026",
+      "city": "Baycity",
+      "format": "Audio",
+      "stage_day": [
+        "Lounge"
+      ],
+      "kind": "Interviews",
+      "team": null
+    },
+    "needs": "both",
+    "why": "The two audio takes specify a Summit Gala interview in the Lounge."
+  },
+  {
+    "id": "s037",
+    "tree": {
+      "card backups/D01/camera one/sort": [
+        "NorthStar-Lakeside-20230510-KEYNOTE_Astra_A001C001.mxf",
+        "NorthStar-Lakeside-20230510-KEYNOTE_Astra_A001C002.mxf"
+      ]
+    },
+    "target": "card backups/D01/camera one/sort",
+    "want": "name",
+    "parts": {
+      "event": "Northstar",
+      "year": "2023",
+      "city": "Lakeside",
+      "format": "Video",
+      "stage_day": [
+        "Day1"
+      ],
+      "kind": "Keynotes",
+      "team": "CameraOne"
+    },
+    "needs": "both",
+    "why": "The labeled camera clips identify the 2023 Northstar keynote in Lakeside."
+  },
+  {
+    "id": "s038",
+    "tree": {
+      "2024/Baycity/rough delivery": [
+        "Harbor_PanelDiscussions_Terin_cam2_07.mp4",
+        "Harbor_PanelDiscussions_Terin_cam2_08.mp4",
+        "upload_order.csv"
+      ]
+    },
+    "target": "2024/Baycity/rough delivery",
+    "want": "name",
+    "parts": {
+      "event": "Harbor",
+      "year": "2024",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [],
+      "kind": "Panel Discussions",
+      "team": "CameraTwo"
+    },
+    "needs": "both",
+    "why": "The video filenames supply Harbor, Panel Discussions, and CameraTwo."
+  },
+  {
+    "id": "s039",
+    "tree": {
+      "2025/Mainstage/key note/cam 2": [
+        "Summit_Gala_Lakeside_Keynote_Novi_001.NEF",
+        "Summit_Gala_Lakeside_Keynote_Novi_002.NEF"
+      ]
+    },
+    "target": "2025/Mainstage/key note/cam 2",
+    "want": "name",
+    "parts": {
+      "event": "Summit Gala",
+      "year": "2025",
+      "city": "Lakeside",
+      "format": "Photos",
+      "stage_day": [
+        "Mainstage"
+      ],
+      "kind": "Keynotes",
+      "team": "CameraTwo"
+    },
+    "needs": "event",
+    "why": "The two stills add Summit Gala and Lakeside to the Mainstage keynote folder."
+  },
+  {
+    "id": "s040",
+    "tree": {
+      "Baycity/Apr 27/grade these": [
+        "Northstar_20250427_Broll_Stairwell_T01.braw",
+        "Northstar_20250427_Broll_WalkIn_T03.braw",
+        "Northstar_20250427_Broll_WalkIn_T03.sidecar"
+      ]
+    },
+    "target": "Baycity/Apr 27/grade these",
+    "want": "name",
+    "parts": {
+      "event": "Northstar",
+      "year": "2025",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [],
+      "kind": "Broll",
+      "team": null
+    },
+    "needs": "both",
+    "why": "The slate labels give Northstar, the year, and Broll for both clips."
+  },
+  {
+    "id": "s041",
+    "tree": {
+      "Northstar 2025 Baycity/Day 02/Copy of CARD_A": [
+        "INT_Venn_CameraOne_T01.MOV",
+        "INT_Venn_CameraOne_T02.MOV",
+        "C0043M01.XML"
+      ],
+      "Northstar 2025 Baycity/Day 02/SOUND": [
+        "ZOOM0043.WAV",
+        "ZOOM0044.WAV"
+      ]
+    },
+    "target": "Northstar 2025 Baycity/Day 02/Copy of CARD_A",
+    "want": "name",
+    "parts": {
+      "event": "Northstar",
+      "year": "2025",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [
+        "Day2"
+      ],
+      "kind": "Interviews",
+      "team": "CameraOne"
+    },
+    "needs": "kind",
+    "why": "The two slate names identify Interview takes from CameraOne."
+  },
+  {
+    "id": "s042",
+    "tree": {
+      "Harbor_2024_Lakeside/Day3/LOUNGE/sequence pulls": [
+        "panel discussion - wide - take 01.mp4",
+        "panel discussion - tight - take 01.mp4"
+      ]
+    },
+    "target": "Harbor_2024_Lakeside/Day3/LOUNGE/sequence pulls",
+    "want": "name",
+    "parts": {
+      "event": "Harbor",
+      "year": "2024",
+      "city": "Lakeside",
+      "format": "Video",
+      "stage_day": [
+        "Lounge",
+        "Day3"
+      ],
+      "kind": "Panel Discussions",
+      "team": null
+    },
+    "needs": "kind",
+    "why": "Both exported angles identify the Lounge footage as a panel discussion."
+  },
+  {
+    "id": "s043",
+    "tree": {
+      "Summit Gala 2026 Baycity/Audio/Keynotes/recorder - copy": [
+        "TASCAM_0031.WAV",
+        "TASCAM_0032.WAV"
+      ]
+    },
+    "target": "Summit Gala 2026 Baycity/Audio/Keynotes/recorder - copy",
+    "want": "name",
+    "parts": {
+      "event": "Summit Gala",
+      "year": "2026",
+      "city": "Baycity",
+      "format": "Audio",
+      "stage_day": [],
+      "kind": "Keynotes",
+      "team": null
+    },
+    "needs": "none",
+    "why": "The ancestor labels establish the full audio keynote name for the recorder copy."
+  },
+  {
+    "id": "s044",
+    "tree": {
+      "Northstar 2023 Lakeside/Mainstage/Day 1/Session pulls": [
+        "KEYNOTE_Venn_intro.mov",
+        "KEYNOTE_Venn_full.mov",
+        "KEYNOTE_Venn_bows.mov"
+      ]
+    },
+    "target": "Northstar 2023 Lakeside/Mainstage/Day 1/Session pulls",
+    "want": "name",
+    "parts": {
+      "event": "Northstar",
+      "year": "2023",
+      "city": "Lakeside",
+      "format": "Video",
+      "stage_day": [
+        "Mainstage",
+        "Day1"
+      ],
+      "kind": "Keynotes",
+      "team": null
+    },
+    "needs": "kind",
+    "why": "The three extracts are explicitly labeled as parts of the same keynote."
+  },
+  {
+    "id": "s045",
+    "tree": {
+      "Harbor 2026/CameraTwo/loose picks": [
+        "BRoll-entrance-rack-focus_T03.mov",
+        "BRoll-foyer-walkthrough_T02.mov"
+      ]
+    },
+    "target": "Harbor 2026/CameraTwo/loose picks",
+    "want": "name",
+    "parts": {
+      "event": "Harbor",
+      "year": "2026",
+      "city": null,
+      "format": "Video",
+      "stage_day": [],
+      "kind": "Broll",
+      "team": "CameraTwo"
+    },
+    "needs": "kind",
+    "why": "Both takes label the picks as Broll from the folder's CameraTwo team."
+  },
+  {
+    "id": "s046",
+    "tree": {
+      "Summit Gala 2025 Lakeside/Mainstage/Day 1/move to edit": [
+        "PanelDiscussion_Fenra_WIDE_001.MOV",
+        "PanelDiscussion_Fenra_WIDE_002.MOV",
+        "PanelDiscussion_Fenra_ISO_001.WAV",
+        "PanelDiscussion_Fenra_ISO_002.WAV"
+      ]
+    },
+    "target": "Summit Gala 2025 Lakeside/Mainstage/Day 1/move to edit",
+    "want": "name",
+    "parts": {
+      "event": "Summit Gala",
+      "year": "2025",
+      "city": "Lakeside",
+      "format": null,
+      "stage_day": [
+        "Mainstage",
+        "Day1"
+      ],
+      "kind": "Panel Discussions",
+      "team": null
+    },
+    "needs": "kind",
+    "why": "The matching panel labels span equally represented video angles and separate audio tracks."
+  },
+  {
+    "id": "s047",
+    "tree": {
+      "Northstar 2024 Baycity/Day 3/cam two/Int extras": [
+        "A003_C007_1205QK.braw",
+        "A003_C008_1205QK.braw"
+      ]
+    },
+    "target": "Northstar 2024 Baycity/Day 3/cam two/Int extras",
+    "want": "name",
+    "parts": {
+      "event": "Northstar",
+      "year": "2024",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [
+        "Day3"
+      ],
+      "kind": "Interviews",
+      "team": "CameraTwo"
+    },
+    "needs": "none",
+    "why": "The abbreviated folder label and ancestry identify the CameraTwo interview extras."
+  },
+  {
+    "id": "s048",
+    "tree": {
+      "Harbor 2025 Lakeside/Video/deliver these": [
+        "Interview_Darin_edit.mp4",
+        "Panel_Discussion_Lumet_edit.mp4",
+        "Keynote_Sevra_edit.mp4",
+        "Broll_street_edit.mp4"
+      ]
+    },
+    "target": "Harbor 2025 Lakeside/Video/deliver these",
+    "want": "name",
+    "parts": {
+      "event": "Harbor",
+      "year": "2025",
+      "city": "Lakeside",
+      "format": "Video",
+      "stage_day": [],
+      "kind": null,
+      "team": null
+    },
+    "needs": "none",
+    "why": "The filenames establish four kinds of footage under one shared video format."
+  },
+  {
+    "id": "s049",
+    "tree": {
+      "Summit Gala 2026 Baycity/asset pack/misc": [
+        "animated_logo_alpha.mov",
+        "lower_third_blank.psd",
+        "title_card_master.png",
+        "wordmark_stack.svg"
+      ]
+    },
+    "target": "Summit Gala 2026 Baycity/asset pack/misc",
+    "want": "name",
+    "parts": {
+      "event": "Summit Gala",
+      "year": "2026",
+      "city": "Baycity",
+      "format": "PromotionalAssets",
+      "stage_day": [],
+      "kind": null,
+      "team": null
+    },
+    "needs": "none",
+    "why": "The asset names identify logos and titles across the deliverables."
+  },
+  {
+    "id": "s050",
+    "tree": {
+      "Northstar 2025 Lakeside/Day 1/Lounge/material": [
+        "CAMERATWO_INT_LORAN_TAKE1.MXF",
+        "CAMERATWO_INT_LORAN_TAKE2.MXF",
+        "CAMERATWO_INT_LORAN_TAKE2.XML"
+      ]
+    },
+    "target": "Northstar 2025 Lakeside/Day 1/Lounge/material",
+    "want": "name",
+    "parts": {
+      "event": "Northstar",
+      "year": "2025",
+      "city": "Lakeside",
+      "format": "Video",
+      "stage_day": [
+        "Lounge",
+        "Day1"
+      ],
+      "kind": "Interviews",
+      "team": "CameraTwo"
+    },
+    "needs": "kind",
+    "why": "Both labeled takes identify CameraTwo interviews in the Lounge."
+  },
+  {
+    "id": "s051",
+    "tree": {
+      "Harbor 2024 Baycity/Panel Discussions/Mainstage/incoming copy": [
+        "P1002148.MOV",
+        "P1002149.MOV",
+        "P1002150.MOV"
+      ]
+    },
+    "target": "Harbor 2024 Baycity/Panel Discussions/Mainstage/incoming copy",
+    "want": "name",
+    "parts": {
+      "event": "Harbor",
+      "year": "2024",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [
+        "Mainstage"
+      ],
+      "kind": "Panel Discussions",
+      "team": null
+    },
+    "needs": "none",
+    "why": "The existing path establishes the Mainstage panel label and the extensions supply Video."
+  },
+  {
+    "id": "s052",
+    "tree": {
+      "uncatalogued/transfer three": [
+        "INT_Sari_take1.wav",
+        "INT_Sari_take2.wav",
+        "INT_Sari_pickup_01.wav"
+      ]
+    },
+    "target": "uncatalogued/transfer three",
+    "want": "name",
+    "parts": {
+      "event": null,
+      "year": null,
+      "city": null,
+      "format": "Audio",
+      "stage_day": [],
+      "kind": "Interviews",
+      "team": null
+    },
+    "needs": "kind",
+    "why": "The recorder filenames consistently identify interview audio."
+  },
+  {
+    "id": "s053",
+    "tree": {
+      "2024/Lakeside/CameraOne/Finals": [
+        "KEYNOTE_Rell_wide_T01.mov",
+        "KEYNOTE_Rell_close_T01.mov"
+      ]
+    },
+    "target": "2024/Lakeside/CameraOne/Finals",
+    "want": "name",
+    "parts": {
+      "event": null,
+      "year": "2024",
+      "city": "Lakeside",
+      "format": "Video",
+      "stage_day": [],
+      "kind": "Keynotes",
+      "team": "CameraOne"
+    },
+    "needs": "kind",
+    "why": "Both clips explicitly label the CameraOne video as a keynote."
+  },
+  {
+    "id": "s054",
+    "tree": {
+      "Summit Gala/Lounge/Day-2/photo backup/Panel Discussion selects": [
+        "DSCF6321.RAF",
+        "DSCF6322.RAF",
+        "DSCF6322.XMP"
+      ]
+    },
+    "target": "Summit Gala/Lounge/Day-2/photo backup/Panel Discussion selects",
+    "want": "name",
+    "parts": {
+      "event": "Summit Gala",
+      "year": null,
+      "city": null,
+      "format": "Photos",
+      "stage_day": [
+        "Lounge",
+        "Day2"
+      ],
+      "kind": "Panel Discussions",
+      "team": null
+    },
+    "needs": "none",
+    "why": "The path already places the RAW panel photos in the Summit Gala Lounge on Day2."
+  },
+  {
+    "id": "s055",
+    "tree": {
+      "Northstar 2026 Baycity/Mainstage/Day 3/Deliver for captioning/part_1": [
+        "Keynote_Tovra_Clip_01.mov",
+        "Keynote_Tovra_Clip_02.mov"
+      ],
+      "Northstar 2026 Baycity/Mainstage/Day 3/Deliver for captioning/part_2": [
+        "Keynote_Tovra_Clip_03.mov",
+        "Keynote_Tovra_Clip_04.mov"
+      ]
+    },
+    "target": "Northstar 2026 Baycity/Mainstage/Day 3/Deliver for captioning",
+    "want": "name",
+    "parts": {
+      "event": "Northstar",
+      "year": "2026",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [
+        "Mainstage",
+        "Day3"
+      ],
+      "kind": "Keynotes",
+      "team": null
+    },
+    "needs": "kind",
+    "why": "Both child folders contain numbered clips labeled as the same keynote."
+  },
+  {
+    "id": "s056",
+    "tree": {
+      "Harbor/2023/Baycity/Day1/Camera One/quick copy": [
+        "BROLL_TRUSS_DETAIL_001.MP4",
+        "BROLL_BANNER_RISE_002.MP4",
+        "BROLL_LOBBY_WALK_003.MP4",
+        "THUMBNAILS.db"
+      ]
+    },
+    "target": "Harbor/2023/Baycity/Day1/Camera One/quick copy",
+    "want": "name",
+    "parts": {
+      "event": "Harbor",
+      "year": "2023",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [
+        "Day1"
+      ],
+      "kind": "Broll",
+      "team": "CameraOne"
+    },
+    "needs": "kind",
+    "why": "Three named Broll clips share the folder with a thumbnail index."
+  },
+  {
+    "id": "s057",
+    "tree": {
+      "Summit Gala 2024 Lakeside/Day 1/quick drops": [
+        "Panel_discussion_Ruun_A_mix.aif",
+        "Panel_discussion_Ruun_B_room.aif"
+      ]
+    },
+    "target": "Summit Gala 2024 Lakeside/Day 1/quick drops",
+    "want": "name",
+    "parts": {
+      "event": "Summit Gala",
+      "year": "2024",
+      "city": "Lakeside",
+      "format": "Audio",
+      "stage_day": [
+        "Day1"
+      ],
+      "kind": "Panel Discussions",
+      "team": null
+    },
+    "needs": "kind",
+    "why": "The mix and room tracks identify the Day1 audio as a panel discussion."
+  },
+  {
+    "id": "s058",
+    "tree": {
+      "Lakeside/runner copy/B-roll/CameraTwo/untitled": [
+        "MVI_1801.MOV",
+        "MVI_1802.MOV"
+      ]
+    },
+    "target": "Lakeside/runner copy/B-roll/CameraTwo/untitled",
+    "want": "name",
+    "parts": {
+      "event": null,
+      "year": null,
+      "city": "Lakeside",
+      "format": "Video",
+      "stage_day": [],
+      "kind": "Broll",
+      "team": "CameraTwo"
+    },
+    "needs": "none",
+    "why": "The parent path identifies CameraTwo Broll and the clip extensions supply Video."
+  },
+  {
+    "id": "s059",
+    "tree": {
+      "Northstar 2025 Baycity/Day 2/Lonuge/new ones": [
+        "Lounge_Interview_Tessan_take-01.mxf",
+        "Lounge_Interview_Tessan_take-02.mxf"
+      ]
+    },
+    "target": "Northstar 2025 Baycity/Day 2/Lonuge/new ones",
+    "want": "name",
+    "parts": {
+      "event": "Northstar",
+      "year": "2025",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [
+        "Lounge",
+        "Day2"
+      ],
+      "kind": "Interviews",
+      "team": null
+    },
+    "needs": "kind",
+    "why": "The two takes resolve the Lounge typo and identify interviews."
+  },
+  {
+    "id": "s060",
+    "tree": {
+      "Harbor 2026 Lakeside/Mainstage/group 02": [
+        "Keynote_Nalvi_001.ORF",
+        "Keynote_Nalvi_002.ORF",
+        "Keynote_Nalvi_003.ORF"
+      ]
+    },
+    "target": "Harbor 2026 Lakeside/Mainstage/group 02",
+    "want": "name",
+    "parts": {
+      "event": "Harbor",
+      "year": "2026",
+      "city": "Lakeside",
+      "format": "Photos",
+      "stage_day": [
+        "Mainstage"
+      ],
+      "kind": "Keynotes",
+      "team": null
+    },
+    "needs": "kind",
+    "why": "The RAW filenames identify these Mainstage photos as keynote coverage."
+  },
+  {
+    "id": "s061",
+    "tree": {
+      "Summit Gala 2025 Baycity/CameraOne/Day 3/exported": [
+        "int_Kavren_01.mp4",
+        "int_Kavren_02.mp4",
+        "int_Kavren_03.mp4",
+        "slate_test.mp4"
+      ]
+    },
+    "target": "Summit Gala 2025 Baycity/CameraOne/Day 3/exported",
+    "want": "name",
+    "parts": {
+      "event": "Summit Gala",
+      "year": "2025",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [
+        "Day3"
+      ],
+      "kind": "Interviews",
+      "team": "CameraOne"
+    },
+    "needs": "kind",
+    "why": "The three named interview takes establish the group and the fourth clip is explicitly a slate test."
+  },
+  {
+    "id": "s062",
+    "tree": {
+      "Baycity/2026/Day 2/camera two/pull 7": [
+        "panel_discussion_Vasko_wide_002.mov",
+        "panel_discussion_Vasko_tight_002.mov"
+      ]
+    },
+    "target": "Baycity/2026/Day 2/camera two/pull 7",
+    "want": "name",
+    "parts": {
+      "event": null,
+      "year": "2026",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [
+        "Day2"
+      ],
+      "kind": "Panel Discussions",
+      "team": "CameraTwo"
+    },
+    "needs": "kind",
+    "why": "Both labeled angles show that the pull is panel discussion video."
+  },
+  {
+    "id": "s063",
+    "tree": {
+      "Northstar 2025 Baycity/Day 1/Photos": [
+        "Northstar_2025_Baycity_D1_001.MOV",
+        "Northstar_2025_Baycity_D1_002.MOV",
+        "Northstar_2025_Baycity_D1_002.XML"
+      ]
+    },
+    "target": "Northstar 2025 Baycity/Day 1/Photos",
+    "want": "ask",
+    "parts": {
+      "event": "Northstar",
+      "year": "2025",
+      "city": "Baycity",
+      "format": null,
+      "stage_day": [
+        "Day1"
+      ],
+      "kind": null,
+      "team": null
+    },
+    "needs": "none",
+    "why": "The Photos label conflicts with the two video clips."
+  },
+  {
+    "id": "s064",
+    "tree": {
+      "Harbor 2024 Lakeside/Day 2/Keynotes/cam1": [
+        "Northstar_2024_Lakeside_Day2_Keynote_001.mov",
+        "Northstar_2024_Lakeside_Day2_Keynote_002.mov"
+      ]
+    },
+    "target": "Harbor 2024 Lakeside/Day 2/Keynotes/cam1",
+    "want": "ask",
+    "parts": {
+      "event": null,
+      "year": "2024",
+      "city": "Lakeside",
+      "format": "Video",
+      "stage_day": [
+        "Day2"
+      ],
+      "kind": "Keynotes",
+      "team": "CameraOne"
+    },
+    "needs": "none",
+    "why": "The parent identifies Harbor while both keynote clips identify Northstar."
+  },
+  {
+    "id": "s065",
+    "tree": {
+      "Summit Gala 2025 Baycity/Lounge/Interviews": [
+        "SummitGala_Lounge_PanelDiscussion_Luven_wide.mxf",
+        "SummitGala_Lounge_PanelDiscussion_Luven_close.mxf"
+      ]
+    },
+    "target": "Summit Gala 2025 Baycity/Lounge/Interviews",
+    "want": "ask",
+    "parts": {
+      "event": "Summit Gala",
+      "year": "2025",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [
+        "Lounge"
+      ],
+      "kind": null,
+      "team": null
+    },
+    "needs": "none",
+    "why": "The Interviews folder contains two clips explicitly labeled Panel Discussion."
+  },
+  {
+    "id": "s066",
+    "tree": {
+      "Northstar 2024 Lakeside/Day 3/picture selects": [
+        "Northstar_2026_Lakeside_Day3_048.CR3",
+        "Northstar_2026_Lakeside_Day3_049.CR3"
+      ]
+    },
+    "target": "Northstar 2024 Lakeside/Day 3/picture selects",
+    "want": "ask",
+    "parts": {
+      "event": "Northstar",
+      "year": null,
+      "city": "Lakeside",
+      "format": "Photos",
+      "stage_day": [
+        "Day3"
+      ],
+      "kind": null,
+      "team": null
+    },
+    "needs": "none",
+    "why": "The parent says 2024 and both RAW filenames explicitly say 2026."
+  },
+  {
+    "id": "s067",
+    "tree": {
+      "Harbor 2026 Baycity/Mainstage/CameraOne/keynote": [
+        "Harbor_Mainstage_Keynote_CameraTwo_A_01.mov",
+        "Harbor_Mainstage_Keynote_CameraTwo_A_02.mov"
+      ]
+    },
+    "target": "Harbor 2026 Baycity/Mainstage/CameraOne/keynote",
+    "want": "ask",
+    "parts": {
+      "event": "Harbor",
+      "year": "2026",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [
+        "Mainstage"
+      ],
+      "kind": "Keynotes",
+      "team": null
+    },
+    "needs": "none",
+    "why": "The folder places the keynote under CameraOne while both clips name CameraTwo."
+  },
+  {
+    "id": "s068",
+    "tree": {
+      "Summit Gala 2024 Lakeside/Day 1/Broll": [
+        "Summit Gala 2024 Baycity Day 1 Broll Walk-in 01.mp4",
+        "Summit Gala 2024 Baycity Day 1 Broll Lobby 02.mp4"
+      ]
+    },
+    "target": "Summit Gala 2024 Lakeside/Day 1/Broll",
+    "want": "ask",
+    "parts": {
+      "event": "Summit Gala",
+      "year": "2024",
+      "city": null,
+      "format": "Video",
+      "stage_day": [
+        "Day1"
+      ],
+      "kind": "Broll",
+      "team": null
+    },
+    "needs": "none",
+    "why": "The first ancestor says Lakeside while both clips explicitly name Baycity."
+  },
+  {
+    "id": "s069",
+    "tree": {
+      "Northstar 2025 Baycity/Day 2/Lounge/recorder backup": [
+        "Northstar_Day2_Mainstage_PanelDiscussion_iso1.wav",
+        "Northstar_Day2_Mainstage_PanelDiscussion_iso2.wav"
+      ]
+    },
+    "target": "Northstar 2025 Baycity/Day 2/Lounge/recorder backup",
+    "want": "ask",
+    "parts": {
+      "event": "Northstar",
+      "year": "2025",
+      "city": "Baycity",
+      "format": "Audio",
+      "stage_day": [
+        "Day2"
+      ],
+      "kind": "Panel Discussions",
+      "team": null
+    },
+    "needs": "kind",
+    "why": "The track names supply Panel Discussions but put the recording on Mainstage instead of in the Lounge."
+  },
+  {
+    "id": "s070",
+    "tree": {
+      "Harbor 2023 Lakeside/Keynotes/Day 1": [
+        "Harbor_2023_Lakeside_Day3_Keynote_Qira_01.MOV",
+        "Harbor_2023_Lakeside_Day3_Keynote_Qira_02.MOV"
+      ]
+    },
+    "target": "Harbor 2023 Lakeside/Keynotes/Day 1",
+    "want": "ask",
+    "parts": {
+      "event": "Harbor",
+      "year": "2023",
+      "city": "Lakeside",
+      "format": "Video",
+      "stage_day": [],
+      "kind": "Keynotes",
+      "team": null
+    },
+    "needs": "none",
+    "why": "The folder's Day1 label conflicts with the Day3 label on both keynote clips."
+  },
+  {
+    "id": "s071",
+    "tree": {
+      "second shipment/for edit": [
+        "Brightwell_01_T01.mov",
+        "Brightwell_02_T01.mov",
+        "Brightwell_02_T02.mov"
+      ]
+    },
+    "target": "second shipment/for edit",
+    "want": "ask",
+    "parts": {
+      "event": null,
+      "year": null,
+      "city": null,
+      "format": "Video",
+      "stage_day": [],
+      "kind": null,
+      "team": null
+    },
+    "needs": "none",
+    "why": "The repeated Brightwell label could refer to a person, company, place, or topic."
+  },
+  {
+    "id": "s072",
+    "tree": {
+      "Harbor 2025 Lakeside/Day 3/field audio/keep": [
+        "Morrow_1a.wav",
+        "Morrow_1b.wav"
+      ]
+    },
+    "target": "Harbor 2025 Lakeside/Day 3/field audio/keep",
+    "want": "ask",
+    "parts": {
+      "event": "Harbor",
+      "year": "2025",
+      "city": "Lakeside",
+      "format": "Audio",
+      "stage_day": [
+        "Day3"
+      ],
+      "kind": null,
+      "team": null
+    },
+    "needs": "none",
+    "why": "Morrow repeats across the recorder tracks without identifying the subject or kind of recording."
+  },
+  {
+    "id": "s073",
+    "tree": {
+      "Northstar 2026 Baycity/CameraTwo/new folder 5": [
+        "Atrium_take_01.MOV",
+        "Atrium_take_02.MOV",
+        "Atrium_take_03.MOV"
+      ]
+    },
+    "target": "Northstar 2026 Baycity/CameraTwo/new folder 5",
+    "want": "ask",
+    "parts": {
+      "event": "Northstar",
+      "year": "2026",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [],
+      "kind": null,
+      "team": "CameraTwo"
+    },
+    "needs": "none",
+    "why": "Atrium could label the space or the subject of the takes."
+  },
+  {
+    "id": "s074",
+    "tree": {
+      "Summit Gala 2024 Lakeside/Day 2/media A": [
+        "Reed-0001.ARW",
+        "Reed-0002.ARW",
+        "Reed-0002.xmp"
+      ]
+    },
+    "target": "Summit Gala 2024 Lakeside/Day 2/media A",
+    "want": "ask",
+    "parts": {
+      "event": "Summit Gala",
+      "year": "2024",
+      "city": "Lakeside",
+      "format": "Photos",
+      "stage_day": [
+        "Day2"
+      ],
+      "kind": null,
+      "team": null
+    },
+    "needs": "none",
+    "why": "Reed recurs in the stills and could refer to a person or a subject."
+  },
+  {
+    "id": "s075",
+    "tree": {
+      "handoff/Day 1/for review": [
+        "Harbor_2026_Baycity_Loom_01.mov",
+        "Harbor_2026_Baycity_Loom_02.mov"
+      ]
+    },
+    "target": "handoff/Day 1/for review",
+    "want": "ask",
+    "parts": {
+      "event": "Harbor",
+      "year": "2026",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [
+        "Day1"
+      ],
+      "kind": null,
+      "team": null
+    },
+    "needs": "event",
+    "why": "The clips establish Harbor in Baycity in 2026 but never explain what Loom refers to."
+  },
+  {
+    "id": "s076",
+    "tree": {
+      "Lakeside/2025/recorder A": [
+        "Harbor_Interview_Vesra_T01.wav",
+        "SummitGala_Interview_Talven_T01.wav"
+      ]
+    },
+    "target": "Lakeside/2025/recorder A",
+    "want": "ask",
+    "parts": {
+      "event": null,
+      "year": "2025",
+      "city": "Lakeside",
+      "format": "Audio",
+      "stage_day": [],
+      "kind": "Interviews",
+      "team": null
+    },
+    "needs": "kind",
+    "why": "The two interview recordings name different events with no shared event label above them."
+  },
+  {
+    "id": "s077",
+    "tree": {
+      "Northstar 2025 Baycity/Day 1/DCIM/100CANON": [
+        "MVI_1031.MOV",
+        "MVI_1032.MOV",
+        "MVI_1033.THM"
+      ],
+      "Northstar 2025 Baycity/Day 1/field recorder": [
+        "ZOOM0112.WAV",
+        "ZOOM0113.WAV"
+      ]
+    },
+    "target": "Northstar 2025 Baycity/Day 1/DCIM/100CANON",
+    "want": "nothing",
+    "parts": {
+      "event": "Northstar",
+      "year": "2025",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [
+        "Day1"
+      ],
+      "kind": null,
+      "team": null
+    },
+    "needs": "none",
+    "why": "The stock clip numbers and thumbnail give no subject for the video."
+  },
+  {
+    "id": "s078",
+    "tree": {
+      "Harbor 2024 Lakeside/Lounge/Card 2": [
+        "DSC_4812.NEF",
+        "DSC_4813.NEF",
+        "DSC_4813.xmp"
+      ]
+    },
+    "target": "Harbor 2024 Lakeside/Lounge/Card 2",
+    "want": "nothing",
+    "parts": {
+      "event": "Harbor",
+      "year": "2024",
+      "city": "Lakeside",
+      "format": "Photos",
+      "stage_day": [
+        "Lounge"
+      ],
+      "kind": null,
+      "team": null
+    },
+    "needs": "none",
+    "why": "The numbered RAW files establish Photos and give no clue about what was photographed."
+  },
+  {
+    "id": "s079",
+    "tree": {
+      "Summit Gala 2026 Baycity/Mainstage/Day 2/WAV": [
+        "ZOOM0007_Tr1.WAV",
+        "ZOOM0007_Tr2.WAV",
+        "ZOOM0007_TrLR.WAV"
+      ]
+    },
+    "target": "Summit Gala 2026 Baycity/Mainstage/Day 2/WAV",
+    "want": "nothing",
+    "parts": {
+      "event": "Summit Gala",
+      "year": "2026",
+      "city": "Baycity",
+      "format": "Audio",
+      "stage_day": [
+        "Mainstage",
+        "Day2"
+      ],
+      "kind": null,
+      "team": null
+    },
+    "needs": "none",
+    "why": "Track and channel numbers identify audio without identifying the recorded material."
+  },
+  {
+    "id": "s080",
+    "tree": {
+      "toss on shuttle/2025/card 4": [
+        "DJI_0141.MP4",
+        "DJI_0142.MP4",
+        "DJI_0142.SRT"
+      ]
+    },
+    "target": "toss on shuttle/2025/card 4",
+    "want": "nothing",
+    "parts": {
+      "event": null,
+      "year": "2025",
+      "city": null,
+      "format": "Video",
+      "stage_day": [],
+      "kind": null,
+      "team": null
+    },
+    "needs": "none",
+    "why": "The numbered drone clips and telemetry carry no subject labels."
+  },
+  {
+    "id": "s081",
+    "tree": {
+      "Northstar 2024 Lakeside/CameraOne/PRIVATE/M4ROOT/CLIP": [
+        "C0021.MP4",
+        "C0021M01.XML",
+        "C0022.MP4",
+        "C0022M01.XML"
+      ]
+    },
+    "target": "Northstar 2024 Lakeside/CameraOne/PRIVATE/M4ROOT/CLIP",
+    "want": "nothing",
+    "parts": {
+      "event": "Northstar",
+      "year": "2024",
+      "city": "Lakeside",
+      "format": "Video",
+      "stage_day": [],
+      "kind": null,
+      "team": "CameraOne"
+    },
+    "needs": "none",
+    "why": "The counter-based clip and sidecar names reveal video and no footage kind."
+  },
+  {
+    "id": "s082",
+    "tree": {
+      "Baycity/Day 3/untitled": [
+        "P1170099.RW2"
+      ]
+    },
+    "target": "Baycity/Day 3/untitled",
+    "want": "nothing",
+    "parts": {
+      "event": null,
+      "year": null,
+      "city": "Baycity",
+      "format": "Photos",
+      "stage_day": [
+        "Day3"
+      ],
+      "kind": null,
+      "team": null
+    },
+    "needs": "none",
+    "why": "A single counter-based RAW filename identifies a photo without describing its subject."
+  },
+  {
+    "id": "s083",
+    "tree": {
+      "Harbor 2026 Baycity/Day 2/transfer both/CAM_A": [
+        "A014_0119.R3D",
+        "A014_0120.R3D"
+      ],
+      "Harbor 2026 Baycity/Day 2/transfer both/REC": [
+        "DR000119.WAV",
+        "DR000120.WAV"
+      ]
+    },
+    "target": "Harbor 2026 Baycity/Day 2/transfer both",
+    "want": "nothing",
+    "parts": {
+      "event": "Harbor",
+      "year": "2026",
+      "city": "Baycity",
+      "format": null,
+      "stage_day": [
+        "Day2"
+      ],
+      "kind": null,
+      "team": null
+    },
+    "needs": "none",
+    "why": "The child folders hold equal amounts of video and audio with only equipment counters for labels."
+  },
+  {
+    "id": "s084",
+    "tree": {
+      "Summit Gala 2025 Lakeside/CameraTwo/bulk card": [
+        "DSCF4100.RAF",
+        "DSCF4101.RAF",
+        "DSCF4102.RAF",
+        "DSCF4103.RAF",
+        "DSCF4104.RAF",
+        "DSCF4105.RAF",
+        "DSCF4106.RAF",
+        "DSCF4107.RAF",
+        "DSCF4108.RAF",
+        "DSCF4109.RAF",
+        "DSCF4110.RAF",
+        "DSCF4111.RAF",
+        "DSCF4112.RAF",
+        "DSCF4113.RAF",
+        "DSCF4114.RAF",
+        "DSCF4115.RAF",
+        "DSCF4116.RAF",
+        "DSCF4117.RAF",
+        "DSCF4118.RAF",
+        "DSCF4119.RAF",
+        "DSCF4120.RAF",
+        "DSCF4121.RAF",
+        "DSCF4122.RAF",
+        "DSCF4123.RAF",
+        "DSCF4124.RAF",
+        "DSCF4125.RAF",
+        "DSCF4126.RAF",
+        "DSCF4127.RAF",
+        "DSCF4128.RAF",
+        "DSCF4129.RAF",
+        "DSCF4130.RAF",
+        "DSCF4131.RAF",
+        "DSCF4132.RAF",
+        "DSCF4133.RAF",
+        "DSCF4134.RAF",
+        "DSCF4135.RAF",
+        "DSCF4136.RAF",
+        "DSCF4137.RAF",
+        "DSCF4138.RAF",
+        "DSCF4139.RAF",
+        "DSCF4140.RAF",
+        "DSCF4141.RAF",
+        "DSCF4142.RAF",
+        "DSCF4143.RAF",
+        "DSCF4144.RAF",
+        "DSCF4145.RAF",
+        "DSCF4146.RAF",
+        "DSCF4147.RAF",
+        "DSCF4148.RAF",
+        "DSCF4149.RAF",
+        "DSCF4150.RAF",
+        "DSCF4151.RAF",
+        "DSCF4152.RAF",
+        "DSCF4153.RAF",
+        "DSCF4154.RAF",
+        "DSCF4155.RAF",
+        "DSCF4156.RAF",
+        "DSCF4157.RAF",
+        "DSCF4158.RAF",
+        "DSCF4159.RAF",
+        "DSCF4160.RAF",
+        "DSCF4161.RAF",
+        "DSCF4162.RAF",
+        "DSCF4163.RAF",
+        "DSCF4164.RAF",
+        "DSCF4165.RAF",
+        "DSCF4166.RAF",
+        "DSCF4167.RAF",
+        "DSCF4168.RAF",
+        "DSCF4169.RAF",
+        "DSCF4170.RAF",
+        "DSCF4171.RAF",
+        "DSCF4172.RAF",
+        "DSCF4173.RAF",
+        "DSCF4174.RAF",
+        "DSCF4175.RAF",
+        "DSCF4176.RAF",
+        "DSCF4177.RAF",
+        "DSCF4178.RAF",
+        "DSCF4179.RAF",
+        "DSCF4180.RAF",
+        "DSCF4181.RAF",
+        "DSCF4182.RAF",
+        "DSCF4183.RAF",
+        "DSCF4184.RAF",
+        "DSCF4185.RAF",
+        "DSCF4186.RAF",
+        "DSCF4187.RAF",
+        "DSCF4188.RAF",
+        "DSCF4189.RAF",
+        "DSCF4190.RAF",
+        "DSCF4191.RAF",
+        "DSCF4192.RAF",
+        "DSCF4193.RAF",
+        "DSCF4194.RAF",
+        "DSCF4195.RAF",
+        "DSCF4196.RAF",
+        "DSCF4197.RAF",
+        "DSCF4198.RAF",
+        "DSCF4199.RAF",
+        "DSCF4200.RAF",
+        "DSCF4201.RAF",
+        "DSCF4202.RAF",
+        "DSCF4203.RAF",
+        "DSCF4204.RAF",
+        "DSCF4205.RAF",
+        "DSCF4206.RAF",
+        "DSCF4207.RAF",
+        "DSCF4208.RAF",
+        "DSCF4209.RAF",
+        "DSCF4210.RAF",
+        "DSCF4211.RAF",
+        "DSCF4212.RAF",
+        "DSCF4213.RAF",
+        "DSCF4214.RAF",
+        "DSCF4215.RAF",
+        "DSCF4216.RAF",
+        "DSCF4217.RAF",
+        "DSCF4218.RAF",
+        "DSCF4219.RAF",
+        "DSCF4220.RAF",
+        "DSCF4221.RAF",
+        "DSCF4222.RAF",
+        "DSCF4223.RAF",
+        "DSCF4224.RAF",
+        "DSCF4225.RAF",
+        "DSCF4226.RAF",
+        "DSCF4227.RAF",
+        "DSCF4228.RAF",
+        "DSCF4229.RAF",
+        "DSCF4230.RAF",
+        "DSCF4231.RAF",
+        "DSCF4232.RAF",
+        "DSCF4233.RAF",
+        "DSCF4234.RAF",
+        "DSCF4235.RAF",
+        "DSCF4236.RAF",
+        "DSCF4237.RAF",
+        "DSCF4238.RAF",
+        "DSCF4239.RAF",
+        "DSCF4230.XMP",
+        "DSCF4231.XMP",
+        "DSCF4232.XMP",
+        "DSCF4233.XMP",
+        "DSCF4234.XMP",
+        "DSCF4235.XMP",
+        "DSCF4236.XMP",
+        "DSCF4237.XMP",
+        "DSCF4238.XMP",
+        "DSCF4239.XMP"
+      ]
+    },
+    "target": "Summit Gala 2025 Lakeside/CameraTwo/bulk card",
+    "want": "nothing",
+    "parts": {
+      "event": "Summit Gala",
+      "year": "2025",
+      "city": "Lakeside",
+      "format": "Photos",
+      "stage_day": [],
+      "kind": null,
+      "team": "CameraTwo"
+    },
+    "needs": "none",
+    "why": "The full card contains sequential photo and sidecar names with no subject information."
+  },
+  {
+    "id": "s085",
+    "tree": {
+      "2024/Lakeside/Audio/pull 2": [
+        "240617_143205_A.WAV",
+        "240617_143205_B.WAV"
+      ]
+    },
+    "target": "2024/Lakeside/Audio/pull 2",
+    "want": "nothing",
+    "parts": {
+      "event": null,
+      "year": "2024",
+      "city": "Lakeside",
+      "format": "Audio",
+      "stage_day": [],
+      "kind": null,
+      "team": null
+    },
+    "needs": "none",
+    "why": "The date and channel labels say when the tracks were recorded without saying what was recorded."
+  },
+  {
+    "id": "s086",
+    "tree": {
+      "Northstar 2026 Baycity/Day 3/actioncam/card2": [
+        "GX030740.MP4",
+        "GL030740.LRV",
+        "GX030740.THM",
+        "GX040740.MP4",
+        "GL040740.LRV",
+        "GX040740.THM"
+      ]
+    },
+    "target": "Northstar 2026 Baycity/Day 3/actioncam/card2",
+    "want": "nothing",
+    "parts": {
+      "event": "Northstar",
+      "year": "2026",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [
+        "Day3"
+      ],
+      "kind": null,
+      "team": null
+    },
+    "needs": "none",
+    "why": "The numbered video chapters and their helper files carry no footage labels."
+  },
+  {
+    "id": "s087",
+    "tree": {
+      "Harbor 2025 Lakeside/PromotionalAssets/versions": [
+        "v07.ai",
+        "v08.psd",
+        "v09.png"
+      ]
+    },
+    "target": "Harbor 2025 Lakeside/PromotionalAssets/versions",
+    "want": "nothing",
+    "parts": {
+      "event": "Harbor",
+      "year": "2025",
+      "city": "Lakeside",
+      "format": "PromotionalAssets",
+      "stage_day": [],
+      "kind": null,
+      "team": null
+    },
+    "needs": "none",
+    "why": "The parent identifies the graphics format and the filenames only identify versions."
+  },
+  {
+    "id": "s088",
+    "tree": {
+      "job drive/hold for Cora/A001R1QC": [
+        "A001C001_241106_R1QC.mxf",
+        "A001C002_241106_R1QC.mxf",
+        "A001C002_241106_R1QC.xml"
+      ]
+    },
+    "target": "job drive/hold for Cora/A001R1QC",
+    "want": "nothing",
+    "parts": {
+      "event": null,
+      "year": null,
+      "city": null,
+      "format": "Video",
+      "stage_day": [],
+      "kind": null,
+      "team": null
+    },
+    "needs": "none",
+    "why": "The camera-generated reel, clip, and date codes do not describe the footage."
+  },
+  {
+    "id": "s089",
+    "tree": {
+      "Summit Gala 2024 Baycity/Mainstage/pickups": [
+        "Take 04 001.wav",
+        "Take 04 002.wav",
+        "Take 05 001.wav"
+      ]
+    },
+    "target": "Summit Gala 2024 Baycity/Mainstage/pickups",
+    "want": "nothing",
+    "parts": {
+      "event": "Summit Gala",
+      "year": "2024",
+      "city": "Baycity",
+      "format": "Audio",
+      "stage_day": [
+        "Mainstage"
+      ],
+      "kind": null,
+      "team": null
+    },
+    "needs": "none",
+    "why": "The audio take and segment numbers leave the recording's subject unspecified."
+  },
+  {
+    "id": "s090",
+    "tree": {
+      "Northstar 2023 Lakeside/CameraTwo/second half": [
+        "B004_C010_1108MD.BRAW",
+        "B004_C011_1108MD.BRAW",
+        "B004_C012_1108MD.BRAW"
+      ],
+      "Northstar 2023 Lakeside/CameraOne/Lounge interviews": [
+        "INT_Orven_T01.mov",
+        "INT_Orven_T02.mov"
+      ]
+    },
+    "target": "Northstar 2023 Lakeside/CameraTwo/second half",
+    "want": "nothing",
+    "parts": {
+      "event": "Northstar",
+      "year": "2023",
+      "city": "Lakeside",
+      "format": "Video",
+      "stage_day": [],
+      "kind": null,
+      "team": "CameraTwo"
+    },
+    "needs": "none",
+    "why": "The camera identifiers provide order without identifying what the second half contains."
+  },
+  {
+    "id": "s091",
+    "tree": {
+      "Harbor 2024 Baycity/media incoming": [
+        "DSC07145.ARW",
+        "DSC07146.ARW",
+        "C1036.MP4",
+        "C1037.MP4"
+      ]
+    },
+    "target": "Harbor 2024 Baycity/media incoming",
+    "want": "nothing",
+    "parts": {
+      "event": "Harbor",
+      "year": "2024",
+      "city": "Baycity",
+      "format": null,
+      "stage_day": [],
+      "kind": null,
+      "team": null
+    },
+    "needs": "none",
+    "why": "The generic stock names leave both the stills and video subjects unknown."
+  },
+  {
+    "id": "s092",
+    "tree": {
+      "Lakeside/Day 1/proxies": [
+        "00047_Proxy.MOV",
+        "00048_Proxy.MOV",
+        "00049_Proxy.MOV"
+      ]
+    },
+    "target": "Lakeside/Day 1/proxies",
+    "want": "nothing",
+    "parts": {
+      "event": null,
+      "year": null,
+      "city": "Lakeside",
+      "format": "Video",
+      "stage_day": [
+        "Day1"
+      ],
+      "kind": null,
+      "team": null
+    },
+    "needs": "none",
+    "why": "The filenames identify numbered video proxies without naming their content."
+  },
+  {
+    "id": "s093",
+    "tree": {
+      "Summit Gala 2026/Day 3/Lounge/Sound": [
+        "F0003821.WAV"
+      ]
+    },
+    "target": "Summit Gala 2026/Day 3/Lounge/Sound",
+    "want": "nothing",
+    "parts": {
+      "event": "Summit Gala",
+      "year": "2026",
+      "city": null,
+      "format": "Audio",
+      "stage_day": [
+        "Lounge",
+        "Day3"
+      ],
+      "kind": null,
+      "team": null
+    },
+    "needs": "none",
+    "why": "The single stock recorder filename carries no information about the recording's subject."
+  },
+  {
+    "id": "s094",
+    "tree": {
+      "Northstar 2024 Baycity/Day 1/to ingest/mag 04": [
+        "R004_611X_010122.mov",
+        "R004_611X_010123.mov",
+        "R004_611X_010124.mov"
+      ]
+    },
+    "target": "Northstar 2024 Baycity/Day 1/to ingest/mag 04",
+    "want": "nothing",
+    "parts": {
+      "event": "Northstar",
+      "year": "2024",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [
+        "Day1"
+      ],
+      "kind": null,
+      "team": null
+    },
+    "needs": "none",
+    "why": "The reel and clip identifiers give no information about the video content."
+  },
+  {
+    "id": "s095",
+    "tree": {
+      "hold/untitled photo transfer": [
+        "P8075261.ORF",
+        "P8075262.ORF",
+        "P8075262.XMP"
+      ]
+    },
+    "target": "hold/untitled photo transfer",
+    "want": "nothing",
+    "parts": {
+      "event": null,
+      "year": null,
+      "city": null,
+      "format": "Photos",
+      "stage_day": [],
+      "kind": null,
+      "team": null
+    },
+    "needs": "none",
+    "why": "The RAW still names are sequential and the sidecar repeats the second basename."
+  },
+  {
+    "id": "s096",
+    "tree": {
+      "Harbor 2023 Lakeside/Mainstage/CameraTwo/more": [
+        "00041.MTS",
+        "00042.MTS",
+        "00043.MTS",
+        "00044.MTS"
+      ],
+      "Harbor 2023 Lakeside/Mainstage/CameraOne/Keynote selects": [
+        "Keynote_Torren_Wide_01.mov"
+      ]
+    },
+    "target": "Harbor 2023 Lakeside/Mainstage/CameraTwo/more",
+    "want": "nothing",
+    "parts": {
+      "event": "Harbor",
+      "year": "2023",
+      "city": "Lakeside",
+      "format": "Video",
+      "stage_day": [
+        "Mainstage"
+      ],
+      "kind": null,
+      "team": "CameraTwo"
+    },
+    "needs": "none",
+    "why": "Four numbered clips give no subject cue beyond the existing Mainstage context."
+  },
+  {
+    "id": "s097",
+    "tree": {
+      "Summit Gala 2025 Baycity/Day 2/transcode out": [
+        "2401_01_MASTER.mp4",
+        "2401_02_MASTER.mp4"
+      ]
+    },
+    "target": "Summit Gala 2025 Baycity/Day 2/transcode out",
+    "want": "nothing",
+    "parts": {
+      "event": "Summit Gala",
+      "year": "2025",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [
+        "Day2"
+      ],
+      "kind": null,
+      "team": null
+    },
+    "needs": "none",
+    "why": "The suffix identifies deliverable versions without naming what is in the videos."
+  },
+  {
+    "id": "s098",
+    "tree": {
+      "Northstar 2025 Lakeside/Lounge/empty-looking copy": [
+        "C0198.THM",
+        "C0198M01.XML"
+      ]
+    },
+    "target": "Northstar 2025 Lakeside/Lounge/empty-looking copy",
+    "want": "nothing",
+    "parts": {
+      "event": "Northstar",
+      "year": "2025",
+      "city": "Lakeside",
+      "format": null,
+      "stage_day": [
+        "Lounge"
+      ],
+      "kind": null,
+      "team": null
+    },
+    "needs": "none",
+    "why": "The helper filenames identify a clip reference but there is no actual media here."
+  },
+  {
+    "id": "s099",
+    "tree": {
+      "2026/Baycity/CameraOne/new bins": [
+        "roll4_select_001.mov",
+        "roll4_select_002.mov",
+        "roll4_select_003.mov"
+      ]
+    },
+    "target": "2026/Baycity/CameraOne/new bins",
+    "want": "nothing",
+    "parts": {
+      "event": null,
+      "year": "2026",
+      "city": "Baycity",
+      "format": "Video",
+      "stage_day": [],
+      "kind": null,
+      "team": "CameraOne"
+    },
+    "needs": "none",
+    "why": "The roll and select numbers show how the clips were organized and omit their subject."
+  },
+  {
+    "id": "s100",
+    "tree": {
+      "Harbor 2026 Lakeside/Day 3/recovered card/DCIM/102_PANA": [
+        "P1020001.JPG",
+        "P1020002.JPG",
+        "P1020003.JPG"
+      ]
+    },
+    "target": "Harbor 2026 Lakeside/Day 3/recovered card/DCIM/102_PANA",
+    "want": "nothing",
+    "parts": {
+      "event": "Harbor",
+      "year": "2026",
+      "city": "Lakeside",
+      "format": "Photos",
+      "stage_day": [
+        "Day3"
+      ],
+      "kind": null,
+      "team": null
+    },
+    "needs": "none",
+    "why": "The recovery copy contains numbered photos without descriptive filenames."
+  }
+]
