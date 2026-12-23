@@ -17,6 +17,7 @@ import http.client
 import json
 import mimetypes
 import os
+import platform
 import queue
 import random
 import re
@@ -36,7 +37,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 RELEASES = "https://github.com/bptn/drive-tunnel/releases/latest"
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -148,6 +149,20 @@ def usage_buckets() -> dict:
     return {minute: sent for minute, sent in saved.items() if int(minute) * 60 > cutoff}
 
 
+OTHER_SENT: dict = {}  # the same count from this account's other computers, as last seen
+
+
+def all_buckets() -> dict:
+    """Google's limit is for the account, whichever computer sent it."""
+    cutoff = time.time() - 86400
+    with STATE_LOCK:
+        total = usage_buckets()
+        for minute, sent in OTHER_SENT.items():
+            if int(minute) * 60 > cutoff:
+                total[minute] = total.get(minute, 0) + sent
+    return total
+
+
 def record_sent(count: int, flush: bool = False) -> None:
     with STATE_LOCK:
         SENT["pending"] += count
@@ -162,12 +177,12 @@ def record_sent(count: int, flush: bool = False) -> None:
 
 def sent_last_day() -> int:
     with STATE_LOCK:
-        return sum(usage_buckets().values()) + SENT["pending"]
+        return sum(all_buckets().values()) + SENT["pending"]
 
 
 def room_at(size: int) -> float:
     """When a file of this size fits under the daily limit. 0 means now."""
-    buckets = usage_buckets()
+    buckets = all_buckets()
     used = sum(buckets.values()) + SENT["pending"]
     freed_at = 0.0
     # Google lets one oversized file through when nothing else has been sent.
@@ -2023,7 +2038,12 @@ class Uploads:
         self.warning = ""
         self.held = None  # (item id, when to look again) while the daily limit is full
         self.changed: list = []  # Drive folders that gained files
+        self.shared = SharedList(self)
         self.thread = threading.Thread(target=self.work, daemon=True)
+
+    def listed(self) -> list:
+        """This computer's uploads, then the ones on the account's other computers."""
+        return self.items + self.shared.items
 
     def clear(self) -> None:
         """Forget everything that belonged to the account that just left."""
@@ -2032,11 +2052,13 @@ class Uploads:
             self.progress = self.message = self.holding = self.trouble = self.warning = ""
             self.doubted, self.verified, self.unchecked = set(), set(), set()
             self.copied, self.replaced = [], []
+            self.shared.forget()
 
     def save(self) -> None:
         with STATE_LOCK:
             save_json(self.path, self.items)
             self.trouble = ""
+        self.shared.wake.set()
 
     def add(self, paths: list, folder_id: str, location: str) -> int:
         added = 0
@@ -2288,6 +2310,7 @@ class Uploads:
 
     def clear_done(self) -> None:
         with self.lock:
+            self.shared.clear_done(self.listed())
             self.items = [item for item in self.items if item["status"] != "done"]
             self.save()
 
@@ -2299,10 +2322,11 @@ class Uploads:
         self.wake.set()
         if self.thread.is_alive():
             self.thread.join()  # the window lock is held until nothing can send or save
+        self.shared.close()
 
     def summary(self) -> str:
         with self.lock:  # both counts from the same moment
-            count = {status: sum(item["status"] == status for item in self.items)
+            count = {status: sum(item["status"] == status for item in self.listed())
                      for status in ("uploading", "waiting", "paused", "done", "failed")}
             review = sum(needs_choice(item) for item in self.items)
         count["failed"] -= review
@@ -2311,6 +2335,9 @@ class Uploads:
         return f"Uploads: {text}    Last 24 hours: {sent_last_day() / 1e9:.0f} of {DAILY_LIMIT / 1e9:.0f} GB"
 
     def line(self, item: dict) -> str:
+        if "computer" in item:  # already printable
+            state = f"{item['status']} on {item['computer']}" + (f": {item['detail']}" if item["detail"] else "")
+            return f"{item['path']}  ({human(item['size'])})  {state}"
         name = printable(Path(item["path"]).name) + ("/" if Path(item["path"]).is_dir() else "")
         state = item["status"]
         if item is self.current:
@@ -2337,7 +2364,7 @@ class Uploads:
             return "yellow"
         if item["status"] == "done" and item.get("unchecked"):
             return "gray"
-        return {"done": "green", "failed": "red", "paused": "yellow", "waiting": "gray"}.get(item["status"], "")
+        return {"done": "green", "failed": "red", "paused": "yellow", "waiting": "gray", "uploading": "blue"}.get(item["status"], "")
 
     def rows_for(self, item: dict, width: int) -> list:
         """The item as screen rows. One that needs a choice wraps, so what to do is never cut off."""
@@ -2360,6 +2387,237 @@ class Uploads:
         else:
             parts = [parts[0], *(paint(part, color) for part in parts[1:])]
         return [underline(part, VIEW_OPTIONS) for part in parts]
+
+
+class SharedList:
+    """The uploads list and daily count, kept the same on every computer signed in to one account.
+
+    Each computer writes only its own small file in the account's My Drive and reads the others'.
+    Only what the list shows is written. Uploading never waits for this, and never depends on it.
+    """
+
+    EVERY = 60  # seconds between looks at the other computers
+    MARK = "driveTunnel"  # a private label on the files; other apps cannot see it
+
+    def __init__(self, uploads):
+        self.uploads = uploads
+        self.items: list = []  # what the other computers list, and finished ones from before a sign-out
+        self.trouble = ""
+        self.wake = threading.Event()
+        self.busy = threading.Lock()  # held for a whole pass, and while the account changes
+        self.closing = False
+        self.forget(fresh=not uploads.path.exists())
+        self.thread = threading.Thread(target=self.work, daemon=True)
+
+    def forget(self, fresh: bool = True) -> None:
+        """Start again, for another account."""
+        self.items, self.trouble = [], ""
+        self.fresh = fresh  # this computer's list was emptied by signing out, not by the person
+        self.kept: list = []  # finished uploads from this computer's own file that its queue no longer has
+        self.cleared = 0.0  # finished uploads up to this moment were cleared, on whichever computer
+        self.file_id = ""
+        self.read_own = False
+        self.seen: dict = {}  # file id: (md5, contents)
+        self.written, self.written_at = None, 0.0
+        with STATE_LOCK:
+            OTHER_SENT.clear()
+
+    def work(self) -> None:
+        while not self.closing:
+            with self.busy:
+                if not self.uploads.frozen:
+                    self.sync()
+            if self.wake.wait(self.EVERY) and not self.closing:
+                time.sleep(1)  # several changes in a row are one write
+            self.wake.clear()
+
+    def sync(self, leaving: bool = False) -> None:
+        if not self.uploads.auth:  # signed out
+            return
+        try:
+            self.read()
+            self.write(leaving)
+            self.trouble = ""
+        except (SystemExit, OSError, http.client.HTTPException, ValueError, KeyError, TypeError,
+                AttributeError):
+            self.trouble = "Can't update the list from your other computers right now. Uploads still work."
+
+    def close(self) -> None:
+        self.closing = True
+        self.wake.set()
+        if self.thread.is_alive():
+            self.thread.join(5)
+            if not self.thread.is_alive():
+                last = threading.Thread(target=self.sync, daemon=True)
+                last.start()
+                last.join(5)  # no internet: the others find out next time
+
+    def ask(self, url: str, method: str = "GET", body: dict | None = None, missing: bool = False):
+        """One exchange with Drive, as JSON. None if the file is gone and that is allowed."""
+        status, _headers, payload = self.uploads.auth.call(url, method, body, retry=False)
+        if missing and status == 404:
+            return None
+        if status not in (200, 201):
+            raise GoogleError(status, payload)
+        return json.loads(payload.decode() or "{}")
+
+    def read(self) -> None:
+        me, records, page = computer_id(), [], ""
+        while True:
+            params = {
+                "q": f"appProperties has {{ key='{self.MARK}' and value='uploads' }} and 'me' in owners and trashed = false",
+                "fields": "nextPageToken, files(id, md5Checksum, size, appProperties)", "pageSize": "100", "spaces": "drive",
+            }
+            if page:
+                params["pageToken"] = page
+            reply = self.ask(f"{API}/files?{urllib.parse.urlencode(params)}")
+            records += reply.get("files", [])
+            page = reply.get("nextPageToken")
+            if not page:
+                break
+        others, seen = [], {}
+        for file in records:
+            mine = file["appProperties"].get("computer") == me
+            if mine:
+                self.file_id = self.file_id or file["id"]
+                if self.read_own or file["id"] != self.file_id:
+                    continue
+            if int(file.get("size", 0)) > 5_000_000:
+                continue
+            known = self.seen.get(file["id"])
+            if known and known[0] == file.get("md5Checksum"):
+                record = known[1]
+            else:
+                try:
+                    record = shared_record(self.ask(f"{API}/files/{file['id']}?alt=media"))
+                except (ValueError, KeyError, TypeError, AttributeError, OverflowError):  # changed by hand, or half written
+                    record = shared_record({})
+            if mine:
+                self.kept = [item for item in record["items"] if item["status"] == "done" and (self.fresh or item["kept"])]
+                self.cleared = max(self.cleared, record["cleared"])
+            else:
+                seen[file["id"]] = (file.get("md5Checksum"), record)
+                others.append(record)
+        self.read_own, self.seen = True, seen
+        self.show(others)
+
+    def show(self, others: list) -> None:
+        now, sent, listed = time.time(), {}, []
+        with self.uploads.lock:
+            self.cleared = max([self.cleared, *(record["cleared"] for record in others)])
+            for record in others:
+                for minute, count in record["sent"].items():
+                    sent[minute] = sent.get(minute, 0) + count
+                quiet = now - record["updated"]
+                for item in record["items"]:
+                    if item["status"] in ("uploading", "waiting") and quiet > 600:
+                        item = {**item, "status": "paused"}  # that computer was closed or lost its connection
+                    if item["status"] == "done" or quiet < 30 * 86400:
+                        listed.append({**item, "computer": record["name"]})
+            mine = {item["id"] for item in self.uploads.items}
+            self.kept = [item for item in self.kept if item["id"] not in mine and item["ended_at"] > self.cleared]
+            listed += [{**item, "computer": "this computer"} for item in self.kept]
+            listed = [item for item in listed if item["status"] != "done" or item["ended_at"] > self.cleared]
+            self.items = sorted(listed, key=lambda item: (item["status"] == "done", item["ended_at"]))
+            left = [item for item in self.uploads.items
+                    if item["status"] != "done" or item.get("ended_at", 0) > self.cleared or not self.cleared]
+            if len(left) < len(self.uploads.items):
+                self.uploads.items = left
+                self.uploads.save()
+        with STATE_LOCK:
+            OTHER_SENT.clear()
+            OTHER_SENT.update(sent)
+
+    def clear_done(self, listed: list) -> None:
+        """Finished uploads on the list now go from it everywhere. Later ones stay."""
+        ended = [item.get("ended_at", 0) for item in listed if item["status"] == "done"]
+        self.cleared = max([self.cleared, *ended])
+        self.kept = []
+        self.items = [item for item in self.items if item["status"] != "done"]
+
+    def write(self, leaving: bool) -> None:
+        """Say what this computer lists. `leaving`: its unfinished uploads are about to be forgotten."""
+        with self.uploads.lock:
+            items = [self.entry(item) for item in self.uploads.items if not (leaving and item["status"] != "done")]
+            items += [{**item, "kept": True} for item in self.kept]
+        items = items[-500:]
+        steady = [[item for key, item in entry.items() if key != "progress"] for entry in items], self.cleared
+        with STATE_LOCK:
+            sent = usage_buckets()
+        changed = steady != self.written
+        moving = sent and any(item["status"] == "uploading" for item in items) and time.time() - self.written_at > 120
+        if not changed and not moving:
+            return
+        name = computer_name()
+        if self.file_id:
+            there = self.ask(f"{API}/files/{self.file_id}?fields=id,trashed", missing=True)
+            if not there or there.get("trashed"):
+                self.file_id = ""
+        if not self.file_id:
+            self.file_id = self.ask(f"{API}/files?fields=id", "POST", {
+                "name": f"Drive Tunnel uploads - {name}.json", "mimeType": "application/json",
+                "description": "Drive Tunnel keeps your uploads list the same on all your computers with this file.",
+                "appProperties": {self.MARK: "uploads", "computer": computer_id()},
+            })["id"]
+        self.ask(f"{UPLOAD}/{self.file_id}?uploadType=media&fields=id", "PATCH",
+                 {"name": name, "updated": time.time(), "cleared": self.cleared, "items": items, "sent": sent})
+        self.written, self.written_at = steady, time.time()
+
+    def entry(self, item: dict) -> dict:
+        status, detail, progress = item["status"], item["detail"], ""
+        if self.closing and status in ("uploading", "waiting"):
+            status = "paused"
+        if item is self.uploads.current:
+            progress = " ".join(self.uploads.progress.split("  ")[:2])
+        if needs_choice(item):
+            detail = "needs an answer there"
+        path = Path(item["path"])
+        return {"id": item["id"], "path": path.name + ("/" if path.is_dir() else ""), "size": item["size"],
+                "location": item["location"], "status": status, "detail": detail, "progress": progress,
+                "ended_at": item.get("ended_at", 0), "unchecked": bool(item.get("unchecked")), "kept": False}
+
+
+def shared_record(data: dict) -> dict:
+    """Another computer's file, with nothing in it taken on trust."""
+    now = time.time()
+    items = []
+    for item in data.get("items", []):
+        if item["status"] not in ("uploading", "waiting", "paused", "done", "failed"):
+            continue
+        items.append({
+            **{key: printable(str(item.get(key, "")))[:2000] for key in ("id", "path", "location", "status")},
+            "detail": printable(str(item.get("progress") or item.get("detail") or ""))[:2000],
+            "size": max(0, int(item["size"])), "ended_at": min(now, float(item.get("ended_at", 0))),
+            "unchecked": bool(item.get("unchecked")), "kept": bool(item.get("kept")),
+        })
+    return {
+        "name": printable(str(data.get("name") or "another computer"))[:40],
+        "updated": min(now, float(data.get("updated", 0))), "cleared": min(now, float(data.get("cleared", 0))),
+        "items": items,
+        "sent": {str(int(minute)): max(0, int(count)) for minute, count in data.get("sent", {}).items()
+                 if int(minute) * 60 <= now + 60},
+    }
+
+
+def computer_id() -> str:
+    """A random label for this computer, made once. It says nothing about it."""
+    with STATE_LOCK:
+        config = load_config()
+        if not config.get("computer_id"):
+            config["computer_id"] = secrets.token_hex(8)
+            save_json(CONFIG_PATH, config)
+        return config["computer_id"]
+
+
+def computer_name() -> str:
+    """The name in System Settings, such as "Office Mac mini"."""
+    name = ""
+    if sys.platform == "darwin":
+        try:
+            name = subprocess.run(["scutil", "--get", "ComputerName"], capture_output=True, text=True, timeout=5).stdout
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return name.strip() or platform.node() or "another computer"
 
 
 def printable(text: str) -> str:
@@ -2487,7 +2745,7 @@ class Browser:
     def tab_bar(self) -> str:
         """The screens by name, with the one you are on highlighted. Clicks use visible columns."""
         with self.uploads.lock:
-            count = len(self.uploads.items)
+            count = len(self.uploads.listed())
             review = sum(needs_choice(item) for item in self.uploads.items)
             failed = sum(item["status"] == "failed" for item in self.uploads.items) - review
         extra, color = ((f"{failed} failed", "red") if failed else
@@ -2518,16 +2776,17 @@ class Browser:
     def draw_upload(self, head: list, width: int, height: int) -> None:
         uploads = self.uploads
         with uploads.lock:
-            items = list(uploads.items)
+            items = uploads.listed()
             if self.following:
                 self.chosen = next((n for n, item in enumerate(items) if item is uploads.current), None)
                 if self.chosen is None:
-                    self.chosen = next((n for n, item in enumerate(items) if item["status"] != "done"), 0)
+                    self.chosen = next((n for n, item in enumerate(uploads.items) if item["status"] != "done"), 0)
             self.chosen = max(0, min(self.chosen, len(items) - 1))
             chosen = dict(items[self.chosen]) if items else {}
         below = [""]
         detail = Toned(chosen["detail"], uploads.color_of(chosen)) if chosen and not chosen.get("ask") else ""
-        for message in (Toned(uploads.trouble, "red"), Toned(uploads.holding, "yellow"), detail, self.note):
+        for message in (Toned(uploads.trouble, "red"), Toned(uploads.holding, "yellow"), detail,
+                        Toned(uploads.shared.trouble, "gray"), self.note):
             if message:
                 below += painted(message, width - 1)
         said = below[1:2]
@@ -3150,7 +3409,8 @@ class Browser:
         """Keys that act on the queue, on the upload screen."""
         uploads = self.uploads
         with uploads.lock:
-            item = uploads.items[self.chosen] if self.chosen < len(uploads.items) else None
+            listed = uploads.listed()
+            item = listed[self.chosen] if self.chosen < len(listed) else None
         asked, self.remove_asked = self.remove_asked, None
         value = value.lower() if len(value) == 1 else value  # Shift or Caps Lock changes nothing
         if value not in ("c", "o", "p", "s"):  # these are not about the selected item
@@ -3161,6 +3421,10 @@ class Browser:
             self.chosen += 1
         elif not self.keyboard.idle(0.05):
             return  # part of pasted text, not a key press
+        elif item and "computer" in item and value in (" ", "MOVE_UP", "MOVE_DOWN", "u", "d", "r", "x", "\x7f", "\b", "DELETE"):
+            self.note = Toned(
+                "This one is finished. Press C to clear finished uploads." if item["status"] == "done"
+                else f"This upload is on {item['computer']}. Open Drive Tunnel there to change it.", "yellow")
         elif value == " " and item:
             uploads.toggle(item)
         elif value in ("MOVE_UP", "u") and item:
@@ -3294,6 +3558,16 @@ class Browser:
     def account_menu(self) -> None:
         """Switch to another account, or sign out. Anything but s or o changes nothing."""
         uploads = self.uploads
+        if not uploads.shared.busy.acquire(timeout=10):  # it must not write one account's list to another
+            self.note = Toned("Still updating your uploads list. Try again in a moment.", "yellow")
+            return
+        try:
+            self.change_account()
+        finally:
+            uploads.shared.busy.release()
+
+    def change_account(self) -> None:
+        uploads = self.uploads
         with uploads.lock:
             if uploads.current:
                 self.note = Toned("Pause your uploads first: press P, then S.", "yellow")
@@ -3315,7 +3589,10 @@ class Browser:
             if kind != "key" or value not in ("s", "o") or not self.keyboard.idle(0.1):
                 return
             if value == "o":
+                screen([paint("Signing out...", "blue")])
+                uploads.shared.sync(leaving=True)
                 sign_out()
+                uploads.auth = None
                 uploads.clear()
                 self.signed_out = True
                 return
@@ -3340,6 +3617,8 @@ class Browser:
         except SystemExit as exc:
             self.note = Toned(f"{exc} You're still signed in as {self.account}.", "red")
             return
+        if email != self.account:
+            self.uploads.shared.sync(leaving=True)
         with self.uploads.lock:
             keep_sign_in(token, email)
             self.auth.token = token  # the queue uses the same sign-in
@@ -3416,9 +3695,10 @@ class Browser:
             self.organize_click(item)
             return
         with self.uploads.lock:
-            if item not in self.uploads.items:
+            listed = self.uploads.listed()
+            if item not in listed:
                 return
-            self.chosen, self.following = self.uploads.items.index(item), False
+            self.chosen, self.following = listed.index(item), False
         if action == "ask" and item.get("ask") and item["status"] == "failed":
             self.ask(item)
 
@@ -3751,6 +4031,8 @@ def command_start(_args, ready: bool = False) -> None:
         tty.setcbreak(fd)
         SINK = uploads
         uploads.thread.start()
+        if auth:
+            uploads.shared.thread.start()
         browser.run()
     finally:
         STOP.set()
