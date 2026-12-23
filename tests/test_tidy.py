@@ -113,6 +113,30 @@ class Preview(unittest.TestCase):
         self.make(*[f"clip {number}.mov" for number in range(1, 41)])
         self.assertEqual(len(self.groups()), 1)
 
+    def test_two_days_of_one_year_stay_apart_but_phone_photos_do_not(self):
+        self.make("20250314 talk.mov", "20250315 talk.mov", "IMG_20250314_1200.jpg", "IMG_20250315_1300.jpg")
+        self.assertEqual(sorted(len(names) for _, names in self.groups()), [1, 1, 2])
+
+    def test_an_installer_is_settled_apart_from_its_manual(self):
+        self.make("Setup guide.pkg", "Setup guide.pdf")
+        result = plan(self.root, ask=lambda text: ("Manuals: 1", 1, 1))
+        self.assertEqual(sorted(item["folder_to"] for item in result["items"]), ["Installers", "Manuals"])
+
+    def test_a_part_of_a_website_cannot_be_chosen(self):
+        self.make("Shop/index.html", "Shop/css/deep/a.css")
+        with self.assertRaises(tidy.Trouble):
+            plan(self.root / "Shop/css/deep", ask=self.fail)
+
+    def test_a_page_saved_in_downloads_does_not_stop_its_folders(self):
+        self.make("Downloads/index.html", "Downloads/trip/zoom.pkg")
+        with mock.patch.object(Path, "home", return_value=self.root):
+            self.assertTrue(plan(self.root / "Downloads/trip", ask=self.fail)["items"])
+
+    def test_a_loose_file_can_clash_with_one_in_a_kept_folder(self):
+        self.make("Cottage/IMG_1.jpg", "New Folder/IMG_1.jpg")
+        result = plan(self.root, ask=lambda text: ("Photos/Cottage: 1, 2", 1, 1))
+        self.assertEqual(tidy.clashes(result["items"]), ["Photos/Cottage/IMG_1.jpg"])
+
     def test_a_huge_day_number_is_harmless(self):
         self.assertLess(len(tidy.words_of("Day 202512231230")), 40)
 

@@ -63,6 +63,9 @@ def words_of(name: str) -> str:
     text = re.sub(r"\(\d+\)|\b(copy|final|draft)\b", " ", text)
     kept = lambda digits: "".join("abcdefghij"[int(digit)] for digit in digits)  # noqa: E731
     text = re.sub(r"\bday ?(\d+)", lambda m: "day" + kept(m[1]), text)
+    # A whole date counts, except in a camera's own name (IMG_20250314_1200), where every day would be a line.
+    if len(re.sub(r"[^a-z]", "", text)) > 3:
+        text = re.sub(r"(?<!\d)((?:19|20)\d{6})(?!\d)", lambda m: "y" + kept(m[1]) + " ", text)
     # A year alone or at the start of a date (20250314), and a short one with a word after it ("harbor 25 recap").
     text = re.sub(r"(?<!\d)((?:19|20)\d\d)(?=\d{4}(?!\d)|(?!\d))", lambda m: "y" + kept(m[1]) + " ", text)
     text = re.sub(r"(?<=[a-z] )(2\d)(?= [a-z])", lambda m: "y" + kept(m[1]), text)
@@ -72,7 +75,7 @@ def words_of(name: str) -> str:
 
 def kind_of(name: str) -> str:
     ending = Path(name).suffix.lower()
-    return ("photo" if ending in PHOTOS else "video" if ending in VIDEO else "sound" if ending in AUDIO else "file")
+    return ("installer" if ending in INSTALLERS else "photo" if ending in PHOTOS else "video" if ending in VIDEO else "sound" if ending in AUDIO else "file")
 
 
 def look_alikes(names: list) -> list:
@@ -82,7 +85,8 @@ def look_alikes(names: list) -> list:
         words = words_of(Path(name).stem)
         # A camera's own name (IMG, DSC, C) says nothing, so photos and video stay apart there.
         plain = len(re.sub(r"[^a-z]", "", words)) <= 4
-        groups.setdefault((words, kind_of(name) if plain else ""), []).append(name)
+        kind = kind_of(name)
+        groups.setdefault((words, kind if plain or kind == "installer" else ""), []).append(name)
     return list(groups.values())
 
 
@@ -143,6 +147,7 @@ def look(root: Path) -> dict:
             clear = not folders and files and not is_vague(folder.name)
             if why or (clear and (len(groups) == 1 or len(groups) > MANY)):
                 add(above, [folder.name], total(folder), why, True)
+                found["items"][-1]["inside"] = files
                 found["items"][-1]["links"] = len(links)  # they travel with the folder
                 if not why:
                     found["items"][-1]["sample"] = [group[0] for group in groups[:4]]
@@ -336,13 +341,27 @@ def target(folder: str, item: dict) -> str:
 
 def refuse_one_piece(root: Path) -> None:
     """The chosen folder can itself be a card or a website. Sorting its insides would break it."""
-    names = [entry.name for entry in os.scandir(root)]
-    why = whole_because(root, [name for name in names if (root / name).is_dir()],
-                        [name for name in names if not (root / name).is_dir()])
+    def why_whole(folder: Path) -> str:
+        names = os.listdir(folder)
+        folders = [name for name in names if (folder / name).is_dir()]
+        return whole_because(folder, folders, [name for name in names if name not in folders])
+
+    why = why_whole(root)
+    # Or it can be a part of one. The search stops at a drive, the home folder and the folders in it (Downloads).
+    home = Path.home().resolve()
+    for above in [] if why or os.path.ismount(root) or root.parent == home else root.parents:
+        if os.path.ismount(above) or above == home or above.parent == home:
+            break
+        try:
+            why = why_whole(above)
+        except OSError:
+            break
+        if why:
+            break
     if any(part in organize.CARD_ROOTS for part in root.parts):
         why = "camera card"
     if why and not (why == "edit project" and os.path.ismount(root)):  # one project file must not stop a whole drive
-        raise Trouble(f"This folder works as one piece ({why}), so it should stay as it is. Choose the folder it is in.")
+        raise Trouble(f"This folder is, or is part of, one piece ({why}), so it should stay as it is. Choose a folder above it.")
 
 
 def clashes(items: list) -> list:
@@ -351,7 +370,7 @@ def clashes(items: list) -> list:
     folders = set()
     for item in items:
         where = target(item["folder_to"], item)
-        for path in [where] if item["folder"] else [f"{where}/{name}" for name in item["names"]]:
+        for path in [where, *(f"{where}/{name}" for name in item.get("inside", []))] if item["folder"] else [f"{where}/{name}" for name in item["names"]]:
             things.setdefault(path.lower(), []).append(path)
             parts = path.lower().split("/")
             folders.update("/".join(parts[:depth]) for depth in range(1, len(parts)))
