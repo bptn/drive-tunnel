@@ -262,7 +262,7 @@ def decide(names: list, words: Words, context: str = "") -> dict:
             answer = result("strong", lead, subjects=ranked, odd=odd, why=why)
         else:
             answer = result("weak", lead, subjects=ranked, odd=odd, why=why)
-        answer.update(spelling=spelling, clear=clear, share=clear / total)
+        answer.update(spelling=spelling, clear=clear, share=clear / total, files=len(files), said=said[0])
     if answer["status"] != "strong":
         repeated = repeated_word(silent, words, context)
         if repeated and (repeated[1] >= max(ASK_FILES, ASK_SHARE * total) or repeated[1] == total):
@@ -412,6 +412,9 @@ def own_name(folder: Path, answer: dict, formats: Counter, words: Words, above: 
             held = spoken([answer["subject"]])
             return result("ask", subjects=list(dict.fromkeys([clear[0], *answer["subjects"]])), odd=answer["odd"],
                           why=f"{where} says {clear[0]}, but {'its' if where[0] == chr(34) else 'these'} files say {held}.")
+        if other and answer.get("files", 0) > 1:  # unclear words are not a disagreement, but they are a doubt
+            return result("weak", clear[0], subjects=clear, spelling=fixed,
+                          why=f"{said[:-1]}, but {answer['files']} files mention {answer['said']}.")
         odd = answer["odd"] if answer["subject"] == clear[0] else []
         return result("strong", clear[0], subjects=clear, odd=odd, spelling=fixed, why=said)
     if len(clear) > 1:
@@ -492,7 +495,7 @@ def placed(names: list, known: dict, folder: Path, words: Words, split: bool) ->
         odd += [names[at] for at in others]
     if "event" in adds and not {"year", "location"} & {*adds, *known}:
         status = "weak"  # one word, such as "harbor", may only be a word
-    here, there = camera_in(folder.name), Counter(filter(None, map(camera_in, names)))
+    here, there = known.get("camera", ""), Counter(filter(None, map(camera_in, names)))
     others = Counter({camera: count for camera, count in there.items()
                       if camera != here and camera.isdigit() == here.isdigit()})  # A and 1 may be one camera
     other, count = next(iter(others.most_common(1)), ("", 0))
@@ -501,7 +504,8 @@ def placed(names: list, known: dict, folder: Path, words: Words, split: bool) ->
     # One file that is the whole folder still counts. Two files count when none support this camera.
     if here and wrong > MIXED_ODD * sum(there.values()) and (
             wrong >= STRONG_FILES or wrong >= STRONG_SHARE * len(names) or (wrong >= 2 and there.get(here, 0) == 0)):
-        return {}, "", f"{where} says camera {here}, but {wrong} of its files say camera {named}.", []
+        whose = where if camera_in(folder.name) else "The folder above"
+        return {}, "", f"{whose} says camera {here}, but {wrong} of its files say camera {named}.", []
     for key in ("components", "contractors"):
         tally = Counter(value for facts in read for value in facts[key])
         for alike, what in ((organize.is_day, "day"), (organize.is_place, "stage")) if key == "components" else (
@@ -516,6 +520,14 @@ def placed(names: list, known: dict, folder: Path, words: Words, split: bool) ->
             if written and wrong > MIXED_ODD * sum(said.values()) and (
                     wrong >= STRONG_FILES or wrong >= STRONG_SHARE * len(names) or (wrong >= 2 and not supported)):
                 return {}, "", f"The {what} above or on {where} is {written[0]}, but {wrong} of its files say {named}.", []
+            if not written and not split and len(said) > 1:
+                top, most = said.most_common(1)[0]
+                elsewhere = sum(1 for facts in read if any(map(alike, facts[key])) and top not in facts[key])
+                named = most + elsewhere
+                if elsewhere > MIXED_ODD * named and most >= STRONG_FILES:
+                    return {}, "", f"The files name more than one {what}: {spoken(sorted(said))}.", []
+                if elsewhere >= STRONG_ODD * named:
+                    status = "weak"
         for value, count in tally.items():
             if count < STRONG_SHARE * len(names) or value in known.get(key, []):
                 continue
@@ -532,6 +544,7 @@ def handed(folder: Path, above: dict, words: Words) -> dict:
     known = organize.handed_down(name, facts, above, words.rules)
     known["components"] = list(dict.fromkeys(known["places"] + facts["components"]))
     known["contractors"] = known.get("teams", [])
+    known["camera"] = camera_in(folder.name) or ("" if organize.other_event(facts, above) else above.get("camera", ""))
     known["subject above"] = [] if organize.own_subject(facts) else known.get("subjects", [])
     return known
 
@@ -551,6 +564,7 @@ def look_inside(top: Path, words: Words, above: dict | None = None) -> dict:
         # Pieces stay separate through folders that do not name a subject, such as Day 1 or a camera card.
         # A folder that names a subject reports one answer, so it is not said back to itself.
         parts = [decide(names, words, over)] if counted(names) else []
+        own = parts[0] if parts else None
         every = list(names)
         for child in inside:
             _child, held, below, child_parts = visit(child, context, known)
@@ -563,15 +577,22 @@ def look_inside(top: Path, words: Words, above: dict | None = None) -> dict:
         stated = sure_count == 1
         if not parts:
             return None, formats, every, []
-        answer = own_name(folder, together(parts), formats, words, known["subject above"], parts)
+        joined, disputed = together(parts), False
+        if joined["status"] == "ask" and joined is not own:
+            # The folder inside asks it. Only a folder that names a subject has to ask it too (see own_name).
+            disputed = "word" not in joined  # the files in there may be in the wrong place, so nothing is taken from them
+            joined = result("nothing", why="A folder inside has a question of its own.")
+        answer = own_name(folder, joined, formats, words, known["subject above"], parts)
         if len(parts) > 1 and answer["status"] != "ask" and organize.own_facts(folder.name, words.rules)["event"] \
                 and not any(sure for sure, _word in words.clues(folder.name)[0].values()):
             # An event folder is not named for one subject because that is all it holds today.
             answer = result("nothing", why="The folders inside are named one by one.")
         # The folder above hears what is really in here, not its own subject said back to it.
-        upward = own_name(folder, together(parts), formats, words, [], parts) if known["subject above"] else answer
+        upward = own_name(folder, joined, formats, words, [], parts) if known["subject above"] else answer
         reported = [upward] if stated or upward["status"] == "ask" else ([*parts, upward] if sure_count > 1 else parts)
         adds, status, question, odd = placed(every, known, folder, words, len(parts) > 1)
+        if disputed:
+            adds, question = {}, ""
         if question:
             asked = result("ask", why=question, odd=odd)
             asked["adds"] = {}
