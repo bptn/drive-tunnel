@@ -918,6 +918,64 @@ class OrganizeScreen(Base):
         self.assertTrue(browser.organizing)
         self.assertFalse(browser.ready)
 
+    def zipping(self, idle=lambda self, seconds: True, event=("key", "ESC")):
+        self.rules()
+        disk = self.event()
+        frames = []
+        self.d.screen = lambda lines: frames.append("\n".join(lines))
+        browser = self.browser()
+        browser.keyboard = type("Keys", (), {
+            "discard_keys": lambda self: None, "idle": idle, "next": lambda self: event})()
+        browser.yes_no = lambda title: True
+        browser.use_disk(disk)
+        return browser, disk, frames
+
+    def test_folders_are_compressed_only_after_renaming(self):
+        browser, disk, frames = self.zipping()
+        browser.handle("key", "z", [])
+        self.assertIn("Rename the folders first", browser.note)
+        self.assertEqual(list(disk.glob("*.zip*")), [])
+        browser.organize_apply()
+        browser.handle("key", "z", [])
+        self.assertEqual([path.name for path in disk.glob("*.zip*")], ["Northstar_2024_Baycity_Video_RawFootage.zip"])
+        browser.draw([])
+        self.assertIn("Done. Compressed 1 folder", frames[-1])
+        self.assertTrue((disk / "Northstar_2024_Baycity_Video_RawFootage").is_dir())
+        browser.handle("key", "z", [])
+        self.assertIn("already has a zip", browser.result[1])
+
+    def test_only_an_event_folder_itself_gets_a_zip(self):
+        browser, disk, _frames = self.zipping()
+        event = next(path for path in disk.iterdir() if path.is_dir())
+        (event / "Day1").mkdir()
+        browser.use_disk(event)
+        self.assertEqual(browser.zippable(), [event])
+        browser.use_disk(event / "Day1")
+        self.assertEqual(browser.zippable(), [])
+        browser.use_disk(disk)
+        self.assertEqual(browser.zippable(), [event])
+        self.d.rules_path().write_text("broken")
+        self.assertEqual(browser.zippable(), [])
+
+    def test_esc_twice_stops_a_zip_and_no_leaves_nothing(self):
+        browser, disk, _frames = self.zipping(idle=lambda self, seconds: False)
+        browser.organize_apply()
+        real = self.d.compress.zip_folder
+
+        def slow(folder, report, stopping):
+            while not stopping():
+                time.sleep(0.01)
+            return real(folder, report, stopping)
+
+        self.d.compress.zip_folder = slow
+        self.addCleanup(setattr, self.d.compress, "zip_folder", real)
+        browser.organize_zip()
+        self.assertIn("stopped", browser.result[1])
+        self.assertEqual(list(disk.glob("*.zip*")), [])
+        browser.yes_no = lambda title: False
+        browser.organize_zip()
+        self.assertIn("Nothing was compressed", browser.note)
+
     def test_folders_are_chosen_with_the_arrow_keys(self):
         self.rules()
         disk = self.event()

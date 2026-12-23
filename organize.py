@@ -73,6 +73,7 @@ def lists_from_text(text: str) -> dict:
         "contractors": [],
         "shared_words": ["logo", "logos", "music", "sound effect", "sound effects"],
     }
+    search: list = []
     for line in text.splitlines():
         if line.startswith("Event:"):
             rules["events"] = comma_words(line.split(":", 1)[1])
@@ -88,6 +89,11 @@ def lists_from_text(text: str) -> dict:
             rules["components"] = comma_words(line.split(":", 1)[1])
         elif line.lower().startswith("contractor") and ":" in line:
             rules["contractors"] = comma_words(line.split(":", 1)[1])
+        elif line.lower().startswith("useful search words") and ":" in line:
+            search = comma_words(line.split(":", 1)[1])
+    types = {word.casefold() for word in rules["content_types"]}
+    rules["components"] += [
+        word for word in search if label(word).casefold() not in types and word not in rules["components"]]
     return rules
 
 
@@ -229,6 +235,29 @@ def other_words(name: str, rules: dict) -> list:
     return words
 
 
+def written_place(name: str, facts: dict, rules: dict) -> str | None:
+    """A city that is not in the list, when the name already has it in the city's place.
+
+    Only in a name already built as Event_Year_City or Event_Year_City_Content.
+    """
+    pieces = name.split("_")
+    if len(pieces) < 3 or not facts["event"] or pieces[0].casefold() != label(facts["event"]).casefold():
+        return None
+    if pieces[1] != (facts["year"] or "YearUnconfirmed") or pieces[2] == "LocationUnconfirmed":
+        return None
+
+    place = pieces[2]
+    if not place.isalpha() or other_words(place, rules) != [place]:
+        return None
+    return place if len(pieces) == 3 or pieces[3] in {*rules["content_types"], *KIND_LABELS} else None
+
+
+def is_event_folder(name: str, rules: dict) -> bool:
+    """A folder that gets its own zip: it names an event and a year, or is the shared one."""
+    facts = own_facts(name, rules)
+    return name.startswith("Shared_") or bool(facts["event"] and (facts["years"] or "YearUnconfirmed" in name))
+
+
 def handed_down(facts: dict, inherited: dict) -> dict:
     """What a folder's subfolders take from it, whether or not the folder itself can be renamed.
 
@@ -308,6 +337,8 @@ def propose(path: Path, root: Path, rules: dict, inherited: dict) -> dict:
     if not content and not mixed:
         content = sorted(words or kinds)
     parts = [label(event), year]
+    if top and not facts["location"]:
+        facts["location"] = written_place(path.name, facts, rules)
     if top:
         parts.append(label(facts["location"]) if facts["location"] else "LocationUnconfirmed")
     elif facts["location"]:
