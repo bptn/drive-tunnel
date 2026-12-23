@@ -995,6 +995,7 @@ class SeveralComputers(Base):
     def test_a_command_line_upload_is_counted_everywhere(self):
         d = self.d
         d.Auth = lambda: self.drive
+        d.save_json(d.TOKEN_PATH, {"refresh_token": "r"})
         with d.uploading():
             pass
         self.assertEqual(self.drive.files, {})
@@ -1053,7 +1054,7 @@ class SeveralComputers(Base):
     def test_nothing_is_sent_without_a_yes(self):
         d, mini = self.d, self.computer("Mini")
         mini.items = [self.done("mine.zip")]
-        answers = ["n", "l"]
+        answers = ["n", "l", "n", "l", "y", "l"]
 
         class Keys:
             def discard_keys(self):
@@ -1075,9 +1076,48 @@ class SeveralComputers(Base):
         self.assertIn("your own My Drive", shown[-1])
         self.sync(mini)
         self.assertEqual((d.sharing(), self.drive.files), (False, {}))
-        browser.account_menu()
+        for expected in ((False, 0), (True, 1), (False, 1)):  # turning it on needs a yes too; off does not
+            browser.account_menu()
+            self.sync(mini)
+            self.assertEqual((d.sharing(), len(self.drive.files)), expected)
+
+    def test_turning_it_off_and_on_forgets_nothing(self):
+        d, laptop, mini = self.d, self.computer("Laptop"), self.computer("Mini")
+        laptop.items = [self.done("one.zip")]
+        self.sync(laptop, leaving=True)
+        laptop.items = []
+        laptop.shared.forget(fresh=False)  # signed in again, and sharing only turned on later
+        self.sync(laptop), self.sync(mini)
+        self.assertEqual(self.names(laptop) + self.names(mini), [("one.zip", "done")] * 2)
+        self.drive.offline = True
+        mini.clear_done()
+        mini.shared.forget(fresh=False)
+        self.drive.offline = False
+        self.sync(mini), self.sync(laptop)
+        self.assertEqual(self.names(laptop) + self.names(mini), [])
+
+    def test_a_deleted_file_is_made_again_while_nothing_changes(self):
+        mini = self.computer("Mini")
+        mini.items = [self.done("one.zip")]
         self.sync(mini)
-        self.assertEqual((d.sharing(), len(self.drive.files)), (True, 1))
+        self.drive.files["f0"]["trashed"] = True
+        self.sync(mini)
+        self.assertEqual(len(self.drive.files), 2)
+        self.assertIn(b"one.zip", self.drive.files["f1"]["data"])
+
+    def test_others_are_counted_before_uploads_may_start(self):
+        mini = self.computer("Mini")
+        mini.shared.show = lambda others: self.assertFalse(mini.shared.read_own)
+        self.sync(mini)
+        self.assertTrue(mini.shared.read_own)
+
+    def test_a_damaged_list_does_not_stop_signing_out(self):
+        d = self.d
+        d.save_json(d.TOKEN_PATH, {"refresh_token": "r"})
+        (d.APP_DIR / "queue.json").write_text('[{"odd": 1}]')
+        d.Auth, d.revoke, d.eprint = lambda: self.drive, lambda token: None, lambda *args, **more: None
+        d.command_logout(None)
+        self.assertFalse(d.TOKEN_PATH.exists())
 
     def test_a_slow_sign_in_renewal_does_not_hold_the_screen(self):
         d = self.d

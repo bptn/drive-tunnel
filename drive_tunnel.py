@@ -1587,10 +1587,16 @@ def keep_sign_in(token: dict, email: str) -> None:
     save_json(TOKEN_PATH, token)
 
 
-def leave_list(email: str = "") -> None:
-    """Before this account goes: its other computers should not go on showing uploads this one forgets."""
-    if load_json(TOKEN_PATH, {}).get("refresh_token") and sharing() and load_config().get("account") != email:
-        Uploads(Auth()).shared.sync(leaving=True)
+def share_once(leaving: bool = False) -> None:
+    """Update this computer's shared list from the command line. Nothing here may stop the command itself."""
+    if not sharing() or not load_json(TOKEN_PATH, {}).get("refresh_token"):
+        return
+    try:
+        shared = Uploads(Auth()).shared
+        shared.closing = True
+        shared.sync(leaving)
+    except (SystemExit, OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass  # the next full-screen visit does it
 
 
 def sign_out() -> None:
@@ -1608,7 +1614,8 @@ def command_auth(args) -> None:
         connect(Path(args.client).expanduser())
     token = sign_in(load_client())
     email = account_of(token)
-    leave_list(email)
+    if load_config().get("account") != email:
+        share_once(leaving=True)
     keep_sign_in(token, email)
     lock.close()
     eprint(tone(f"You're signed in as {email}. Your sign-in is saved on this computer, and other users can't read it.", "green"))
@@ -1617,7 +1624,7 @@ def command_auth(args) -> None:
 
 def command_logout(_args) -> None:
     lock = only_window()  # an open window would write the queue back
-    leave_list()
+    share_once(leaving=True)  # its other computers should not go on showing uploads this one forgets
     sign_out()
     lock.close()
     eprint(tone("You're signed out. Your uploads list and upload folder choice are cleared. Giving this computer to someone else? Also remove Drive Tunnel at https://myaccount.google.com/permissions", "green"))
@@ -1658,9 +1665,7 @@ def uploading():
     finally:
         record_sent(0, flush=True)
         if usage_buckets().items() - before.items():  # the account's other computers count this too
-            uploads = Uploads(Auth())
-            uploads.shared.closing = True
-            uploads.shared.sync()
+            share_once()
         lock.close()
 
 
@@ -2449,7 +2454,6 @@ class SharedList:
         self.closing = False
         self.deadline = 0.0
         self.forget(fresh=not uploads.path.exists())
-        self.cleared = set(load_json(uploads.path.with_name("cleared.json"), []))
         self.thread = threading.Thread(target=self.work, daemon=True)
 
     def forget(self, fresh: bool = True) -> None:
@@ -2457,7 +2461,8 @@ class SharedList:
         self.items, self.trouble = [], ""
         self.fresh = fresh  # this computer's list was emptied by signing out, not by the person
         self.kept: list = []  # finished uploads from this computer's own file that its queue no longer has
-        self.cleared: set = set()  # finished uploads of other computers that were cleared here, until they agree
+        # Finished uploads of other computers that were cleared here, until they agree. Gone with the account.
+        self.cleared = set(load_json(self.uploads.path.with_name("cleared.json"), []))
         self.gone: set = set()  # and everything any computer cleared
         self.started = time.monotonic()
         self.file_id = ""
@@ -2529,7 +2534,7 @@ class SharedList:
             page = reply.get("nextPageToken")
             if not page:
                 break
-        others, seen = {}, {}
+        others, seen, private = {}, {}, {file["id"] for file in records if not file.get("shared")}
         for file in records:
             mine = file["appProperties"].get("computer") == me
             if mine:
@@ -2558,8 +2563,11 @@ class SharedList:
                 computer = file["appProperties"].get("computer", file["id"])
                 if computer not in others or others[computer]["updated"] < record["updated"]:
                     others[computer] = record
-        self.read_own, self.seen = True, seen
+        if self.file_id not in private:  # deleted or shared since: write() looks again and starts another
+            self.written = None
+        self.seen = seen
         self.show(list(others.values()))
+        self.read_own = True  # last: from here on uploads may start, with the others' bytes counted
 
     def show(self, others: list) -> None:
         now, sent, listed = time.time(), {}, []
@@ -2605,7 +2613,9 @@ class SharedList:
     def write(self, leaving: bool) -> None:
         """Say what this computer lists. `leaving`: its unfinished uploads are about to be forgotten."""
         with self.uploads.lock:
-            items = [self.entry(item) for item in self.uploads.items if not (leaving and item["status"] != "done")]
+            items = [self.entry(item) for item in self.uploads.items]
+            if leaving:
+                items = [{**item, "kept": True} for item in items if item["status"] == "done"]
             items = [{**item, "kept": True} for item in self.kept] + items
             cleared = sorted(self.cleared)
         done = [item for item in items if item["status"] == "done"]
@@ -3690,8 +3700,12 @@ class Browser:
             if kind != "key" or value not in ("s", "o", "l") or not self.keyboard.idle(0.1):
                 return
             if value == "l":
-                set_sharing(not sharing())
-                uploads.shared.forget(fresh=False)
+                if sharing():
+                    set_sharing(False)
+                else:
+                    self.ask_to_share()
+                uploads.shared.forget(fresh=uploads.shared.fresh)
+                uploads.shared.wake.set()
                 self.note = Toned("On. Your other computers will show these uploads." if sharing() else
                                   "Off. You can delete the \"Drive Tunnel uploads\" files in your My Drive.", "green")
                 return
