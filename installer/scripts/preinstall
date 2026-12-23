@@ -10,7 +10,7 @@ person=$(/usr/bin/stat -f %Su /dev/console)
 while running; do
     [ "$person" != root ] && [ "$person" != loginwindow ] || exit 1  # nobody there to ask
     /bin/launchctl asuser "$(/usr/bin/id -u "$person")" /usr/bin/sudo -u "$person" /usr/bin/osascript >/dev/null 2>&1 \
-        -e 'display dialog "Drive Tunnel is open. Go to its window and press Q to quit. Unfinished uploads will carry on next time.\n\nThen click Continue." with title "Drive Tunnel" buttons {"Stop Installing", "Continue"} default button "Continue" cancel button "Stop Installing" with icon caution' \
+        -e 'display dialog "Drive Tunnel is open. Go to its window and press Q to quit. If it is still asking you to set up, close its window instead. Unfinished uploads will carry on next time.\n\nThen click Continue." with title "Drive Tunnel" buttons {"Stop Installing", "Continue"} default button "Continue" cancel button "Stop Installing" with icon caution' \
         || exit 1
 done
 exit 0

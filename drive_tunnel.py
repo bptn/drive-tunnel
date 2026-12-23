@@ -2602,16 +2602,22 @@ class SharedList:
         self.show(list(others.values()))
         self.read_own = True  # last: from here on uploads may start, with the others' bytes counted
 
-    def discard(self) -> None:
-        """Move this computer's own file to the Drive trash."""
+    def discard(self) -> bool:
+        """Move this computer's own file to the Drive trash. False if there was none.
+
+        One that the person has shared is no longer the list in use, and stays.
+        """
+        found = False
         self.deadline = time.monotonic() + 30
         query = urllib.parse.urlencode({
             "q": f"appProperties has {{ key='{self.MARK}' and value='uploads' }} and "
                  f"appProperties has {{ key='computer' and value='{computer_id()}' }} and 'me' in owners and trashed = false",
-            "fields": "files(id, appProperties)", "spaces": "drive"})
+            "fields": "files(id, shared, appProperties)", "spaces": "drive"})
         for file in self.ask(f"{API}/files?{query}").get("files", []):
-            if file["appProperties"].get("computer") == computer_id():
+            if file["appProperties"].get("computer") == computer_id() and not file.get("shared"):
                 self.ask(f"{API}/files/{file['id']}?fields=id", "PATCH", {"trashed": True})
+                found = True
+        return found
 
     def show(self, others: list) -> None:
         now, sent, listed = time.time(), {}, []
@@ -3312,12 +3318,19 @@ class Browser:
 
     def ask_to_share(self) -> None:
         """Once for each account: nothing about their uploads goes to Drive before a yes."""
-        yes = self.yes_no("Use Drive Tunnel on more than one Mac?", (
+        question = ("Use Drive Tunnel on more than one Mac?", (
             "You can see the same uploads list on all of them. Drive Tunnel will save it in a small file in your "
             "own Google Drive.", "",
             "The file has your file and folder names, sizes, upload results, daily total and this Mac's name. "
             "Drive Tunnel won't share it with anyone."), "turn on", "not now",
             "You'll need to turn this on for each Mac. To change it later, press S on the UPLOADS tab.")
+        answer = ""
+        while not answer:
+            answer, event = self.choose(*question)
+            if not answer and (event[0] in ("drop", "piece") or event[1] in ("q", "Q", "QUIT")):
+                self.keyboard.pending.insert(0, event)  # not about this question: act on it, and ask again later
+                return
+        yes = answer == "y"
         set_sharing(yes)
         self.uploads.shared.started = time.monotonic()  # the wait for the others' counts starts now
         self.uploads.shared.wake.set()
@@ -3332,36 +3345,50 @@ class Browser:
         self.note = Toned("Off for this Mac. The saved file is still in your Google Drive.", "green")
         if delete:
             try:
-                self.uploads.shared.discard()
-                self.note = Toned("Off for this Mac. The saved file is in your Google Drive trash.", "green")
+                found = self.uploads.shared.discard()
+                self.note = Toned("Off for this Mac. The saved file is in your Google Drive trash." if found else
+                                  "Off for this Mac. There was no saved file to delete.", "green")
             except (SystemExit, OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError):
                 self.note = Toned('Off for this Mac, but the file couldn\'t be deleted. Look for "Drive Tunnel uploads" in your Google Drive.', "red")
 
     def yes_no(self, title: str, more: tuple = (), yes: str = "Yes", no: str = "No", after: str = "") -> bool:
-        """The answers come first, on their own row. With words of their own, they come after the explanation."""
-        width = max(20, min(80, shutil.get_terminal_size().columns) - 1)
+        return self.choose(title, more, yes, no, after)[0] == "y"
+
+    def choose(self, title: str, more: tuple, yes: str, no: str, after: str = "") -> tuple:
+        """("y" or "n", the event), or "" when the event answers nothing.
+
+        Plain answers come first, on rows of their own. With words of their own, they come after the
+        explanation, unless the window is too short to show them there.
+        """
+        columns_, height = shutil.get_terminal_size()
+        width = max(20, min(80, columns_) - 1)
         told = [row for text in more for row in (wrap(text, width) or [""])]
         if yes == "Yes":
             lines = [printable(title)[:width], "", "Y  Yes", "N  No", "", *told]
             spots = {3: [(1, 6, "y")], 4: [(1, 5, "n")]}
         else:
             answers = f"Y  {yes}    N  {no}"
-            lines = [f"\033[1m{title}\033[0m", *told, "", answers, "", *wrap(after, width)]
+            head = [f"\033[1m{row}\033[0m" for row in wrap(title, width)]
+            lines = [*head, *told, "", answers, "", *wrap(after, width)]
+            if len(lines) >= height:
+                lines = [*head, answers, *told, *wrap(after, width)]
             split = answers.index("    N  ")
-            spots = {len(told) + 3: [(1, split, "y"), (split + 5, len(answers), "n")]}
+            spots = {lines.index(answers) + 1: [(1, split, "y"), (split + 5, len(answers), "n")]}
         screen(lines)
         self.keyboard.discard_keys()
-        kind, value = self.keyboard.next_action()
-        clicked = kind == "click"
-        if clicked:
+        event = kind, value = self.keyboard.next_action()
+        if kind == "click":
             try:
                 column, row = (int(part) for part in value.split(";"))
             except ValueError:
-                return False
+                return "", event
             # blank space beside the words is not an answer
-            value = next((key for start, end, key in spots.get(row, []) if start <= column <= end), "")
-            kind = "key"
-        return kind == "key" and value in ("y", "Y") and (clicked or self.keyboard.idle(0.1))
+            return next((key for start, end, key in spots.get(row, []) if start <= column <= end), ""), event
+        if kind != "key" or value not in ("y", "Y", "n", "N", "ESC"):
+            return "", event
+        if value in ("y", "Y"):
+            return ("y" if self.keyboard.idle(0.1) else ""), event
+        return "n", event
 
     def organize_apply(self) -> None:
         if not self.disk or not self.plan:
@@ -4126,7 +4153,7 @@ class Browser:
     def run(self) -> None:
         while True:
             try:
-                if self.uploads.auth and sharing() is None and not (self.typed or self.searching):
+                if self.uploads.auth and sharing() is None and not (self.typed or self.searching) and self.keyboard.idle(0):
                     with self.uploads.lock:  # asked once there is something to show, not during setup
                         first_done = any(item["status"] == "done" for item in self.uploads.items)
                     if first_done:

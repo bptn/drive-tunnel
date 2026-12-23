@@ -10,9 +10,10 @@ VERSION=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' drive_tunnel.py)
 [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "VERSION in drive_tunnel.py must look like 1.2.3"; exit 1; }
 
 # Who people should ask for help: installer/contact.txt, one line such as "Name, name@company.com".
-# It goes into the installer only. Git ignores it, because this repository is public.
-CONTACT=""
+# Anyone who has the installer can read it, so that copy is marked private: never put it on a public page.
+CONTACT="" PRIVATE=""
 [ ! -f installer/contact.txt ] || CONTACT=$(head -1 installer/contact.txt)
+[ -z "$CONTACT" ] || PRIVATE="-private"
 [ -n "$CONTACT" ] || echo "NOTE: no installer/contact.txt, so it says \"the person who manages Drive Tunnel\"."
 
 WORK=$(mktemp -d)
@@ -79,5 +80,6 @@ plutil -replace 0.BundleIsRelocatable -bool NO "$WORK/app.plist"  # always /Appl
 pkgbuild --quiet --root "$WORK/root" --component-plist "$WORK/app.plist" --scripts "$WORK/scripts" --identifier com.bptn.drive-tunnel \
     --version "$VERSION" --install-location /Applications --ownership recommended "$WORK/app.pkg"
 productbuild --quiet --distribution installer/distribution.xml --resources "$WORK/pages" \
-    --package-path "$WORK" "dist/Drive-Tunnel-$VERSION.pkg"
-echo "Done: dist/Drive-Tunnel-$VERSION.pkg"
+    --package-path "$WORK" "dist/Drive-Tunnel-$VERSION$PRIVATE.pkg"
+echo "Done: dist/Drive-Tunnel-$VERSION$PRIVATE.pkg"
+[ -z "$PRIVATE" ] || echo "It contains your contact details. Share it privately; do not attach it to a public release."

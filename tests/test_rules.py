@@ -1209,15 +1209,46 @@ class SeveralComputers(Base):
                 browser.stop_sharing()
             self.assertEqual((gone(), d.sharing()), (expected, False))
 
+    def test_turning_it_off_leaves_a_file_the_person_shared(self):
+        d, mini = self.d, self.computer("Mini")
+        self.sync(mini)
+        self.drive.files["f0"]["shared"] = True
+        self.sync(mini)
+        with mock.patch.object(d, "computer_id", return_value="Mini"):
+            self.assertTrue(mini.shared.discard())
+            self.assertEqual([file["trashed"] for file in self.drive.files.values()], [False, True])
+            self.assertFalse(mini.shared.discard())
+
+    def test_a_drop_or_quit_is_not_an_answer_about_sharing(self):
+        d, mini = self.d, self.computer("Mini")
+        d.screen = lambda lines: None
+        for event in (("drop", str(self.big)), ("key", "q")):
+            d.forget_work()
+            browser = d.Browser(self.drive, "a@x.test", mock.Mock(pending=[]), mini)
+            browser.keyboard.next_action.side_effect = [("key", "x"), event]
+            browser.ask_to_share()
+            self.assertEqual((d.sharing(), browser.keyboard.pending), (None, [event]))
+
+    def test_the_answers_are_visible_in_a_short_window(self):
+        d, mini, shown = self.d, self.computer("Mini"), []
+        d.screen = shown.append
+        browser = d.Browser(self.drive, "a@x.test", mock.Mock(), mini)
+        browser.keyboard.next_action.return_value = ("key", "n")
+        with mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((40, 10))):
+            browser.ask_to_share()
+            browser.stop_sharing()
+        for lines in shown:
+            self.assertTrue(any(line.startswith("Y  ") for line in lines[:4]), lines)
+
     def test_the_answers_can_be_clicked_where_they_are_shown(self):
         d, mini = self.d, self.computer("Mini")
         browser, shown = d.Browser(self.drive, "a@x.test", mock.Mock(), mini), []
         d.screen = shown.append
-        browser.keyboard.next_action.return_value = ("click", "1;1")
+        browser.keyboard.next_action.side_effect = [("click", "1;1"), ("key", "n")]
         browser.ask_to_share()
         row = next(n for n, line in enumerate(shown[-1], start=1) if line.startswith("Y  "))
         for column, expected in ((1, True), (10, True), (12, False), (15, False), (60, False)):
-            browser.keyboard.next_action.return_value = ("click", f"{column};{row}")
+            browser.keyboard.next_action.side_effect = [("click", f"{column};{row}"), ("key", "n")]
             browser.ask_to_share()
             self.assertEqual(d.sharing(), expected, column)
 
