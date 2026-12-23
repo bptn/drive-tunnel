@@ -2465,16 +2465,17 @@ class Uploads:
         return {"done": "green", "failed": "red", "paused": "yellow", "waiting": "gray", "uploading": "blue"}.get(item["status"], "")
 
     def rows_for(self, item: dict, width: int) -> list:
-        """The item as screen rows. One that needs a choice wraps, so what to do is never cut off."""
+        """The item as screen rows. One that needs a choice or failed wraps, so what to do is never cut off."""
+        whole_story = item["status"] == "failed"
         text, color = self.line(item), self.color_of(item)
         marker = f"  ({human(item['size'])})  "
         name, _, state = text.partition(marker)
-        if not needs_choice(item) and columns(text) > width and len(name) > 12:
+        if not whole_story and columns(text) > width and len(name) > 12:
             # Shorten the file name before the message: the message is what matters.
             keep = max(11, width - columns(marker + state) - 1)
             text = f"{clip(name, keep)}…{marker}{state}"
         start = text.find(marker) + len(marker)
-        if not needs_choice(item) or item is self.current:
+        if not whole_story or item is self.current:
             text = clip(text, width)
             return [text[:start] + paint(text[start:], color)]
         # Non-breaking spaces keep the words to click together on one row.
@@ -2969,7 +2970,8 @@ class Browser:
             chosen = dict(items[self.chosen]) if items else {}
             self.drawn = (self.chosen, chosen["id"], chosen.get("computer")) if items else ()
         below = [""]
-        detail = Toned(chosen["detail"], uploads.color_of(chosen)) if chosen and not chosen.get("ask") else ""
+        # A failed row says all of it already.
+        detail = Toned(chosen["detail"], uploads.color_of(chosen)) if chosen and chosen["status"] != "failed" else ""
         for message in (Toned(uploads.trouble, "red"), Toned(uploads.holding, "yellow"), detail,
                         Toned(uploads.shared.trouble, "gray"), self.note):
             if message:

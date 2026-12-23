@@ -1725,6 +1725,17 @@ class QueueInAShortWindow(Base):
 
 
 class FileGone(Base):
+    def test_why_an_upload_failed_is_never_cut_off(self):
+        d = self.d
+        d.secure_dir()
+        uploads = d.Uploads(None)
+        why = "Not found. Reconnect its drive and retry, or add it again if it moved."
+        rows = uploads.rows_for(self.queued("/disk/interview.mov", status="failed", detail=why), 76)
+        text = d.re.sub(r"\x1b\[[0-9;]*m", "", " ".join(rows))
+        self.assertIn(why, " ".join(text.split()))
+        self.assertIn("interview.mov", text)
+        self.assertTrue(all(d.columns(d.re.sub(r"\x1b\[[0-9;]*m", "", row)) <= 76 for row in rows))
+
     def test_a_file_that_disappears_is_named_in_plain_words(self):
         d, frames = self.d, []
         d.secure_dir()
