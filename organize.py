@@ -499,7 +499,8 @@ def target_of(root: Path, item: dict) -> Path:
     return root / item["to"] if item.get("to") else (root / item["path"]).parent / item["new_name"]
 
 
-def propose(path: Path, root: Path, rules: dict, inherited: dict) -> dict:
+def propose(path: Path, root: Path, rules: dict, inherited: dict, subject: str | None = None) -> dict:
+    """The plan's row for one folder. `subject` is what evidence.py found inside it, as the rules write it."""
     relative = path.relative_to(root)
     name, fixed = spelled(path.name, rules)
     facts = own_facts(name, rules)
@@ -524,6 +525,10 @@ def propose(path: Path, root: Path, rules: dict, inherited: dict) -> dict:
         kinds, words = Counter(), set()
     words.update(facts["contents"])
     mixed = len(kinds) > 1 or len(words) > 1
+    if subject and subject in map(label, rules["content_types"]):
+        facts["contents"] = facts["contents"] or [subject]
+    elif subject and subject not in map(label, facts["components"]):
+        facts["components"] = [*facts["components"], subject]
     content = facts["contents"]  # every one the folder itself states
     if not content and "Logos" in facts["components"]:
         content = ["PromotionalAssets"]
@@ -548,7 +553,10 @@ def propose(path: Path, root: Path, rules: dict, inherited: dict) -> dict:
     stated = facts["contents"] or facts["kind"] or facts["components"] or facts["contractors"]
     if top and not stated and not mixed:  # nothing to add but its own other words
         parts += [word for word in other_words(name, rules) if word != facts["location"]]
-    elif not (top and mixed):  # a top folder holding several kinds stops at the place
+    elif top and mixed:  # it stops at the place, unless everything in it has one subject
+        if subject and subject.casefold() not in [part.casefold() for part in parts]:
+            parts.append(subject)
+    else:
         for word in (*content, kind, *facts["components"], *facts["contractors"]):
             if word and label(word).casefold() not in [part.casefold() for part in parts]:
                 parts.append(label(word))
@@ -634,8 +642,11 @@ def event_above(root: Path, rules: dict) -> dict:
     return context
 
 
-def build_plan(root: Path, rules: dict, only: str = "") -> dict:
-    """What would change inside `root`. With `only`, just that folder in it and everything below."""
+def build_plan(root: Path, rules: dict, only: str = "", subjects: dict | None = None) -> dict:
+    """What would change inside `root`. With `only`, just that folder in it and everything below.
+
+    `subjects` gives a folder's path the subject evidence.py found for it. Without it, only the rules are used.
+    """
     if any(part in CARD_ROOTS or part.startswith(ADOBE_PREFIXES) or RECORDS.search(part) or CARD_NAME.match(part)
            for part in (root / only).parts) or any(TEMPLATE.search(part) for part in root.parts):
         raise SystemExit("This is a camera card, template, editing or copy-log folder. Choose the event folder above it.")
@@ -646,7 +657,7 @@ def build_plan(root: Path, rules: dict, only: str = "") -> dict:
         inherited_by[Path(".")]["shared"] = True
     for path in walk_dirs(root, only):  # parents come before their subfolders
         inherited = inherited_by.get(path.parent.relative_to(root), {})
-        changes.append(propose(path, root, rules, inherited))
+        changes.append(propose(path, root, rules, inherited, (subjects or {}).get(path)))
         facts = own_facts(spelled(path.name, rules)[0], rules)
         inherited_by[path.relative_to(root)] = handed_down(facts, inherited)
         if path.name.startswith("Shared_") or changes[-1].get("to"):
