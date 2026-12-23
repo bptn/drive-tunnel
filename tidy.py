@@ -100,8 +100,10 @@ def whole_because(folder: Path, folders: list, files: list) -> str:
     lower = {name.lower() for name in folders + files}
     if folder.suffix.lower() in ONE_THING:
         return "one item on a Mac"
-    dated = re.fullmatch(r"(19|20)\d{6}", folder.name)  # 20250314 is a day, not a card
-    if folder.name in organize.CARD_ROOTS or (organize.CARD_NAME.fullmatch(folder.name) and not dated):
+    # A name of only digits can be a card, a date or a job number. It is a card only when footage is right inside.
+    footage = any(kind_of(name) in ("photo", "video", "sound") for name in files)
+    numbered = folder.name.isdigit() and (not footage or re.fullmatch(r"(19|20)\d{6}", folder.name))
+    if folder.name in organize.CARD_ROOTS or (organize.CARD_NAME.fullmatch(folder.name) and not numbered):
         return "camera card"
     if folders and not files and all(name in organize.CARD_ROOTS for name in folders):
         return "camera card"

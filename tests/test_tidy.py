@@ -122,6 +122,13 @@ class Preview(unittest.TestCase):
         result = plan(self.root, ask=lambda text: ("Manuals: 1", 1, 1))
         self.assertEqual(sorted(item["folder_to"] for item in result["items"]), ["Installers", "Manuals"])
 
+    def test_a_job_number_is_not_a_card(self):
+        self.make("204518/brief.docx", "204518/quote.pdf", "204519/clip.mov")
+        why = {item["names"][0]: item["why"] for item in tidy.look(self.root)["items"]}
+        self.assertEqual(why, {"brief.docx": "", "quote.pdf": "", "204519": "camera card"})
+        self.make("204518/Work/zoom.pkg")
+        self.assertTrue(plan(self.root / "204518" / "Work", ask=self.fail)["items"])
+
     def test_a_part_of_a_website_cannot_be_chosen(self):
         self.make("Shop/index.html", "Shop/css/deep/a.css")
         with self.assertRaises(tidy.Trouble):
