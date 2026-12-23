@@ -13,6 +13,8 @@ The user owns the product and makes the calls. Grok drafted the first version. C
 - Name suggestions: follow [docs/ai-organizer-plan.md](docs/ai-organizer-plan.md). The first version is plain code, no AI. `evidence.py` works out what a folder holds, and `suggestions()` gives each folder its name with and without that. Nothing in the app calls it yet, and it renames nothing. Work goes into the `ai-organizer` branch, and the final test folders stay off this repo.
 - The folder organizer is the **ORGANIZE** tab in the full-screen view, and `organize.py` ([docs/organize.md](docs/organize.md)). It renames folders only after a yes. It moves only two things, both undoable: shared logos, music and sound effects into `Shared_MultiEvent_PromotionalAssets`, and disk speed tests into `_NotEventMedia`. Other loose files stay where they are, and it never deletes. `compress.py` makes one stored zip beside each event folder, or beside the folder or file highlighted with `C`, and compares it byte for byte before giving it its name. The word lists stay in the user's own rules file. Do not commit that file or quote its names. Delete-after-yes is still not built.
 
+- On 2026-12-23 the owner changed the direction: the organizer should use common sense on any folder, with event footage as one part of it. `tidy.py` is the start: a preview only, not in the app, and it changes nothing ([docs/organize.md](docs/organize.md)). Python sorts first and Amazon Ergo 1.0 gets only what is left. Send it made-up names only until the owner says otherwise. Do not add more word lists to `evidence.py`.
+
 ## Rules
 
 - This repository is public. No company names, emails, drive or folder names, or file names from real uploads.

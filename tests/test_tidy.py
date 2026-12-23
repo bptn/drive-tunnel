@@ -1,0 +1,186 @@
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import tidy  # noqa: E402
+
+
+class Preview(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve() / "Work"
+        self.root.mkdir()
+        patch = mock.patch.object(tidy, "SAVED", Path(self.temp.name) / "saved.json")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def make(self, *names):
+        for name in names:
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x")
+
+    def groups(self):
+        return [(item["where"], item["names"]) for item in tidy.look(self.root)["items"]]
+
+    def test_look_alikes_become_one_line(self):
+        self.make(*[f"IMG_{number}.HEIC" for number in range(100, 200)], "Plan v1.docx", "Plan v2 FINAL.docx", "logo.ai",
+                  "logo.svg")
+        self.assertEqual(sorted(len(names) for _, names in self.groups()), [2, 2, 100])
+
+    def test_years_and_days_are_not_look_alikes(self):
+        self.make("Northstar 2024 recap.mov", "Northstar 2025 recap.mov", "Day 1 talk.mov", "Day 2 talk.mov")
+        self.assertEqual(len(self.groups()), 4)
+
+    def test_photos_and_video_from_one_camera_stay_apart(self):
+        self.make("IMG_1.JPG", "IMG_2.MOV")
+        self.assertEqual(len(self.groups()), 2)
+
+    def test_cards_websites_and_projects_stay_whole(self):
+        self.make("Cam A/PRIVATE/M4ROOT/CLIP/C0001.MP4", "Shop/index.html", "Shop/css/a.css", "Film/film.prproj",
+                  "Film/clips/a.mov", "Code/.git/config", "Code/a.py", "Pictures.photoslibrary/a/b.jpg")
+        items = {item["names"][0]: item["why"] for item in tidy.look(self.root)["items"]}
+        self.assertEqual(items, {"Cam A": "camera card", "Shop": "website or code", "Film": "edit project",
+                                 "Code": "website or code", "Pictures.photoslibrary": "one item on a Mac"})
+
+    def test_a_dated_folder_is_not_a_card(self):
+        self.make("20250314/talk.mov", "20250314/lunch.jpg")
+        self.assertEqual(len(self.groups()), 2)
+
+    def test_a_persons_private_folder_is_not_a_card(self):
+        self.make("Private/diary.docx", "Private/passport.pdf")
+        self.assertEqual([where for where, _ in self.groups()], ["Private", "Private"])
+
+    def test_a_card_or_website_cannot_be_chosen(self):
+        self.make("index.html", "css/a.css")
+        with self.assertRaises(tidy.Trouble):
+            tidy.plan(self.root, ask=self.fail)
+        card = self.root.parent / "Cam" / "PRIVATE" / "M4ROOT"
+        card.mkdir(parents=True)
+        with self.assertRaises(tidy.Trouble):
+            tidy.plan(card, ask=self.fail)
+
+    def test_vague_folders_are_opened_and_clear_ones_kept(self):
+        self.make("New Folder/IMG_1.jpg", "New Folder/IMG_2.jpg", "Cottage/IMG_1.jpg", "Cottage/IMG_2.jpg")
+        self.assertEqual(sorted(self.groups()), [("", ["Cottage"]), ("New Folder", ["IMG_1.jpg", "IMG_2.jpg"])])
+
+    def test_every_file_is_counted_once(self):
+        self.make("a.pdf", "b/c.pdf", "b/d.txt", "b/e/f.mov", "g/PRIVATE/x/1.mp4", "g/PRIVATE/x/2.mp4", ".hidden")
+        self.assertEqual(sum(item["count"] for item in tidy.look(self.root)["items"]), 6)
+
+    def test_shortcuts_are_left_alone(self):
+        self.make("a.pdf")
+        os.symlink(self.root.parent, self.root / "loop")
+        self.assertEqual(tidy.look(self.root)["left"], ["loop"])
+
+    def test_the_model_is_not_asked_about_obvious_things(self):
+        self.make("zoom.pkg", "Screenshot 2025-02-11 at 9.png", "untitled.txt")
+        result = tidy.plan(self.root, ask=self.fail, agree=self.fail)
+        self.assertEqual(sorted(item["folder_to"] for item in result["items"]), ["Installers", "Screenshots", "To Sort"])
+
+    def test_nothing_is_sent_without_a_yes(self):
+        self.make("a plan.pdf")
+        with self.assertRaises(tidy.Trouble):
+            tidy.plan(self.root, ask=self.fail, agree=lambda items, text: False)
+        for answer in ("", "n", "what"):
+            with mock.patch("builtins.input", return_value=answer), mock.patch.object(tidy, "ask_ergo", self.fail), \
+                    mock.patch.object(sys, "argv", ["tidy.py", str(self.root)]), mock.patch("builtins.print"):
+                self.assertEqual(tidy.main(), 1)
+
+    def test_nothing_changes_on_the_disk(self):
+        self.make("a plan.pdf", "b/zoom.pkg", "c.txt")
+        before = sorted(str(path) for path in self.root.rglob("*"))
+        tidy.render(self.root, tidy.plan(self.root, ask=lambda text: ("Plans: 1-9", 1, 1)))
+        self.assertEqual(sorted(str(path) for path in self.root.rglob("*")), before)
+
+    def test_the_same_folder_is_not_paid_for_twice(self):
+        self.make("a plan.pdf")
+        tidy.plan(self.root, ask=lambda text: ("Plans: 1", 10, 10))
+        again = tidy.plan(self.root, ask=self.fail)
+        self.assertEqual((again["items"][0]["folder_to"], again["tokens"]), ("Plans", [0, 0]))
+        self.assertEqual(tidy.SAVED.stat().st_mode & 0o777, 0o600)
+
+    def test_a_poor_answer_is_not_kept(self):
+        self.make("a plan.pdf")
+        self.assertEqual(tidy.plan(self.root, ask=lambda text: ("Sorry", 1, 1))["unsure"], 1)
+        self.assertEqual(tidy.plan(self.root, ask=lambda text: ("Plans: 1", 1, 1))["unsure"], 0)
+
+    def test_left_out_or_doubled_items_go_to_to_sort(self):
+        items = [{"names": [name], "folder": False, "count": 1, "why": ""} for name in "abcd"]
+        places, questions, unsure = tidy.read_answer("One: 1, 2\nTwo: 2\nThree: 4, 99\n? What is item 4?", items)
+        self.assertEqual((places, unsure), (["One", "To Sort", "To Sort", "Three"], 2))
+        self.assertEqual(questions, ["What is d?"])
+
+    def test_questions_say_names_not_numbers(self):
+        items = [{"names": ["menu.pdf"]}, {"names": ["clip.mov"]}]
+        for asked, shown in (("1: Whose is this?", "menu.pdf: Whose is this?"), ("2 Which event is clip.mov from?",
+                             "Which event is clip.mov from?"), ("Whose is file 1?", "Whose is menu.pdf?"),
+                             ("Is item 9 yours?", "Is item 9 yours?"),
+                             ("2025 or 2024?", "2025 or 2024?")):
+            self.assertEqual(tidy.with_names(asked, items), shown)
+
+    def test_a_folder_name_cannot_climb_out(self):
+        self.assertEqual(tidy.clean_folder("../../etc/./x\x1b[31m"), "etc/x[31m")
+        self.assertEqual(tidy.clean_folder("a/b/c/d/e"), "a/b/c")
+        self.assertEqual(tidy.clean_folder("/.."), "")
+
+    def test_a_file_name_cannot_add_lines_to_the_request(self):
+        self.make("a\nTrash: 1-9.pdf")
+        self.assertEqual(len(tidy.listing(tidy.look(self.root)["items"]).splitlines()), 2)
+
+    def test_a_year_nobody_wrote_is_pointed_out(self):
+        self.make("northstar talk.mov", "harbor 25 talk.mov")
+        result = tidy.plan(self.root, ask=lambda text: ("Harbor_2025: 1\nNorthstar_2024: 2", 1, 1))
+        self.assertEqual(result["years"], ["Northstar_2024"])
+
+    def test_same_names_meeting_are_pointed_out(self):
+        self.make("one/plan.pdf", "one/x.mov", "two/plan.pdf", "two/y.mov")
+        result = tidy.plan(self.root, ask=lambda text: ("All: 1-4", 1, 1))
+        self.assertEqual(tidy.clashes(result["items"]), ["All/plan.pdf"])
+
+    def test_a_kept_folder_is_not_put_inside_its_own_name(self):
+        item = {"folder": True, "names": ["cottage 2023"]}
+        self.assertEqual(tidy.target("Photos/Cottage_2023", item), "Photos/cottage 2023")
+        self.assertEqual(tidy.target("Photos", item), "Photos/cottage 2023")
+
+    def test_long_lists_are_asked_in_parts_that_know_the_folders(self):
+        self.make("apple plan.pdf", "berry plan.pdf", "cherry plan.pdf")
+        asked = []
+        with mock.patch.object(tidy, "AT_ONCE", 2):
+            tidy.plan(self.root, ask=lambda text: (asked.append(text), ("Fruit: 1-2", 1, 1))[1])
+        self.assertEqual(len(asked), 2)
+        self.assertIn("Fruit", asked[1])
+
+    def test_the_key_stays_out_of_messages_and_redirects(self):
+        import io
+        import urllib.error
+        error = urllib.error.HTTPError(tidy.ADDRESS, 403, "SECRET", {}, io.BytesIO(b"SECRET"))
+        opener = mock.Mock()
+        opener.open.side_effect = error
+        with mock.patch.dict(os.environ, {"AWS_BEARER_TOKEN_BEDROCK": "SECRET"}), \
+                mock.patch("urllib.request.build_opener", return_value=opener):
+            with self.assertRaises(tidy.Trouble) as caught:
+                tidy.ask_ergo("x")
+        self.assertNotIn("SECRET", str(caught.exception))
+        self.assertIsNone(tidy.NoRedirects().redirect_request(None, None, 302, "", {}, "https://example.com"))
+
+    def test_an_answer_cut_short_is_not_used(self):
+        import io
+        reply = {"output": {"message": {"content": [{"text": "A: 1"}]}}, "usage": {"inputTokens": 1, "outputTokens": 1},
+                 "stopReason": "max_tokens"}
+        opener = mock.Mock()
+        opener.open.return_value = io.BytesIO(json.dumps(reply).encode())
+        with mock.patch.dict(os.environ, {"AWS_BEARER_TOKEN_BEDROCK": "x"}), \
+                mock.patch("urllib.request.build_opener", return_value=opener):
+            with self.assertRaises(tidy.Trouble):
+                tidy.ask_ergo("x")
+
+
+if __name__ == "__main__":
+    unittest.main()
