@@ -1,12 +1,19 @@
 #!/bin/bash
 # Makes dist/Drive-Tunnel-<version>.pkg on a Mac with an Apple chip. See docs/install.md.
 set -euo pipefail
+umask 022  # everyone on the Mac can open the app, whoever built it
 cd "$(dirname "$0")/.."
 
 PYTHON_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz"
 PYTHON_SHA256="31560ea435133f1f81691492e56a84471e618ce242a835eb87e24c79c57c993c"
 VERSION=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' drive_tunnel.py)
 [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "VERSION in drive_tunnel.py must look like 1.2.3"; exit 1; }
+
+# Who people should ask for help: installer/contact.txt, one line such as "Name, name@company.com".
+# It goes into the installer only. Git ignores it, because this repository is public.
+CONTACT=""
+[ ! -f installer/contact.txt ] || CONTACT=$(head -1 installer/contact.txt)
+[ -n "$CONTACT" ] || echo "NOTE: no installer/contact.txt, so it says \"the person who manages Drive Tunnel\"."
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
@@ -32,6 +39,12 @@ tar -xzf "$WORK/python.tar.gz" -C "$INSIDE"
 echo "Building the app..."
 cp drive_tunnel.py compress.py organize.py LICENSE installer/third-party-licenses.txt "installer/Drive Tunnel.command" "$INSIDE/"
 chmod 755 "$INSIDE/Drive Tunnel.command"
+[ -z "$CONTACT" ] || printf '%s\n' "$CONTACT" > "$INSIDE/contact.txt"
+cp -R installer/pages installer/scripts "$WORK/"
+CONTACT="${CONTACT:-the person who manages Drive Tunnel}" "$INSIDE/python/bin/python3.14" -I -B -c '
+import os, sys
+page = open(sys.argv[1], encoding="utf-8").read()
+open(sys.argv[1], "w", encoding="utf-8").write(page.replace("@CONTACT@", os.environ["CONTACT"]))' "$WORK/pages/welcome.txt"
 clang -arch arm64 -mmacosx-version-min=13.0 -Wall -Werror -Os -o "$APP/MacOS/Drive Tunnel" installer/launcher.c
 mkdir "$WORK/icon.iconset"
 for size in 16 32 128 256 512; do
@@ -63,8 +76,8 @@ codesign --verify --strict "$WORK/root/Drive Tunnel.app"
 echo "Making the installer..."
 pkgbuild --analyze --root "$WORK/root" "$WORK/app.plist" >/dev/null
 plutil -replace 0.BundleIsRelocatable -bool NO "$WORK/app.plist"  # always /Applications, never another copy
-pkgbuild --quiet --root "$WORK/root" --component-plist "$WORK/app.plist" --identifier com.bptn.drive-tunnel \
+pkgbuild --quiet --root "$WORK/root" --component-plist "$WORK/app.plist" --scripts "$WORK/scripts" --identifier com.bptn.drive-tunnel \
     --version "$VERSION" --install-location /Applications --ownership recommended "$WORK/app.pkg"
-productbuild --quiet --distribution installer/distribution.xml --resources installer/pages \
+productbuild --quiet --distribution installer/distribution.xml --resources "$WORK/pages" \
     --package-path "$WORK" "dist/Drive-Tunnel-$VERSION.pkg"
 echo "Done: dist/Drive-Tunnel-$VERSION.pkg"

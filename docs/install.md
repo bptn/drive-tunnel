@@ -12,15 +12,15 @@ You need two files:
 1. Double-click the installer. macOS blocks it the first time, because it is not signed with an Apple Developer account. Click **Done**.
 2. Open System Settings, Privacy & Security, scroll down and click **Open Anyway**.
 3. Follow the installer. It asks for the Mac's administrator password.
-4. Open **Drive Tunnel** from Applications.
-5. Drag the connection file into the window and press Enter. Press Enter again, and sign in with your own work account in the browser.
+4. Drive Tunnel opens by itself after a first install. If it doesn't, open it from Applications.
+5. Follow the three steps: add the connection file, sign in with your own work account, and choose your upload folder. If you quit partway, it carries on at the same step next time.
 6. Delete the connection file and the installer.
 
 If macOS asks whether Terminal can use files on a removable volume, click **Allow**. Drive Tunnel runs in a Terminal window and needs this to read external drives.
 
 ## Update
 
-When a newer version is out, the top of the window says so. Quit Drive Tunnel, download the new installer and run it. Your sign-in, settings and uploads list are kept.
+When a newer version is out, the top of the window says so. Quit Drive Tunnel, download the new installer and run it. If Drive Tunnel is still open, the installer asks you to quit it and never closes it for you. After an update, open it from Applications. Your sign-in, settings and uploads list are kept.
 
 ## Remove
 
@@ -36,7 +36,8 @@ Press `S` on the UPLOADS tab and sign out. Then drag Drive Tunnel from Applicati
 
 On a Mac with an Apple chip and Apple's command line tools:
 
-1. Set `VERSION` in `drive_tunnel.py`. It must be higher than the last release.
-2. Run `installer/build.sh`. It downloads Python, checks it against a fixed checksum, and tests the app before packaging it.
-3. Install the result on a Mac and open it once.
-4. Publish it as a GitHub release tagged `v<version>`, with the `.pkg` attached. Installed copies then show that it is out.
+1. Put the name and email of the person to ask for help in `installer/contact.txt`, on one line. Git ignores that file, because this repository is public. Without it, people are told to ask "the person who manages Drive Tunnel".
+2. Set `VERSION` in `drive_tunnel.py`. It must be higher than the last release.
+3. Run `installer/build.sh`. It downloads Python, checks it against a fixed checksum, and tests the app before packaging it.
+4. Install the result on a Mac and open it once.
+5. Publish it as a GitHub release tagged `v<version>`, with the `.pkg` attached. Installed copies then show that it is out.
