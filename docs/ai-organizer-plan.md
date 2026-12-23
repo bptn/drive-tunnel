@@ -30,9 +30,15 @@ Agents use the defaults until the owner changes them.
 |---|---|---|
 | May it ever use an online model? | No. On this Mac only | Private names never leave the computer. Revisit only if the on-device model fails step 4 |
 | May it read clip dates? | Not in version 1 | Camera clocks are often wrong |
-| Which kinds of content can it suggest? | The app's current list | **Owner: please check this list.** The AI can't suggest anything that isn't on it |
+| Which kinds of content can it suggest? | The kinds below. The familiar ones come first | Owner, 2026-12-23: start with the suggestions already in use, then broaden. A folder should still get a plain name when the files clearly say what is inside, including folders that are not event video. "Not sure" stays the answer when they don't |
 
-The practice scorer uses the list in the agreed format below: Interviews, BRoll, Panel, Audio, Photos. The public example rules file uses Video, Photos, Audio, and PromotionalAssets. Those are not the same list. Nothing here changes the rules file.
+The familiar kinds come first, in this order: Interviews, BRoll, Panel, Video, Photos, Audio, PromotionalAssets. Interviews, BRoll, Panel, Audio and Photos are the practice-scorer list. Video, Photos, Audio and PromotionalAssets are the public example rules. Photos and Audio are in both.
+
+Broader kinds, used only when a file name contains a linked word: Notes, Documents, Receipts, Spreadsheets, Presentations, Design, Transcripts, Subtitles.
+
+One more choice is allowed when the same ordinary word is in at least 3 file names and the familiar kinds do not already explain those files. The word itself is the choice, written with a capital letter, such as Recipe. The model still picks from `choices` or says "not sure". It still never writes a folder name.
+
+The practice file keeps the five choices stored in each case. A live folder summary uses the wider list. Nothing here changes the rules file.
 
 ## What's in version 1
 
