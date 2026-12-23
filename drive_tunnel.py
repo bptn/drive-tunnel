@@ -472,6 +472,7 @@ class Auth:
         secure_dir()
         self.client = load_client()
         self.token = load_json(TOKEN_PATH, {})
+        self.trial = False  # True while finding out whose sign-in this is: it is not this computer's yet
         self.renewing = threading.Lock()  # not STATE_LOCK: the screen must not wait for Google
 
     def access_token(self, timeout: int = 120, patient: bool = True) -> str:
@@ -510,7 +511,7 @@ class Auth:
         with STATE_LOCK:
             token["access_token"] = data["access_token"]
             token["expiry"] = time.time() + int(data.get("expires_in", 3600))
-            if token is self.token:
+            if token is self.token and not self.trial:
                 save_json(TOKEN_PATH, token)
         return token["access_token"]
 
@@ -1565,7 +1566,7 @@ def revoke(refresh: str) -> None:
 
 def account_of(token: dict) -> str:
     auth = Auth()
-    auth.token = token
+    auth.token, auth.trial = token, True
     return signed_in_email(auth)
 
 
@@ -2552,7 +2553,7 @@ class SharedList:
             else:
                 try:
                     record = shared_record(self.ask(f"{API}/files/{file['id']}?alt=media"))
-                except (ValueError, KeyError, TypeError, AttributeError, OverflowError):  # changed by hand, or half written
+                except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):  # changed by hand, or half written
                     record = shared_record({})
             if mine:
                 self.kept = [item for item in record["items"] if item["status"] == "done" and (self.fresh or item["kept"])]
@@ -2749,7 +2750,7 @@ class Browser:
         self.auth = auth
         self.uploads = uploads
         self.chosen = 0  # selected queue item on the upload screen
-        self.drawn: tuple = ()  # (its row, its id) as last shown: another computer can change the list meanwhile
+        self.drawn: tuple = ()  # (its row, its id, whose it is) as last shown: another computer can change the list meanwhile
         self.following = True  # the selection stays on what is uploading until the person moves it
         self.quit_asked = False
         self.signed_out = False
@@ -2863,7 +2864,7 @@ class Browser:
         """Point at the upload the person sees selected, wherever it is now. False if it has gone."""
         if not self.drawn or self.drawn[0] != self.chosen:
             return True
-        found = next((n for n, item in enumerate(items) if item["id"] == self.drawn[1]), None)
+        found = next((n for n, item in enumerate(items) if (item["id"], item.get("computer")) == self.drawn[1:]), None)
         self.chosen = self.chosen if found is None else found
         return found is not None
 
@@ -2878,8 +2879,8 @@ class Browser:
             else:
                 self.find_drawn(items)
             self.chosen = max(0, min(self.chosen, len(items) - 1))
-            self.drawn = (self.chosen, items[self.chosen]["id"]) if items else ()
             chosen = dict(items[self.chosen]) if items else {}
+            self.drawn = (self.chosen, chosen["id"], chosen.get("computer")) if items else ()
         below = [""]
         detail = Toned(chosen["detail"], uploads.color_of(chosen)) if chosen and not chosen.get("ask") else ""
         for message in (Toned(uploads.trouble, "red"), Toned(uploads.holding, "yellow"), detail,
@@ -3235,6 +3236,7 @@ class Browser:
             "sizes, folders, results and this computer's name. Only you can see it.", "",
             "Say yes on each computer. You can change this later: press S on UPLOADS."))
         set_sharing(yes)
+        self.uploads.shared.started = time.monotonic()  # the wait for the others' counts starts now
         self.uploads.shared.wake.set()
 
     def yes_no(self, title: str, more: tuple = ()) -> bool:

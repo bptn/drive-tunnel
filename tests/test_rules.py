@@ -1038,7 +1038,7 @@ class SeveralComputers(Base):
         mini.items = [self.done("mine.zip")]
         item = {"id": "x", "path": "a\x1b[2Jb", "size": 1, "status": "done", "location": "", "ended_at": 5}
         far = {"sent": {"99999999999": 9e20}, "items": [item, {**item, "status": "odd"}], "name": "N\x1b[31m"}
-        for data in (b"{", b"[]", b'{"items": 5}', b'{"items": [{"status": "done", "size": Infinity}]}', b'{"cleared": 5}', b'{"cleared": [{}]}',
+        for data in (b"{", b"[" * 200_000, b"[]", b'{"items": 5}', b'{"items": [{"status": "done", "size": Infinity}]}', b'{"cleared": 5}', b'{"cleared": [{}]}',
                      d.json.dumps(far).encode()):
             self.drive.files["bad"] = {"data": data, "trashed": False, "appProperties": {"computer": "Bad"}}
             self.sync(mini)
@@ -1110,6 +1110,34 @@ class SeveralComputers(Base):
         mini.shared.show = lambda others: self.assertFalse(mini.shared.read_own)
         self.sync(mini)
         self.assertTrue(mini.shared.read_own)
+
+    def test_a_new_sign_in_is_not_saved_while_finding_out_whose_it_is(self):
+        d = self.d
+        d.save_json(d.CONFIG_PATH, {"client_id": "c", "client_secret": "s", "account": "old@x.test", "share_list": True})
+        d.save_json(d.TOKEN_PATH, {"refresh_token": "old", "access_token": "old", "expiry": time.time() + 999})
+        d.post_form = lambda *args: (200, {}, b'{"access_token": "renewed"}')
+        d.signed_in_email = lambda auth: auth.access_token() and "new@x.test"
+        used = []
+        d.sign_in = lambda client: {"refresh_token": "new", "access_token": "new", "expiry": 0}
+        d.SharedList.sync = lambda shared, leaving=False: used.append(shared.uploads.auth.token["refresh_token"])
+        d.revoke = d.eprint = lambda *args, **more: None
+        d.command_auth(mock.Mock(client=None))
+        self.assertEqual(used, ["old"])
+        self.assertEqual(d.load_json(d.TOKEN_PATH, {})["refresh_token"], "new")
+
+    def test_a_copied_id_cannot_reach_this_computers_upload(self):
+        d, mini, laptop = self.d, self.computer("Mini"), self.computer("Laptop")
+        for uploads in (mini, laptop):
+            uploads.items = [self.queued("one.zip", id="same", status="paused")]
+        self.sync(laptop), self.sync(mini)
+        browser = d.Browser(self.drive, "a@x.test", mock.Mock(), mini)
+        browser.ready, browser.following, browser.chosen = True, False, 1
+        d.screen = lambda lines: None
+        browser.draw([])
+        self.assertEqual(browser.chosen, 1)
+        browser.queue_key("x")
+        self.assertIn("on Laptop", browser.note)
+        self.assertEqual(len(mini.items), 1)
 
     def test_a_damaged_list_does_not_stop_signing_out(self):
         d = self.d
