@@ -2391,6 +2391,7 @@ class Browser:
         self.auth = auth
         self.uploads = uploads
         self.chosen = 0  # selected queue item on the upload screen
+        self.following = True  # the selection stays on what is uploading until the person moves it
         self.quit_asked = False
         self.signed_out = False
         self.clicks: dict = {}  # screen row -> what a click there does
@@ -2459,6 +2460,7 @@ class Browser:
             return
         self.organizing = which == "organize"
         self.ready = which == "queue"
+        self.following = True
         self.typed = ""
 
     def tab_bar(self) -> str:
@@ -2494,6 +2496,32 @@ class Browser:
 
     def draw_upload(self, head: list, width: int, height: int) -> None:
         uploads = self.uploads
+        with uploads.lock:
+            items = list(uploads.items)
+            if self.following:
+                self.chosen = next((n for n, item in enumerate(items) if item is uploads.current), None)
+                if self.chosen is None:
+                    self.chosen = next((n for n, item in enumerate(items) if item["status"] != "done"), 0)
+            self.chosen = max(0, min(self.chosen, len(items) - 1))
+            chosen = dict(items[self.chosen]) if items else {}
+        below = [""]
+        detail = Toned(chosen["detail"], uploads.color_of(chosen)) if chosen and not chosen.get("ask") else ""
+        for message in (Toned(uploads.trouble, "red"), Toned(uploads.holding, "yellow"), detail, self.note):
+            if message:
+                below += painted(message, width - 1)
+        said = below[1:2]
+        if chosen and not (self.stack and chosen["location"] == self.location()):
+            below.append(f"Selected item goes to: {printable(chosen['location'])}"[:width])
+        one = "resume" if chosen.get("status") == "paused" else "pause"
+        every = "resume all" if uploads.paused else "pause all"
+        below += legend(
+            [("\u2191\u2193", "select"), ("Space", f"{one} selected"), ("P", every), ("U/D", "move up/down"),
+             ("X", "remove"), ("R", "fix or retry"), ("C", "clear finished"), ("O", "choose files"),
+             ("S", "account / sign out"), ("Esc", "back to folders"), ("Q", "quit")],
+            width,
+        )
+        typed = [f"Received: {self.typed[-width:]}", "Press Enter to continue, or Esc to clear."] if self.typed else []
+        vscode = os.environ.get("TERM_PROGRAM") == "vscode"
         lines = head + [""]
         if self.stack:
             lines += ["Files will upload to:", f"  \033[1;36m{self.location()}\033[0m"]
@@ -2501,41 +2529,48 @@ class Browser:
             lines.append(paint("You'll confirm before anything uploads.", "gray"))
         else:
             lines.append("To add files, press Esc and open a drive.")
-        if os.environ.get("TERM_PROGRAM") == "vscode":
-            lines.append(paint("Dragging from VS Code? Hold Shift when you drop.", "gray"))
-        if self.typed:
-            lines += [f"Received: {self.typed[-width:]}", "Press Enter to continue, or Esc to clear."]
-        lines += ["", paint_counts(uploads.summary()[:width])]
+        if vscode:
+            lines.append(paint("Dragging from VS Code? Hold Shift when you drop. For several items, press O instead."[:width], "gray"))
+        lines += [*typed, ""]
+        if height - len(lines) - 1 - len(below) < min(len(items), 8):
+            # A short window: the list matters more than how to add to it.
+            lines = head + ([f"To: \033[1;36m{clip(self.location(), width - 4)}\033[0m"] if self.stack else []) + typed
+            if height - len(lines) - 1 - len(below) < 3:
+                below = said + legend([("X", "remove"), ("O", "choose files"), ("Esc", "folders"), ("Q", "quit")], width)[:1]
+        room = max(1, height - len(lines) - 1 - len(below))
         with uploads.lock:
-            items = list(uploads.items)
-            self.chosen = max(0, min(self.chosen, len(items) - 1))
-            window = max(3, height - len(lines) - 11)
-            start = max(0, min(self.chosen - window // 2, len(items) - window))
-            for number, item in enumerate(items[start : start + window], start=start):
-                asking = needs_choice(item)
-                for label in uploads.rows_for(item, width - 4):
-                    self.clicks[len(lines) + 1] = ("ask" if asking else "select", item)
-                    lines.append(f" \033[7m {label} \033[0m" if number == self.chosen else f"  {label}")
+            shown = self.queue_rows(items, width, room)
+        counts = uploads.summary()
+        first, last = (shown[0][0] + 1, shown[-1][0] + 1) if shown else (0, 0)
+        if last - first + 1 < len(items):
+            counts = f"{first}-{last} of {len(items)}.  {counts}"
+        lines.append(paint_counts(counts[:width]))
+        for number, label in shown:
+            self.clicks[len(lines) + 1] = ("ask" if needs_choice(items[number]) else "select", items[number])
+            lines.append(f" \033[7m {label} \033[0m" if number == self.chosen else f"  {label}")
         if not items:
             lines.append(paint("  No uploads yet.", "gray"))
-        lines.append("")
-        detail = ""
-        if items and not items[self.chosen].get("ask"):
-            detail = Toned(items[self.chosen]["detail"], uploads.color_of(items[self.chosen]))
-        for message in (Toned(uploads.trouble, "red"), Toned(uploads.holding, "yellow"), detail, self.note):
-            if message:
-                lines += painted(message, width - 1)
-        if items:
-            lines.append(f"Selected item goes to: {items[self.chosen]['location']}"[:width])
-        one = "resume" if items and items[self.chosen]["status"] == "paused" else "pause"
-        every = "resume all" if uploads.paused else "pause all"
-        lines += legend(
-            [("\u2191\u2193", "select"), ("Space", f"{one} selected"), ("P", every), ("U/D", "move up/down"),
-             ("X", "remove"), ("R", "fix or retry"), ("C", "clear finished"), ("O", "choose files"),
-             ("S", "account / sign out"), ("Esc", "back to folders"), ("Q", "quit")],
-            width,
-        )
-        screen(lines)
+        screen(lines + below)
+
+    def queue_rows(self, items: list, width: int, room: int) -> list:
+        """(item number, row) for the selected upload and as many around it as fit, what comes next first."""
+        if not items:
+            return []
+
+        def rows(number: int) -> list:
+            return [(number, label) for label in self.uploads.rows_for(items[number], width - 4)]
+
+        shown = rows(self.chosen)[:room]
+        before, after = self.chosen - 1, self.chosen + 1
+        if before >= 0 and after < len(items) and room >= 4:  # one above, to show there is more
+            above = rows(before)
+            if len(shown) + len(above) <= room:
+                shown, before = above + shown, before - 1
+        while after < len(items) and len(more := rows(after)) + len(shown) <= room:
+            shown, after = shown + more, after + 1
+        while before >= 0 and len(more := rows(before)) + len(shown) <= room:
+            shown, before = more + shown, before - 1
+        return shown
 
     def draw_organize(self, head: list, width: int, height: int) -> None:
         """Click a plugged-in drive, or drop one. Rename only after a click on Yes."""
@@ -3097,6 +3132,8 @@ class Browser:
             item = uploads.items[self.chosen] if self.chosen < len(uploads.items) else None
         asked, self.remove_asked = self.remove_asked, None
         value = value.lower() if len(value) == 1 else value  # Shift or Caps Lock changes nothing
+        if value not in ("c", "o", "p", "s"):  # these are not about the selected item
+            self.following = False
         if value == "UP":
             self.chosen = max(0, self.chosen - 1)
         elif value == "DOWN":
@@ -3123,6 +3160,7 @@ class Browser:
             else:
                 uploads.remove(item)
         elif value == "c":
+            self.following = True
             uploads.clear_done()
         elif value == "o":
             self.pick()
@@ -3359,7 +3397,7 @@ class Browser:
         with self.uploads.lock:
             if item not in self.uploads.items:
                 return
-            self.chosen = self.uploads.items.index(item)
+            self.chosen, self.following = self.uploads.items.index(item), False
         if action == "ask" and item.get("ask") and item["status"] == "failed":
             self.ask(item)
 

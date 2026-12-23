@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -816,6 +817,64 @@ class ShortWindows(Base):
 
         d.Browser(None, "a", Keys(), uploads).ask(uploads.items[0])
         self.assertIn("also applies to 1 more", frames[-1][1])
+
+
+class QueueInAShortWindow(Base):
+    def setUp(self):
+        super().setUp()
+        self.uploads = self.d.Uploads(None)
+        self.uploads.items = [self.queued(f"/x/Event {n}", id=str(n), status="done") for n in range(1, 7)]
+        self.uploads.items += [self.queued(f"/x/Event {n}", id=str(n)) for n in (7, 8)]
+        self.uploads.items[6]["status"] = "uploading"
+        self.uploads.current = self.uploads.items[6]
+        self.browser = self.d.Browser(None, "someone@example.com", None, self.uploads)
+        self.browser.keyboard = type("Keys", (), {"idle": lambda self, seconds: True})()
+        self.browser.ready = True
+        self.browser.stack = [{"id": "d", "name": "Team"}, {"id": "f", "name": "Backups"}]
+
+    def frame(self, width, height):
+        found = []
+        self.d.screen = found.append
+        with mock.patch.object(self.d.shutil, "get_terminal_size", return_value=os.terminal_size((width, height))):
+            self.browser.draw([])
+        self.assertLessEqual(len(found[0]), height)
+        return found[0]
+
+    def test_what_is_uploading_and_next_is_always_shown(self):
+        for height in (12, 16, 22, 40):
+            text = "\n".join(self.frame(100, height))
+            self.assertIn("Event 7", text, height)
+            self.assertIn("Event 8", text, height)
+        self.assertIn("Event 7", "\n".join(self.frame(80, 8)))
+
+    def test_the_list_follows_the_uploads_until_a_row_is_chosen(self):
+        self.frame(100, 16)
+        self.assertEqual(self.browser.chosen, 6)
+        self.uploads.items[6]["status"], self.uploads.items[7]["status"] = "done", "uploading"
+        self.uploads.current = self.uploads.items[7]
+        self.frame(100, 16)
+        self.assertEqual(self.browser.chosen, 7)
+        self.browser.queue_key("UP")
+        self.browser.queue_key("UP")
+        self.frame(100, 16)
+        self.assertEqual(self.browser.chosen, 5)
+        self.browser.queue_key("c")
+        self.frame(100, 16)
+        self.assertEqual([item["id"] for item in self.uploads.items], ["8"])
+        self.assertEqual(self.browser.chosen, 0)
+
+    def test_a_click_lands_on_the_row_it_shows(self):
+        for height in (8, 12, 22):
+            lines = self.frame(100, height)
+            self.assertTrue(self.browser.clicks)
+            for row, (_action, item) in self.browser.clicks.items():
+                self.assertIn(f"Event {item['id']} ", lines[row - 1])
+
+    def test_a_warning_shows_even_in_a_tiny_window(self):
+        self.frame(100, 8)
+        self.browser.queue_key("x")
+        self.assertIn("Press X again", "\n".join(self.frame(100, 8)))
+        self.assertEqual(len(self.uploads.items), 8)
 
 
 class Latest(Base):
