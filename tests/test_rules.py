@@ -1599,6 +1599,75 @@ class OrganizeScreen(Base):
         browser.compress_highlighted()
         self.assertIn("Open a drive", browser.note)
 
+    def test_s_organizes_the_highlighted_folder_and_everything_below(self):
+        self.rules()
+        disk = self.event()
+        first = disk / "Northstar 2024 Baycity footage"
+        (first / "day1 cameraone video").mkdir()
+        (first / "day1 cameraone video" / "a.mov").write_bytes(b"a")
+        second = disk / "Northstar 2023 Baycity footage"
+        (second / "day1 video").mkdir(parents=True)
+        (disk / "DiskSpeedTestTemp1").write_bytes(b"x")
+        browser, frames = self.browser(), []
+        browser.keyboard = mock.Mock()
+        self.d.screen = lambda lines: frames.append("\n".join(lines))
+        browser.trail = [disk]
+        browser.draw([])
+        self.assertIn("organize this folder", frames[-1])
+        browser.cursor = [row[1] for row in browser.listing()].index(first)
+        browser.handle("key", "S", [])
+        browser.draw([])
+        self.assertIn("and everything inside it", frames[-1])
+        self.assertNotIn("2023", frames[-1])
+        self.assertNotIn("SpeedTest", frames[-1])
+        before = sorted(path.relative_to(disk) for path in disk.rglob("*"))
+        browser.yes_no = lambda title: False
+        browser.organize_apply()
+        self.assertEqual(sorted(path.relative_to(disk) for path in disk.rglob("*")), before)
+        asked = []
+        browser.yes_no = lambda title: asked.append(title) or True
+        browser.organize_apply()
+        self.assertIn("in Northstar 2024 Baycity footage?", asked[-1])
+        renamed = [path for path in disk.iterdir() if path.name.startswith("Northstar_2024_Baycity") and path.is_dir()]
+        self.assertEqual(len(renamed), 1)
+        self.assertTrue(any(path.name.startswith("Northstar_2024") for path in renamed[0].iterdir() if path.is_dir()))
+        self.assertTrue(second.is_dir() and (second / "day1 video").is_dir() and not second.is_symlink())
+        self.assertFalse(any("Drive_README" in path.name for path in disk.iterdir()), "only a whole drive gets a list")
+        browser.draw([])
+        self.assertIn("Done. Renamed", frames[-1])
+        self.assertIn(f"Nothing to rename in {renamed[0].name}", frames[-1])
+        browser.organize_undo()
+        self.assertIn("The last change was", asked[-1])
+        self.assertEqual(sorted(path.relative_to(disk) for path in disk.rglob("*")), before)
+        self.assertEqual(browser.only[0], first.name)
+        browser.back()
+        self.assertEqual((browser.only, browser.trail), ((), [disk]))
+
+    def test_s_on_other_rows(self):
+        self.rules()
+        disk = self.event()
+        (disk / "zz clip.mov").write_bytes(b"x")
+        browser = self.browser()
+        browser.keyboard = mock.Mock()
+        self.d.screen = lambda lines: None
+        browser.trail, browser.cursor = [disk], 0
+        browser.handle("key", "s", [])  # the top row is all of them
+        self.assertEqual((browser.disk, browser.only), (disk, ()))
+        browser.back()
+        browser.cursor = 2
+        browser.handle("key", "s", [])
+        self.assertIn("That is a file", browser.note)
+        self.assertIsNone(browser.plan)
+
+    def test_s_notices_a_clash_with_a_folder_beside_it(self):
+        self.rules()
+        disk = self.event()
+        twin = disk / "Northstar-2024-Baycity-footage"
+        twin.mkdir()
+        (twin / "b.MOV").write_bytes(b"b")
+        plan = self.d.organize.build_plan(disk, self.d.load_organize_rules(), twin.name)
+        self.assertEqual([(item["path"], item["action"]) for item in plan["changes"]], [(twin.name, "needs-decision")])
+
     def listed(self):
         browser, disk, frames = self.zipping()
         browser.back()
