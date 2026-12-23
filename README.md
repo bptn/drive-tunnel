@@ -30,6 +30,7 @@ OAuth 2.0 for desktop apps, with PKCE. `auth` takes the Desktop client JSON from
 ## Documentation
 
 - [History and roadmap](docs/roadmap.md): what changed, team use, and what is planned.
+- [Install on a Mac](docs/install.md) is for everyone who uses it: a normal installer, no commands.
 - [Setup on the work computer](docs/setup.md) is the step-by-step, with why each step exists.
 - [Security](docs/security.md) is what the tool protects and what it cannot.
 - [Resume notes](docs/resume.md) is a project blurb and bullets with no employer material in them.

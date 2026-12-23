@@ -1,0 +1,3 @@
+Drive Tunnel is in your Applications folder.
+
+The first time you open it, have the connection file ready (its name usually starts with client_secret). Drag it into the window, press Enter, then sign in with your work account.

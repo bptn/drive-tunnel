@@ -36,6 +36,8 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
+VERSION = "1.0.0"
+RELEASES = "https://github.com/bptn/drive-tunnel/releases/latest"
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -321,12 +323,23 @@ def secure_dir() -> None:
 
 
 def client_from_file(path: Path) -> dict:
-    raw = json.loads(path.read_text())
-    block = raw.get("installed") or raw.get("web") or raw
     try:
-        return {"client_id": block["client_id"], "client_secret": block["client_secret"]}
-    except KeyError as exc:
+        if not path.is_file() or path.stat().st_size > 100_000:  # a video dropped by mistake
+            raise ValueError
+        raw = json.loads(path.read_text())
+        block = raw.get("installed") or raw  # a "web" client can't sign in from a computer
+        client = {key: block[key] for key in ("client_id", "client_secret")}
+        if not all(isinstance(value, str) and value.strip() for value in client.values()):
+            raise ValueError
+        return client
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise SystemExit("That isn't the right file. Use the Desktop client JSON file from Google Cloud.") from exc
+
+
+def connect(path: Path) -> None:
+    """Remember the company's connection file. The file itself is not needed again."""
+    config = {**load_config(), **client_from_file(path)}
+    save_json(CONFIG_PATH, config)
 
 
 def load_config() -> dict:
@@ -425,6 +438,10 @@ def signed_in_email(auth) -> str:
     return email
 
 
+class SignInEnded(SystemExit):
+    """Google no longer accepts the saved sign-in. Only signing in again helps."""
+
+
 class Auth:
     def __init__(self):
         secure_dir()
@@ -451,8 +468,10 @@ class Auth:
             },
         )
         data = json.loads(payload.decode() or "{}")
+        if status in (400, 401):
+            raise SignInEnded("Google ended your sign-in. Close Drive Tunnel and open it again to sign back in.")
         if status != 200:
-            raise SystemExit("Your sign-in no longer works. To sign in again, run: python3 drive_tunnel.py auth")
+            raise SystemExit(f"Google couldn't renew your sign-in just now ({status}). Try again in a few minutes.")
         self.token["access_token"] = data["access_token"]
         self.token["expiry"] = time.time() + int(data.get("expires_in", 3600))
         save_json(TOKEN_PATH, self.token)
@@ -1539,11 +1558,7 @@ def command_auth(args) -> None:
     secure_dir()
     lock = only_window()  # not while a queue is running as someone else
     if args.client:
-        client = client_from_file(Path(args.client).expanduser())
-        config = load_config()
-        config["client_id"] = client["client_id"]
-        config["client_secret"] = client["client_secret"]
-        save_json(CONFIG_PATH, config)
+        connect(Path(args.client).expanduser())
     token = sign_in(load_client())
     email = account_of(token)
     keep_sign_in(token, email)
@@ -2394,6 +2409,7 @@ class Browser:
         self.following = True  # the selection stays on what is uploading until the person moves it
         self.quit_asked = False
         self.signed_out = False
+        self.update = ""  # a newer version, once GitHub has answered
         self.clicks: dict = {}  # screen row -> what a click there does
         self.searching = False  # True: every letter typed goes to the search
         self.keyboard_closed = False
@@ -2442,8 +2458,13 @@ class Browser:
     def draw(self, rows: list) -> None:
         width, height = shutil.get_terminal_size()
         who = f"Signed in as {self.account}"[: max(0, width - 15)]
-        gap = " " * max(2, width - 1 - len("DRIVE TUNNEL") - len(who))
-        head = [f"\033[1mDRIVE TUNNEL\033[0m{gap}\033[36m{who}\033[0m"]
+        news = f"  Version {self.update} is out: {RELEASES.removeprefix('https://')}" if self.update else ""
+        room = width - 1 - len("DRIVE TUNNEL") - 2 - len(who)
+        if len(news) > room:
+            news = f"  Version {self.update} is out"
+            news = news if len(news) <= room else ""
+        gap = " " * max(2, width - 1 - len("DRIVE TUNNEL") - len(news) - len(who))
+        head = [f"\033[1mDRIVE TUNNEL\033[0m{paint(news, 'yellow') if news else ''}{gap}\033[36m{who}\033[0m"]
         self.clicks = {}
         head.append(self.tab_bar())
         if self.organizing:
@@ -3628,6 +3649,48 @@ def upload_dropped(
     return "uploaded" if counts["uploaded"] else "skipped"
 
 
+def first_time() -> None:
+    """Ask for the connection file, so a new computer needs no commands."""
+    eprint("\033[1mWelcome to Drive Tunnel\033[0m\n")
+    eprint("To upload to Google Drive, you need the connection file from the person who set up")
+    eprint("Drive Tunnel. Its name usually starts with client_secret.\n")
+    while True:
+        text = input("Drag that file into this window, then press Enter.\nTo only organize folders for now, just press Enter. ")
+        if not text.strip():
+            return
+        if dropped_connection(text):
+            return
+
+
+def dropped_connection(text: str) -> bool:
+    """Save a connection file dragged into the window, or say what is wrong with it."""
+    try:
+        try:
+            paths = dropped_paths(text)
+        except (OSError, ValueError, RuntimeError):  # typed text that can't be a path
+            paths = []
+        if len(paths) != 1:
+            raise SystemExit("That isn't one file. Drag in only the connection file.")
+        connect(paths[0])
+    except SystemExit as exc:
+        eprint(tone(f"\n{exc}\n", "red"))
+        return False
+    eprint(tone("\nConnected. Once you're signed in, you can delete that file from this computer.\n", "green"))
+    return True
+
+
+def newer_version() -> str:
+    """The latest release on GitHub if it is newer than this one, or "". Sends nothing about you."""
+    url = "https://api.github.com/repos/bptn/drive-tunnel/releases/latest"
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "drive-tunnel"}), timeout=10) as reply:
+            latest = json.load(reply)["tag_name"].removeprefix("v")
+        numbers = [tuple(int(part) for part in version.split(".")) for version in (latest, VERSION)]
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError):
+        return ""  # offline, or no release yet: not worth interrupting anyone
+    return ".".join(map(str, numbers[0])) if numbers[0] > numbers[1] else ""
+
+
 def command_start(_args, ready: bool = False) -> None:
     """The full-screen view: no commands to remember."""
     try:
@@ -3638,22 +3701,33 @@ def command_start(_args, ready: bool = False) -> None:
     if not sys.stdin.isatty():
         raise SystemExit("The full-screen view needs a terminal window. Use the put or sync command instead.")
     lock = only_window()
-    organizing = False
-    if not load_json(TOKEN_PATH, {}).get("refresh_token"):
+    organizing, auth, account = False, None, "not signed in"
+    if load_json(TOKEN_PATH, {}).get("refresh_token"):
+        try:
+            auth = Auth()
+            account = signed_in_email(auth)
+            use_account(account)
+        except SignInEnded:
+            auth = None
+            eprint(tone("Google ended your last sign-in. Your uploads list is still here.\n", "yellow"))
+    if not auth:
         if "client_id" not in load_config():
-            # Organizing a disk does not need Google. Uploads stay closed until sign-in.
-            auth, account, organizing = None, "not signed in", True
-        else:
-            input("Sign in to continue. Press Enter to open your browser, or Ctrl-C to quit. ")
+            first_time()
+        organizing = "client_id" not in load_config()
+        if not organizing:
+            eprint("To only organize folders for now, type O and press Enter.")
+            eprint("If Google refuses the sign-in, ask for a new connection file and drag it in here.")
+            while text := input("Sign in to continue. Press Enter to open your browser, or Ctrl-C to quit. ").strip():
+                if text.upper() == "O":
+                    organizing = True
+                    break
+                dropped_connection(text)
+        if not organizing:  # organizing a disk does not need Google; uploads stay closed
             token = sign_in(load_client())
             keep_sign_in(token, account_of(token))
             auth = Auth()
             account = signed_in_email(auth)
             use_account(account)
-    else:
-        auth = Auth()
-        account = signed_in_email(auth)
-        use_account(account)
     keep_awake()
 
     fd = sys.stdin.fileno()
@@ -3665,6 +3739,8 @@ def command_start(_args, ready: bool = False) -> None:
     browser.ready = ready and not organizing
     browser.organizing = organizing
     browser.uploads_open = not organizing
+    if os.environ.get("DRIVE_TUNNEL_APP"):  # the installed app; a git copy is updated with git
+        threading.Thread(target=lambda: setattr(browser, "update", newer_version()), daemon=True).start()
     if organizing:
         browser.note = "Choose a folder to organize. Uploads need a sign-in."
     elif uploads.paused:
@@ -3844,7 +3920,7 @@ def main() -> None:
     args = build_parser().parse_args()
     try:
         args.func(args)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, EOFError):
         STOP.set()
         eprint(tone("\nStopped. Run the same command again to pick up where you left off.", "yellow"))
         raise SystemExit(1) from None

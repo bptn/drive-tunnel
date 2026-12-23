@@ -670,6 +670,120 @@ class FolderScreen(Base):
         self.assertTrue(any("\033[4mClick to choose what to do\033[24m" in line for line in frames))
 
 
+class NewComputer(Base):
+    CLIENT = b'{"installed": {"client_id": "c", "client_secret": "s"}}'
+
+    def answers(self, *typed):
+        self.d.secure_dir()
+        said = []
+        self.d.eprint = lambda text="", end="": said.append(text)
+        with mock.patch("builtins.input", side_effect=typed):
+            self.d.first_time()
+        return " ".join(said)
+
+    def test_a_dragged_connection_file_is_saved_and_kept(self):
+        path = self.file("my files/client_secret (1).json", self.CLIENT)
+        self.d.secure_dir()
+        self.d.save_json(self.d.CONFIG_PATH, {"account": "a@x.test"})
+        self.assertIn("Connected", self.answers(str(path).replace(" ", "\\ ").replace("(", "\\(").replace(")", "\\)") + " "))
+        self.assertEqual(self.d.load_config(), {"account": "a@x.test", "client_id": "c", "client_secret": "s"})
+        self.assertTrue(path.exists())
+        self.assertEqual(self.d.CONFIG_PATH.stat().st_mode & 0o777, 0o600)
+
+    def test_wrong_files_are_refused_and_asked_for_again(self):
+        good = self.file("good.json", self.CLIENT)
+        wrong = [self.file("list.json", b"[1]"), self.file("other.json", b'{"installed": "x"}'),
+                 self.file("web.json", self.CLIENT.replace(b"installed", b"web")), self.big, self.tmp,
+                 self.file("empty.json", b'{"client_id": "", "client_secret": "s"}'),
+                 self.file("null.json", b'{"client_id": "c", "client_secret": null}'),
+                 self.file("huge.json", self.CLIENT + b" " * 100_000)]
+        os.mkfifo(self.tmp / "pipe")
+        said = self.answers(*map(str, wrong), str(self.tmp / "pipe"), "~nobody-here/x", "file://[x", "/nowhere.json", f"{good} {self.big}", str(good))
+        self.assertEqual(said.count("isn't the right file"), 9)
+        self.assertEqual(said.count("isn't one file"), 4)
+        self.assertEqual(self.d.load_client()["client_id"], "c")
+
+    def test_a_refused_connection_can_be_replaced_at_the_sign_in(self):
+        self.d.secure_dir()
+        self.d.save_json(self.d.CONFIG_PATH, {"client_id": "old", "client_secret": "old"})
+        used = []
+        self.d.sign_in = lambda client: used.append(client["client_id"]) or sys.exit("stop here")
+        self.d.eprint = lambda *args, **more: None
+        with mock.patch("builtins.input", side_effect=["oops", str(self.file("new.json", self.CLIENT)), ""]), \
+                mock.patch("sys.stdin.isatty", return_value=True), self.assertRaises(SystemExit):
+            self.d.command_start(None)
+        self.assertEqual(used, ["c"])
+
+    def test_an_ended_sign_in_leads_back_to_the_sign_in_and_keeps_the_list(self):
+        d = self.d
+        d.secure_dir()
+        d.save_json(d.CONFIG_PATH, {"client_id": "c", "client_secret": "s", "account": "a@x.test"})
+        d.save_json(d.TOKEN_PATH, {"refresh_token": "old"})
+        d.save_json(d.APP_DIR / "queue.json", [self.queued(self.big)])
+        d.eprint = lambda *args, **more: None
+        asked = []
+        d.sign_in = lambda client: asked.append(1) or sys.exit("stop here")
+        for status, expected in ((503, []), (400, [1])):
+            d.post_form = lambda *args: (status, {}, b"{}")
+            with mock.patch("builtins.input", return_value=""), mock.patch("sys.stdin.isatty", return_value=True), \
+                    self.assertRaises(SystemExit):
+                d.command_start(None)
+            self.assertEqual(asked, expected)
+        self.assertEqual(len(d.load_json(d.APP_DIR / "queue.json", [])), 1)
+
+    def test_organizing_is_offered_until_the_sign_in_is_done(self):
+        d = self.d
+        d.secure_dir()
+        d.save_json(d.CONFIG_PATH, {"client_id": "c", "client_secret": "s"})
+        d.eprint = lambda *args, **more: None
+        d.sign_in = lambda client: self.fail("no sign-in was asked for")
+        opened = []
+        d.Browser.run = lambda browser: opened.append((browser.organizing, browser.uploads_open))
+        with mock.patch("builtins.input", side_effect=["o"]), mock.patch("sys.stdin") as stdin, \
+                mock.patch("termios.tcgetattr"), mock.patch("termios.tcsetattr"), mock.patch("tty.setcbreak"), \
+                mock.patch.object(d, "keep_awake"):
+            stdin.isatty.return_value, stdin.fileno.return_value = True, 0
+            d.command_start(None)
+        self.assertEqual(opened, [(True, False)])
+
+    def test_enter_alone_skips_and_saves_nothing(self):
+        self.answers("  ")
+        self.assertFalse(self.d.CONFIG_PATH.exists())
+
+
+class Updates(Base):
+    def latest(self, body):
+        reply = mock.MagicMock()
+        reply.__enter__.return_value.read.return_value = body
+        with mock.patch("urllib.request.urlopen", return_value=reply):
+            return self.d.newer_version()
+
+    def test_only_a_newer_version_is_mentioned(self):
+        self.d.VERSION = "1.9.0"
+        self.assertEqual(self.latest(b'{"tag_name": "v1.10.0"}'), "1.10.0")
+        for body in (b'{"tag_name": "v1.9.0"}', b'{"tag_name": "v1.8.9"}', b'{"tag_name": "beta"}',
+                     b'{"tag_name": null}', b"{}", b"[]", b"<html>"):
+            self.assertEqual(self.latest(body), "", body)
+
+    def test_no_internet_is_silent(self):
+        with mock.patch("urllib.request.urlopen", side_effect=OSError("offline")):
+            self.assertEqual(self.d.newer_version(), "")
+
+    def test_the_message_never_wraps_or_hides_the_account(self):
+        browser = self.d.Browser(None, "someone@x.test", None, self.d.Uploads(None))
+        browser.organizing, browser.update = True, "1.10.0"
+        frames = []
+        self.d.screen = lambda lines: frames.append(self.d.re.sub(r"\033\[[0-9;]*m", "", lines[0]))
+        for width in range(45, 140):
+            with mock.patch("shutil.get_terminal_size", return_value=os.terminal_size((width, 30))):
+                browser.draw([])
+            self.assertLess(len(frames[-1]), width)
+            self.assertTrue(frames[-1].endswith("Signed in as someone@x.test"))
+            self.assertEqual("is out" in frames[-1], width >= 65, width)
+        self.assertIn("Version 1.10.0 is out: github.com/bptn", frames[-1])
+        self.assertTrue(any(frame.count("is out") and "github" not in frame for frame in frames))
+
+
 class Tabs(Base):
     def test_the_screen_you_are_on_is_highlighted(self):
         d = self.d
