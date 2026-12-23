@@ -315,6 +315,23 @@ class SignedOut(Base):
         self.assertEqual(d.sent_last_day(), 7)
 
 
+    def test_a_full_disk_cannot_keep_the_window_signed_in(self):
+        d = self.d
+        d.revoke = lambda refresh: None
+        d.save_json(d.CONFIG_PATH, {"client_id": "c", "client_secret": "s", "account": "a@x.test"})
+        d.save_json(d.TOKEN_PATH, {"refresh_token": "r"})
+        uploads = d.Uploads(object())
+        uploads.items = [self.queued(self.big, status="paused")]
+        browser = d.Browser(uploads.auth, "a@x.test", mock.Mock(pending=[]), uploads)
+        browser.keyboard.next_action.return_value = ("key", "o")
+        d.screen, uploads.shared.sync = lambda lines: None, lambda leaving: None
+        with mock.patch.object(d, "save_json", side_effect=OSError("disk full")):
+            browser.account_menu()
+        self.assertTrue(browser.signed_out and not d.TOKEN_PATH.exists())
+        self.assertEqual((uploads.auth, browser.auth, uploads.items), (None, None, []))
+        self.assertIn("couldn't be cleared", browser.leftover)
+
+
 class Questions(Base):
     def test_a_paste_does_not_approve_a_replace(self):
         d = self.d
@@ -1335,9 +1352,19 @@ class SeveralComputers(Base):
         self.drive.files["f0"]["shared"] = True
         self.sync(mini)
         with mock.patch.object(d, "computer_id", return_value="Mini"):
-            self.assertTrue(mini.shared.discard())
+            self.assertEqual(mini.shared.discard(), (1, 0))
             self.assertEqual([file["trashed"] for file in self.drive.files.values()], [False, True])
-            self.assertFalse(mini.shared.discard())
+            self.assertEqual(mini.shared.discard(), (0, 0))
+
+    def test_only_the_saved_file_in_use_is_deleted(self):
+        d, mini = self.d, self.computer("Mini")
+        self.sync(mini)
+        self.drive.files["f0"]["shared"] = True
+        self.sync(mini)  # starts a private one
+        self.drive.files["f0"]["shared"] = False
+        with mock.patch.object(d, "computer_id", return_value="Mini"):
+            self.assertEqual(mini.shared.discard(), (1, 1))
+        self.assertEqual([file["trashed"] for file in self.drive.files.values()], [False, True])
 
     def test_turning_it_off_looks_through_every_page(self):
         d, mini, trashed = self.d, self.computer("Mini"), []
@@ -1350,7 +1377,7 @@ class SeveralComputers(Base):
             return {"files": [{"id": "mine", "appProperties": {"computer": d.computer_id()}}]}
 
         mini.shared.ask = ask
-        self.assertTrue(mini.shared.discard())
+        self.assertEqual(mini.shared.discard(), (1, 0))
         self.assertIn("/files/mine", trashed[0])
 
     def test_a_drop_or_quit_is_not_an_answer_about_sharing(self):

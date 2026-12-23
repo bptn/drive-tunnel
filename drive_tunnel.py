@@ -1575,6 +1575,7 @@ def sign_in(client: dict, pressed=None):
             return None
         if action == "again":
             webbrowser.open(url)
+            deadline = time.time() + 300
         server.handle_request()
     server.server_close()
     if server.oauth_error:
@@ -1648,16 +1649,21 @@ def share_once(leaving: bool = False) -> None:
         pass  # the next full-screen visit does it
 
 
-def sign_out() -> None:
+def sign_out() -> str:
+    """Forget this account. Returns what could not be cleared, or "". The sign-in itself always goes first."""
     refresh = load_json(TOKEN_PATH, {}).get("refresh_token")
     if refresh:
         revoke(refresh)
     with contextlib.suppress(OSError):  # a full disk must not keep anyone signed in
         record_sent(0, flush=True)  # the count belongs to this account, by a code that does not name it
     TOKEN_PATH.unlink(missing_ok=True)
-    forget_work()
-    with STATE_LOCK:
-        save_json(CONFIG_PATH, {key: value for key, value in load_config().items() if key != "account"})
+    try:
+        forget_work()
+        with STATE_LOCK:
+            save_json(CONFIG_PATH, {key: value for key, value in load_config().items() if key != "account"})
+    except OSError:  # cleared when the next person signs in, before they see anything
+        return "Some settings couldn't be cleared. Free up some space on this Mac, then open Drive Tunnel again."
+    return ""
 
 
 def command_auth(args) -> None:
@@ -1678,8 +1684,11 @@ def command_auth(args) -> None:
 def command_logout(_args) -> None:
     lock = only_window()  # an open window would write the queue back
     share_once(leaving=True)  # its other computers should not go on showing uploads this one forgets
-    sign_out()
+    problem = sign_out()
     lock.close()
+    if problem:
+        eprint(tone(f"You're signed out. {problem}", "yellow"))
+        return
     eprint(tone("You're signed out. Your uploads list and upload folder choice are cleared. Giving this computer to someone else? Also remove Drive Tunnel at https://myaccount.google.com/permissions", "green"))
 
 
@@ -2636,8 +2645,8 @@ class SharedList:
         self.show(list(others.values()))
         self.read_own = True  # last: from here on uploads may start, with the others' bytes counted
 
-    def discard(self) -> bool:
-        """Move this computer's own file to the Drive trash. False if there was none.
+    def discard(self) -> tuple:
+        """Move this computer's own file to the Drive trash: (how many were moved, how many older ones stay).
 
         One that the person has shared is no longer the list in use, and stays.
         """
@@ -2654,9 +2663,11 @@ class SharedList:
             page = reply.get("nextPageToken")
             if not page:
                 break
-        for file_id in found:
-            self.ask(f"{API}/files/{file_id}?fields=id", "PATCH", {"trashed": True})
-        return bool(found)
+        if not found:
+            return 0, 0
+        file_id = self.file_id if self.file_id in found else found[0]  # the one in use, and only that one
+        self.ask(f"{API}/files/{file_id}?fields=id", "PATCH", {"trashed": True})
+        return 1, len(found) - 1
 
     def show(self, others: list) -> None:
         now, sent, listed = time.time(), {}, []
@@ -2851,6 +2862,7 @@ class Browser:
         self.following = True  # the selection stays on what is uploading until the person moves it
         self.quit_asked = False
         self.signed_out = False
+        self.leftover = ""  # what signing out could not clear
         self.setup = False  # True on step 3 of the first start: choosing the upload folder
         self.welcome = False  # True once that is done, until the first upload is added
         self.update = ""  # a newer version, once GitHub has answered
@@ -3420,9 +3432,11 @@ class Browser:
         self.note = Toned("Off for this Mac. The saved file is still in your Google Drive.", "green")
         if delete:
             try:
-                found = self.uploads.shared.discard()
-                self.note = Toned("Off for this Mac. The saved file is in your Google Drive trash." if found else
-                                  "Off for this Mac. There was no saved file to delete.", "green")
+                moved, older = self.uploads.shared.discard()
+                text = "The saved file is in your Google Drive trash." if moved else "There was no saved file to delete."
+                if older:
+                    text += ' An older one is still there. To find it, search your Drive for "Drive Tunnel uploads".'
+                self.note = Toned(f"Off for this Mac. {text}", "green")
             except (SystemExit, OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError):
                 self.note = Toned('Off for this Mac, but the file couldn\'t be deleted. Look for "Drive Tunnel uploads" in your Google Drive.', "red")
 
@@ -3948,10 +3962,12 @@ class Browser:
             if value == "o":
                 screen([paint("Signing out...", "blue")])
                 uploads.shared.sync(leaving=True)
-                sign_out()
-                uploads.auth = None
-                uploads.clear()
-                self.signed_out = True
+                try:
+                    self.leftover = sign_out()
+                finally:  # whatever happens, this window is signed out too
+                    if not TOKEN_PATH.exists():
+                        uploads.auth, self.auth, self.signed_out = None, None, True
+                        uploads.clear()
                 return
             self.switch_account()
         finally:
@@ -4560,7 +4576,7 @@ def command_start(_args, ready: bool = False) -> None:
         SINK = None
         lock.close()
     if browser.signed_out:
-        eprint("You're signed out. Open Drive Tunnel again to sign back in.")
+        eprint(f"You're signed out. {browser.leftover or 'Open Drive Tunnel again to sign back in.'}")
 
 
 def command_selftest(_args) -> None:
