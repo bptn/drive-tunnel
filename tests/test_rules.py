@@ -1306,10 +1306,16 @@ class Mouse(Base):
         d = self.d
         d.load_config = lambda: {}
         browser = d.Browser(None, "a", None, d.Uploads(None))
-        browser.handle("click", "22;2", [])
+        browser.handle("click", "33;2", [])
         self.assertTrue(browser.ready)
-        browser.handle("click", "10;2", [])
+        browser.handle("click", "22;2", [])
         self.assertFalse(browser.ready)
+
+    def test_organize_is_the_first_tab(self):
+        self.d.load_config = lambda: {}
+        browser = self.d.Browser(None, "a", None, self.d.Uploads(None))
+        browser.tab_bar()
+        self.assertEqual([key for _start, _end, key in browser.tab_spans], ["organize", "folders", "queue"])
 
 
 class Outcome(Base):
@@ -1535,7 +1541,7 @@ class OrganizeScreen(Base):
     def test_organize_tab_is_a_click_and_uploads_stay_closed(self):
         browser = self.browser()
         browser.tab_bar()
-        start, end, key = browser.tab_spans[2]
+        start, end, key = browser.tab_spans[0]
         self.assertEqual(key, "organize")
         browser.organizing = False
         browser.handle("click", f"{start};2", [])

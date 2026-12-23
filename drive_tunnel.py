@@ -2840,9 +2840,9 @@ class Browser:
                         (f"{review} to review", "yellow") if review else ("", ""))
         queue_name = f"UPLOADS ({count}, {extra})" if extra else f"UPLOADS ({count})"
         specs = [
+            ("organize", "ORGANIZE", self.organizing),  # in the order the work is done
             ("folders", "FOLDERS", not self.ready and not self.organizing),
             ("queue", queue_name, self.ready),
-            ("organize", "ORGANIZE", self.organizing),
         ]
         visible = "Tabs:  "
         rendered = visible
