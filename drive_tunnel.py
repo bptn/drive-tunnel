@@ -325,7 +325,7 @@ def secure_dir() -> None:
 def client_from_file(path: Path) -> dict:
     try:
         raw = json.loads(path.read_text())
-        block = raw.get("installed") or raw.get("web") or raw
+        block = raw.get("installed") or raw  # a "web" client can't sign in from a computer
         return {"client_id": block["client_id"], "client_secret": block["client_secret"]}
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise SystemExit("That isn't the right file. Use the Desktop client JSON file from Google Cloud.") from exc
@@ -2448,8 +2448,10 @@ class Browser:
         width, height = shutil.get_terminal_size()
         who = f"Signed in as {self.account}"[: max(0, width - 15)]
         news = f"  Version {self.update} is out: {RELEASES.removeprefix('https://')}" if self.update else ""
-        if len("DRIVE TUNNEL") + len(news) + 2 + len(who) >= width:
-            news = f"  Version {self.update} is out" if news and width > 40 + len(who) else ""
+        room = width - 1 - len("DRIVE TUNNEL") - 2 - len(who)
+        if len(news) > room:
+            news = f"  Version {self.update} is out"
+            news = news if len(news) <= room else ""
         gap = " " * max(2, width - 1 - len("DRIVE TUNNEL") - len(news) - len(who))
         head = [f"\033[1mDRIVE TUNNEL\033[0m{paint(news, 'yellow') if news else ''}{gap}\033[36m{who}\033[0m"]
         self.clicks = {}
@@ -3645,16 +3647,22 @@ def first_time() -> None:
         text = input("Drag that file into this window, then press Enter.\nTo only organize folders for now, just press Enter. ")
         if not text.strip():
             return
-        paths = dropped_paths(text)
-        try:
-            if len(paths) != 1:
-                raise SystemExit("That isn't one file. Drag in only the connection file.")
-            connect(paths[0])
-        except SystemExit as exc:
-            eprint(tone(f"\n{exc}\n", "red"))
-            continue
-        eprint(tone("\nConnected. You can delete that file from this computer now.\n", "green"))
-        return
+        if dropped_connection(text):
+            return
+
+
+def dropped_connection(text: str) -> bool:
+    """Save a connection file dragged into the window, or say what is wrong with it."""
+    paths = dropped_paths(text)
+    try:
+        if len(paths) != 1:
+            raise SystemExit("That isn't one file. Drag in only the connection file.")
+        connect(paths[0])
+    except SystemExit as exc:
+        eprint(tone(f"\n{exc}\n", "red"))
+        return False
+    eprint(tone("\nConnected. Once you're signed in, you can delete that file from this computer.\n", "green"))
+    return True
 
 
 def newer_version() -> str:
@@ -3687,7 +3695,9 @@ def command_start(_args, ready: bool = False) -> None:
             # Organizing a disk does not need Google. Uploads stay closed until sign-in.
             auth, account, organizing = None, "not signed in", True
         else:
-            input("Sign in to continue. Press Enter to open your browser, or Ctrl-C to quit. ")
+            eprint("If Google refuses the sign-in, ask for a new connection file and drag it in here.")
+            while text := input("Sign in to continue. Press Enter to open your browser, or Ctrl-C to quit. ").strip():
+                dropped_connection(text)
             token = sign_in(load_client())
             keep_sign_in(token, account_of(token))
             auth = Auth()

@@ -692,11 +692,23 @@ class NewComputer(Base):
 
     def test_wrong_files_are_refused_and_asked_for_again(self):
         good = self.file("good.json", self.CLIENT)
-        wrong = [self.file("list.json", b"[1]"), self.file("other.json", b'{"installed": "x"}'), self.big, self.tmp]
+        wrong = [self.file("list.json", b"[1]"), self.file("other.json", b'{"installed": "x"}'),
+                 self.file("web.json", self.CLIENT.replace(b"installed", b"web")), self.big, self.tmp]
         said = self.answers(*map(str, wrong), "/nowhere.json", f"{good} {self.big}", str(good))
-        self.assertEqual(said.count("isn't the right file"), 4)
+        self.assertEqual(said.count("isn't the right file"), 5)
         self.assertEqual(said.count("isn't one file"), 2)
         self.assertEqual(self.d.load_client()["client_id"], "c")
+
+    def test_a_refused_connection_can_be_replaced_at_the_sign_in(self):
+        self.d.secure_dir()
+        self.d.save_json(self.d.CONFIG_PATH, {"client_id": "old", "client_secret": "old"})
+        used = []
+        self.d.sign_in = lambda client: used.append(client["client_id"]) or sys.exit("stop here")
+        self.d.eprint = lambda *args, **more: None
+        with mock.patch("builtins.input", side_effect=["oops", str(self.file("new.json", self.CLIENT)), ""]), \
+                mock.patch("sys.stdin.isatty", return_value=True), self.assertRaises(SystemExit):
+            self.d.command_start(None)
+        self.assertEqual(used, ["c"])
 
     def test_enter_alone_skips_and_saves_nothing(self):
         self.answers("  ")
@@ -731,6 +743,7 @@ class Updates(Base):
                 browser.draw([])
             self.assertLess(len(frames[-1]), width)
             self.assertTrue(frames[-1].endswith("Signed in as someone@x.test"))
+            self.assertEqual("is out" in frames[-1], width >= 65, width)
         self.assertIn("Version 1.10.0 is out: github.com/bptn", frames[-1])
         self.assertTrue(any(frame.count("is out") and "github" not in frame for frame in frames))
 
