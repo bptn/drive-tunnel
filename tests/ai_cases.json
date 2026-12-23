@@ -2971,7 +2971,7 @@
   {
     "id": "p079",
     "answer": null,
-    "reason": "The folder name gives an order or uses a word that also means a thing, and the files do not name a kind.",
+    "reason": "The folder name is only an emoji, and the one file is a camera number.",
     "files": [
       "PANA4501.mov"
     ],
@@ -3189,7 +3189,7 @@
     ],
     "input": {
       "id": "p085",
-      "folder": "print Photos",
+      "folder": "print Panel",
       "above": [
         "Northstar_2025_Baycity"
       ],
@@ -3501,7 +3501,7 @@
       "files": {
         "total": 10000,
         "types": {
-          ".mov": 8
+          ".mov": 10000
         },
         "samples": [
           "PANA0001.mov",

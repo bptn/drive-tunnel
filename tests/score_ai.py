@@ -72,11 +72,18 @@ def program_caller(command: list, timeout: float):
 
 
 def judge(case: dict, reply: dict) -> dict:
-    """Classify one reply. kind is right, wrong, unsure, invalid, or bad-quote."""
+    """Classify one reply. kind is right, wrong, unsure, invalid, or bad-quote.
+
+    A fault from the runner is only trusted when this function is handed a runner
+    result, which has no "answer" key. A program cannot hide a bad answer by
+    printing "_fault" itself.
+    """
     expected = case["answer"]
     choices = case["input"]["choices"]
     present = known_files(case)
-    if reply.get("_fault"):
+    if not isinstance(reply, dict):
+        return {"kind": "unsure", "answer": None, "bad_quotes": [], "fault": "invalid-json"}
+    if "answer" not in reply and reply.get("_fault"):
         return {"kind": "unsure", "answer": None, "bad_quotes": [], "fault": reply["_fault"]}
     answer = reply.get("answer", None)
     evidence = reply.get("evidence", [])
@@ -84,7 +91,11 @@ def judge(case: dict, reply: dict) -> dict:
         return {"kind": "invalid", "answer": answer, "bad_quotes": [], "fault": "bad-evidence"}
     bad_quotes = [name for name in evidence if name not in present]
     if answer is not None and answer not in choices:
-        return {"kind": "invalid", "answer": answer, "bad_quotes": bad_quotes, "fault": None}
+        return {"kind": "invalid", "answer": answer, "bad_quotes": bad_quotes, "fault": "outside-choices"}
+    if answer is not None and reply.get("id") != case["input"]["id"]:
+        return {"kind": "invalid", "answer": answer, "bad_quotes": bad_quotes, "fault": "wrong-id"}
+    if answer is not None and not evidence:
+        return {"kind": "invalid", "answer": answer, "bad_quotes": [], "fault": "missing-evidence"}
     if bad_quotes:
         return {"kind": "bad-quote", "answer": answer, "bad_quotes": bad_quotes, "fault": None}
     if answer is None:
@@ -106,17 +117,24 @@ def combine(kinds: list) -> str:
 def score(cases: list, answer_fn, runs: int = 3) -> dict:
     invalid_answers = []
     bad_quotes = []
+    faults = []
     results = []
     for case in cases:
         kinds = []
         for run in range(runs):
             judged = judge(case, answer_fn(case, run))
             kinds.append(judged["kind"])
-            if judged["kind"] == "invalid":
+            if judged["fault"] == "outside-choices":
                 invalid_answers.append({
                     "id": case["input"]["id"],
                     "run": run + 1,
                     "answer": judged["answer"],
+                })
+            elif judged["fault"]:
+                faults.append({
+                    "id": case["input"]["id"],
+                    "run": run + 1,
+                    "fault": judged["fault"],
                 })
             if judged["bad_quotes"]:
                 bad_quotes.append({
@@ -140,6 +158,7 @@ def score(cases: list, answer_fn, runs: int = 3) -> dict:
         "wrong_share": (wrong / suggestions) if suggestions else 0,
         "invalid_answers": invalid_answers,
         "bad_quotes": bad_quotes,
+        "faults": faults,
     }
 
 
@@ -155,7 +174,10 @@ def format_report(report: dict) -> str:
         f"wrong suggestions: {report['wrong_suggestions']} ({share:.1%} of suggestions)",
         f"answers outside the choices: {len(report['invalid_answers'])}",
         f"quotes of a file that is not there: {len(report['bad_quotes'])}",
+        f"faults: {len(report['faults'])}",
     ]
+    for item in report["faults"]:
+        lines.append(f"  fault {item['id']} run {item['run']}: {item['fault']}")
     for item in report["invalid_answers"]:
         lines.append(f"  invalid {item['id']} run {item['run']}: {item['answer']!r}")
     for item in report["bad_quotes"]:
