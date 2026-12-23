@@ -324,7 +324,7 @@ def secure_dir() -> None:
 
 def client_from_file(path: Path) -> dict:
     try:
-        if path.stat().st_size > 100_000:  # a video dropped by mistake
+        if not path.is_file() or path.stat().st_size > 100_000:  # a video dropped by mistake
             raise ValueError
         raw = json.loads(path.read_text())
         block = raw.get("installed") or raw  # a "web" client can't sign in from a computer
@@ -438,6 +438,10 @@ def signed_in_email(auth) -> str:
     return email
 
 
+class SignInEnded(SystemExit):
+    """Google no longer accepts the saved sign-in. Only signing in again helps."""
+
+
 class Auth:
     def __init__(self):
         secure_dir()
@@ -464,8 +468,10 @@ class Auth:
             },
         )
         data = json.loads(payload.decode() or "{}")
+        if status in (400, 401):
+            raise SignInEnded("Google ended your sign-in. Close Drive Tunnel and open it again to sign back in.")
         if status != 200:
-            raise SystemExit("Your sign-in no longer works. To sign in again, run: python3 drive_tunnel.py auth")
+            raise SystemExit(f"Google couldn't renew your sign-in just now ({status}). Try again in a few minutes.")
         self.token["access_token"] = data["access_token"]
         self.token["expiry"] = time.time() + int(data.get("expires_in", 3600))
         save_json(TOKEN_PATH, self.token)
@@ -3658,8 +3664,11 @@ def first_time() -> None:
 
 def dropped_connection(text: str) -> bool:
     """Save a connection file dragged into the window, or say what is wrong with it."""
-    paths = dropped_paths(text)
     try:
+        try:
+            paths = dropped_paths(text)
+        except (OSError, ValueError, RuntimeError):  # typed text that can't be a path
+            paths = []
         if len(paths) != 1:
             raise SystemExit("That isn't one file. Drag in only the connection file.")
         connect(paths[0])
@@ -3692,8 +3701,16 @@ def command_start(_args, ready: bool = False) -> None:
     if not sys.stdin.isatty():
         raise SystemExit("The full-screen view needs a terminal window. Use the put or sync command instead.")
     lock = only_window()
-    organizing = False
-    if not load_json(TOKEN_PATH, {}).get("refresh_token"):
+    organizing, auth, account = False, None, "not signed in"
+    if load_json(TOKEN_PATH, {}).get("refresh_token"):
+        try:
+            auth = Auth()
+            account = signed_in_email(auth)
+            use_account(account)
+        except SignInEnded:
+            auth = None
+            eprint(tone("Google ended your last sign-in. Your uploads list is still here.\n", "yellow"))
+    if not auth:
         if "client_id" not in load_config():
             first_time()
         organizing = "client_id" not in load_config()
@@ -3705,19 +3722,12 @@ def command_start(_args, ready: bool = False) -> None:
                     organizing = True
                     break
                 dropped_connection(text)
-        if organizing:
-            # Organizing a disk does not need Google. Uploads stay closed until sign-in.
-            auth, account = None, "not signed in"
-        else:
+        if not organizing:  # organizing a disk does not need Google; uploads stay closed
             token = sign_in(load_client())
             keep_sign_in(token, account_of(token))
             auth = Auth()
             account = signed_in_email(auth)
             use_account(account)
-    else:
-        auth = Auth()
-        account = signed_in_email(auth)
-        use_account(account)
     keep_awake()
 
     fd = sys.stdin.fileno()

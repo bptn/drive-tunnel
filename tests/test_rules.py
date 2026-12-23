@@ -697,9 +697,10 @@ class NewComputer(Base):
                  self.file("empty.json", b'{"client_id": "", "client_secret": "s"}'),
                  self.file("null.json", b'{"client_id": "c", "client_secret": null}'),
                  self.file("huge.json", self.CLIENT + b" " * 100_000)]
-        said = self.answers(*map(str, wrong), "/nowhere.json", f"{good} {self.big}", str(good))
-        self.assertEqual(said.count("isn't the right file"), 8)
-        self.assertEqual(said.count("isn't one file"), 2)
+        os.mkfifo(self.tmp / "pipe")
+        said = self.answers(*map(str, wrong), str(self.tmp / "pipe"), "~nobody-here/x", "file://[x", "/nowhere.json", f"{good} {self.big}", str(good))
+        self.assertEqual(said.count("isn't the right file"), 9)
+        self.assertEqual(said.count("isn't one file"), 4)
         self.assertEqual(self.d.load_client()["client_id"], "c")
 
     def test_a_refused_connection_can_be_replaced_at_the_sign_in(self):
@@ -712,6 +713,23 @@ class NewComputer(Base):
                 mock.patch("sys.stdin.isatty", return_value=True), self.assertRaises(SystemExit):
             self.d.command_start(None)
         self.assertEqual(used, ["c"])
+
+    def test_an_ended_sign_in_leads_back_to_the_sign_in_and_keeps_the_list(self):
+        d = self.d
+        d.secure_dir()
+        d.save_json(d.CONFIG_PATH, {"client_id": "c", "client_secret": "s", "account": "a@x.test"})
+        d.save_json(d.TOKEN_PATH, {"refresh_token": "old"})
+        d.save_json(d.APP_DIR / "queue.json", [self.queued(self.big)])
+        d.eprint = lambda *args, **more: None
+        asked = []
+        d.sign_in = lambda client: asked.append(1) or sys.exit("stop here")
+        for status, expected in ((503, []), (400, [1])):
+            d.post_form = lambda *args: (status, {}, b"{}")
+            with mock.patch("builtins.input", return_value=""), mock.patch("sys.stdin.isatty", return_value=True), \
+                    self.assertRaises(SystemExit):
+                d.command_start(None)
+            self.assertEqual(asked, expected)
+        self.assertEqual(len(d.load_json(d.APP_DIR / "queue.json", [])), 1)
 
     def test_organizing_is_offered_until_the_sign_in_is_done(self):
         d = self.d
