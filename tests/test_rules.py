@@ -918,6 +918,48 @@ class OrganizeScreen(Base):
         self.assertTrue(browser.organizing)
         self.assertFalse(browser.ready)
 
+    def test_folders_are_chosen_with_the_arrow_keys(self):
+        self.rules()
+        disk = self.event()
+        self.d.connected_disks = lambda: [disk]
+        self.d.screen = lambda lines: None
+        real = Path.home
+        self.d.Path.home = staticmethod(lambda: self.tmp / "nobody")
+        self.addCleanup(setattr, self.d.Path, "home", real)
+        browser = self.browser()
+        browser.handle("key", "\n", [])  # into the drive
+        self.assertEqual((browser.trail, browser.plan), ([disk], None))
+        browser.handle("key", "DOWN", [])
+        browser.handle("key", "RIGHT", [])  # into the folder inside it
+        self.assertEqual(browser.trail[-1].parent, disk)
+        browser.handle("key", "LEFT", [])
+        self.assertEqual((browser.trail, browser.cursor), ([disk], 1))
+        browser.handle("key", "UP", [])
+        browser.handle("key", "\n", [])  # organize this folder
+        self.assertEqual(browser.disk, disk)
+        browser.handle("key", "ESC", [])
+        self.assertEqual((browser.disk, browser.trail), (None, [disk]))
+
+    def test_it_says_when_it_is_working_and_when_it_is_done(self):
+        self.rules()
+        disk = self.event()
+        self.d.connected_disks = lambda: []
+        frames = []
+        self.d.screen = lambda lines: frames.append("\n".join(lines))
+        browser = self.browser()
+        browser.keyboard = type("Keys", (), {"discard_keys": lambda self: None})()
+        browser.yes_no = lambda title: True
+        browser.use_disk(disk)
+        for act, during, after in ((browser.organize_apply, "Renaming 1 folder", "Done. Renamed 1 folder"),
+                                   (browser.organize_undo, "Putting the old names back", "Done. The old names are back")):
+            frames.clear()
+            act()
+            self.assertIn(during, frames[0])
+            browser.handle("key", "DOWN", [])  # a later key press must not wipe the result
+            browser.draw([])
+            self.assertIn(after, frames[-1])
+            self.assertNotIn("Word list", frames[-1])
+
     def test_tab_goes_round_all_three_screens(self):
         browser, seen = self.browser(), []
         browser.organizing, browser.uploads_open = False, True
@@ -989,8 +1031,10 @@ class OrganizeScreen(Base):
         browser.organizing = True
         browser.uploads_open = False
         browser.draw([])
-        row = next(number for number, line in enumerate(frames[-1], 1) if "SSD" in line)
-        browser.handle("click", f"2;{row}", [])
+        for words in ("SSD", "Organize this folder"):
+            row = next(number for number, line in enumerate(frames[-1], 1) if words in line)
+            browser.handle("click", f"4;{row}", [])
+            browser.draw([])
         self.assertTrue(any(item["action"] == "rename" for item in browser.plan["changes"]))
         browser.draw([])
         row = next(number for number, line in enumerate(frames[-1], 1) if "Rename these folders" in line)
