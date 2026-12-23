@@ -50,6 +50,14 @@ class Zip(unittest.TestCase):
             self.assertEqual(archive.namelist(), ["clip.MOV"])
             self.assertEqual(archive.read("clip.MOV"), clip.read_bytes())
         self.assertEqual(compress.measure(self.folder / "DCIM/clip.MOV.zip")[0], "is already a zip")
+        (self.disk / "half.zip.partial").write_bytes(b"half")
+        self.assertEqual(compress.measure(self.disk / "half.zip.partial")[0], "is an unfinished zip")
+
+    def test_a_folder_size_is_what_a_zip_of_it_would_hold(self):
+        self.assertEqual(compress.folder_size(self.folder), 9_000_005)
+        self.assertEqual(compress.folder_size(self.folder), compress.measure(self.folder)[1])
+        self.assertIsNone(compress.folder_size(self.folder, lambda: True))
+        self.assertIsNone(compress.folder_size(self.disk / "gone"))
 
     def test_nothing_already_there_is_touched(self):
         for name in ("Northstar_2024_Baycity.zip", "Northstar_2024_Baycity.zip.partial"):

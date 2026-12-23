@@ -23,6 +23,8 @@ If this computer has no Google sign-in, Drive Tunnel opens on Organize. Uploads 
 
 ## Compress
 
+The list shows the size of each folder and file. Folder sizes are worked out in the background, so `…` means it is still measuring.
+
 To compress one thing, highlight any folder or file in the list, press `C`, then **Yes**. To see what is inside a drive, open it first; a whole drive is never compressed.
 
 To compress every event folder, organize the drive, then press `C` or click **Compress into zip files**, then **Yes**. Each event folder gets one zip beside it with the same name. If you chose an event folder itself, that folder gets the zip.
