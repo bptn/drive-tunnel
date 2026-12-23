@@ -112,11 +112,11 @@ def _plain(text: str) -> str:
     return text.casefold()
 
 
-def _tokens(filename: str) -> list:
-    stem = Path(filename).stem
+def _words(text: str) -> list:
+    """Words in any text. This does not treat a dot as a file extension."""
     cleaned = []
     word = []
-    for ch in _plain(stem):
+    for ch in _plain(text):
         if ch.isalpha():
             word.append(ch)
         elif word:
@@ -125,6 +125,28 @@ def _tokens(filename: str) -> list:
     if word:
         cleaned.append("".join(word))
     return cleaned
+
+
+def _tokens(filename: str) -> list:
+    return _words(Path(filename).stem)
+
+
+def _link_words() -> set:
+    words = set()
+    for _kind, _extensions, phrases in LINKS:
+        for phrase in phrases:
+            for word in phrase.split():
+                words.add(word)
+                words.add(word + "s")
+    for block in PANEL_BLOCK:
+        words.add(block)
+        words.add(block + "s")
+        words.add(block + "es")
+    words.update(CAMERA_PREFIXES)
+    return words
+
+
+LINK_WORDS = _link_words()
 
 
 def _raw_words(filename: str) -> list:
@@ -162,8 +184,16 @@ def _match_at(tokens: list, phrase: str) -> int:
     return -1
 
 
+def _hardware(token: str) -> bool:
+    if token in PANEL_BLOCK:
+        return True
+    if token.endswith("es") and token[:-2] in PANEL_BLOCK:
+        return True
+    return token.endswith("s") and token[:-1] in PANEL_BLOCK
+
+
 def _blocked(kind: str, tokens: list) -> bool:
-    return kind == "Panel" and any(token in PANEL_BLOCK for token in tokens)
+    return kind == "Panel" and any(_hardware(token) for token in tokens)
 
 
 def _camera(filename: str) -> bool:
@@ -202,8 +232,7 @@ def matched_words(filename: str, kind: str) -> list:
                 continue
             found.append(phrase)
         if kind == "Panel" and not found and tokens[0] in {"panel", "panels"}:
-            if not any(token in MILD_ORDERS for token in tokens[:1]):
-                found.append("panel")
+            found.append("panel")
     return found
 
 
@@ -219,11 +248,13 @@ def kinds_in(filename: str, choices: list) -> list:
         broll_words = set(matched_words(filename, "BRoll"))
         if broll_words and broll_words <= {"audience", "crowd"}:
             found = [kind for kind in found if kind != "BRoll"]
+    if any(token in MILD_ORDERS for token in tokens):
+        return found
     known = {kind for kind, _ext, _phrases in LINKS}
     for choice in choices:
         if choice in known or choice in found:
             continue
-        if _plain(choice) in tokens and _plain(choice) not in STOP:
+        if _plain(choice) in tokens and _plain(choice) not in STOP and _plain(choice) not in LINK_WORDS:
             found.append(choice)
     return found
 
@@ -235,16 +266,21 @@ def _inferred(names: list, context: str = "") -> str | None:
     left alone, because it may be a person, company or event. So is a word already
     written on the folder or a folder above it.
     """
-    banned = set(_tokens(context))
+    banned = set(_words(context))
     known = {kind.casefold() for kind, _ext, _phrases in LINKS}
     counts: dict = {}
     for name in names:
         tokens = _tokens(name)
-        if _poisoned(tokens) or _camera(name) or kinds_in(name, [kind for kind, _e, _p in LINKS]):
+        if (
+            _poisoned(tokens)
+            or any(token in MILD_ORDERS for token in tokens)
+            or _camera(name)
+            or kinds_in(name, [kind for kind, _e, _p in LINKS])
+        ):
             continue
         raw = {_plain(word): word for word in _raw_words(name)}
         for token in set(tokens):
-            if len(token) < 4 or token in STOP or token in banned or token in known:
+            if len(token) < 4 or token in STOP or token in banned or token in known or token in LINK_WORDS:
                 continue
             original = raw.get(token, token)
             if original[:1].isupper():
@@ -348,23 +384,23 @@ def summarize(folder: Path, id: str = "1", above: list | None = None) -> dict:
 
 def _fit(payload: dict) -> dict:
     """Keep the summary under SUMMARY_LIMIT, even with thousands of extensions."""
-    while len(payload["files"]["samples"]) > 1 and len(json.dumps(payload, ensure_ascii=False)) > SUMMARY_LIMIT:
-        payload["files"]["samples"].pop()
-    if len(json.dumps(payload, ensure_ascii=False)) <= SUMMARY_LIMIT:
-        return payload
-    types = payload["files"]["types"]
-    ranked = sorted(types, key=lambda key: types[key], reverse=True)
-    kept = {}
-    other = 0
-    for index, key in enumerate(ranked):
-        if index < 8:
-            kept[key] = types[key]
-        else:
-            other += types[key]
-    if other:
-        kept["(other)"] = kept.get("(other)", 0) + other
-    payload["files"]["types"] = kept
-    while payload["files"]["samples"] and len(json.dumps(payload, ensure_ascii=False)) > SUMMARY_LIMIT:
+    def too_big():
+        return len(json.dumps(payload, ensure_ascii=False)) > SUMMARY_LIMIT
+
+    if too_big() and len(payload["files"]["types"]) > 8:
+        types = payload["files"]["types"]
+        ranked = sorted(types, key=lambda key: types[key], reverse=True)
+        kept = {}
+        other = 0
+        for index, key in enumerate(ranked):
+            if index < 8:
+                kept[key] = types[key]
+            else:
+                other += types[key]
+        if other:
+            kept["(other)"] = kept.get("(other)", 0) + other
+        payload["files"]["types"] = kept
+    while len(payload["files"]["samples"]) > 1 and too_big():
         payload["files"]["samples"].pop()
     return payload
 
@@ -465,14 +501,15 @@ def _distance(left: str, right: str) -> int:
 
 def spelling(folder_name: str) -> dict:
     """Suggest a close content word. A likely name is asked about, not changed."""
-    if _poisoned(_tokens(folder_name)):
+    folder_words = _words(folder_name)
+    if any(word in STRONG_ORDERS or word in MILD_ORDERS for word in folder_words):
         return {"fixes": [], "ask": []}
     fixes = []
     ask = []
     raw_words = []
     word = []
     for ch in folder_name:
-        if ch.isalpha() or unicodedata.combining(unicodedata.normalize("NFKD", ch)):
+        if ch.isalpha():
             word.append(ch)
         elif word:
             raw_words.append("".join(word))
@@ -488,8 +525,9 @@ def spelling(folder_name: str) -> dict:
         best = min(labels, key=lambda item: (_distance(plain, item[1]), -len(item[1])))
         distance = _distance(plain, best[1])
         titled = raw[:1].isupper() and any(ch.islower() for ch in raw[1:])
-        # A capital word is asked about, unless it is a long one-letter typo.
-        if titled and not (distance <= 1 and len(plain) >= 8):
+        shouted = raw.isupper() and len(plain) < 8
+        # A name is asked about, unless it is a long one-letter typo.
+        if (titled or shouted) and not (distance <= 1 and len(plain) >= 8):
             if raw not in ask:
                 ask.append(raw)
             continue
