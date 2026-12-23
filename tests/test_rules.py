@@ -1552,7 +1552,7 @@ class OrganizeScreen(Base):
         browser = self.browser()
         browser.keyboard = type("Keys", (), {
             "discard_keys": lambda self: None, "idle": idle, "next": lambda self: event})()
-        browser.yes_no = lambda title: True
+        browser.yes_no = lambda title, more=(): True
         browser.use_disk(disk)
         return browser, disk, frames
 
@@ -1598,6 +1598,161 @@ class OrganizeScreen(Base):
         browser.trail, browser.cursor = [], 0
         browser.compress_highlighted()
         self.assertIn("Open a drive", browser.note)
+
+    def test_s_organizes_the_highlighted_folder_and_everything_below(self):
+        self.rules()
+        disk = self.event()
+        first = disk / "Northstar 2024 Baycity footage"
+        (first / "day1 cameraone video").mkdir()
+        (first / "day1 cameraone video" / "a.mov").write_bytes(b"a")
+        second = disk / "Northstar 2023 Baycity footage"
+        (second / "day1 video").mkdir(parents=True)
+        (disk / "DiskSpeedTestTemp1").write_bytes(b"x")
+        browser, frames = self.browser(), []
+        browser.keyboard = mock.Mock()
+        self.d.screen = lambda lines: frames.append("\n".join(lines))
+        browser.trail = [disk]
+        browser.draw([])
+        self.assertIn("organize this folder", frames[-1])
+        browser.cursor = [row[1] for row in browser.listing()].index(first)
+        browser.handle("key", "S", [])
+        browser.draw([])
+        self.assertIn("and everything inside it", frames[-1])
+        self.assertNotIn("2023", frames[-1])
+        self.assertNotIn("SpeedTest", frames[-1])
+        before = sorted(path.relative_to(disk) for path in disk.rglob("*"))
+        browser.yes_no = lambda title, more=(): False
+        browser.organize_apply()
+        self.assertEqual(sorted(path.relative_to(disk) for path in disk.rglob("*")), before)
+        asked = []
+        browser.yes_no = lambda title, more=(): asked.append(" ".join([title, *more])) or True
+        browser.uploads.items = [self.queued(second / "day1 video", status="paused")]  # beside it: not in the way
+        browser.organize_apply()
+        self.assertIn("in Northstar 2024 Baycity footage?", asked[-1])
+        renamed = [path for path in disk.iterdir() if path.name.startswith("Northstar_2024_Baycity") and path.is_dir()]
+        self.assertEqual(len(renamed), 1)
+        self.assertTrue(any(path.name.startswith("Northstar_2024") for path in renamed[0].iterdir() if path.is_dir()))
+        self.assertTrue(second.is_dir() and (second / "day1 video").is_dir() and not second.is_symlink())
+        self.assertFalse(any("Drive_README" in path.name for path in disk.iterdir()), "only a whole drive gets a list")
+        browser.draw([])
+        self.assertIn("Done. Renamed", frames[-1])
+        self.assertIn(f"Nothing to rename in {renamed[0].name}", frames[-1])
+        browser.uploads.items = []
+        browser.organize_undo()
+        self.assertIn("the last round, 2 changes: ", asked[-1])
+        self.assertIn("->  Northstar 2024 Baycity footage", asked[-1])
+        self.assertEqual(sorted(path.relative_to(disk) for path in disk.rglob("*")), before)
+        self.assertEqual(browser.only[0], first.name)
+        browser.back()
+        self.assertEqual((browser.only, browser.trail), ((), [disk]))
+
+    def chosen(self, disk, name):
+        browser = self.browser()
+        browser.keyboard, browser.trail = mock.Mock(), [disk]
+        browser.yes_no = lambda title, more=(): True
+        self.d.screen = lambda lines: None
+        browser.draw([])
+        browser.cursor = [row[1].name for row in browser.listing()].index(name)
+        browser.handle("key", "s", [])
+        return browser
+
+    def test_s_stays_with_what_was_chosen(self):
+        self.rules()
+        disk = self.event()
+        event = "Northstar 2024 Baycity footage"
+        for name in ("logo", "Shared_MultiEvent_PromotionalAssets"):
+            (disk / name).mkdir()
+        (disk / "logo" / "a.mp4").write_bytes(b"a")
+        (disk / "Shared_MultiEvent_PromotionalAssets" / "DiskSpeedTestTemp1").write_bytes(b"x")
+        browser = self.chosen(disk, "logo")
+        waiting = self.queued(disk / "Shared_MultiEvent_PromotionalAssets", status="paused")
+        browser.uploads.items = [waiting]
+        browser.organize_apply()  # it would add files to an upload that was already approved
+        self.assertIn("not finished", browser.note)
+        self.assertTrue((disk / "logo" / "a.mp4").is_file())
+        browser.uploads.items = []
+        browser.organize_apply()  # it moves away, so nothing is left to plan
+        self.assertEqual((browser.plan["changes"], browser.only[0]), ([], "logo"))
+        self.assertIn("Done.", browser.result[0])
+        browser.draw([])
+        browser.organize_undo()
+        self.assertTrue((disk / "logo" / "a.mp4").is_file() and not (disk / "logo").is_symlink())
+        self.assertEqual([item["path"] for item in browser.plan["changes"]], ["logo"])
+        browser.organize_apply()
+        self.assertTrue((disk / "Shared_MultiEvent_PromotionalAssets/Shared_PromotionalAssets_Logos/a.mp4").is_file())
+        browser = self.chosen(disk, event)
+        self.assertEqual(browser.zippable(), [disk / event])
+        browser.import_rules_file(self.file("rules.json", self.d.json.dumps(self.d.load_organize_rules()).encode()))
+        self.assertEqual(browser.only[0], event)
+        (disk / event / "day1").mkdir()
+        self.assertEqual(self.chosen(disk / event, "day1").zippable(), [], "part of an event is not the event")
+
+    def test_s_minds_only_its_own_clips(self):
+        self.rules()
+        disk = self.event()
+        event = "Northstar 2024 Baycity footage"
+        browser = self.chosen(disk, event)
+        self.file("SSD/still copying/new.mov", b"n")
+        browser.organize_apply()
+        self.assertIn("Done.", browser.result[0])
+        browser.organize_undo()
+        browser = self.chosen(disk, event)
+        self.file(f"SSD/{event}/new.mov", b"n")
+        browser.organize_apply()
+        self.assertIn("count changed", browser.note)
+        self.assertTrue((disk / event).is_dir() and not (disk / event).is_symlink())
+
+    def test_s_before_the_word_list_keeps_the_choice(self):
+        disk = self.event()
+        (disk / "Northstar 2023 Baycity footage").mkdir()
+        browser = self.chosen(disk, "Northstar 2024 Baycity footage")
+        self.assertIsNone(browser.plan)
+        self.rules()
+        browser.import_rules_file(self.file("rules.json", self.d.json.dumps(self.d.load_organize_rules()).encode()))
+        self.assertEqual({item["path"].split("/")[0] for item in browser.plan["changes"]}, {"Northstar 2024 Baycity footage"})
+
+    def test_s_leaves_the_folders_inside_a_template_alone(self):
+        self.rules()
+        disk = self.event()
+        self.file("SSD/Title template/inside/DiskSpeedTestTemp1", b"x")
+        self.assertFalse([item for item in self.chosen(disk, "Title template").plan["changes"] if "inside" in item["path"]])
+
+    def test_undo_names_cannot_move_the_yes(self):
+        self.rules()
+        disk = self.event()
+        (disk / "Northstar 2024 Baycity footage").rename(disk / "Northstar 2024\nBaycity footage")
+        browser = self.chosen(disk, "Northstar 2024\nBaycity footage")
+        browser.organize_apply()
+        asked = []
+        browser.yes_no = lambda title, more=(): asked.extend(more)
+        browser.organize_undo()
+        self.assertGreater(len(asked), 1)
+        self.assertNotIn("\n", "".join(asked))
+
+    def test_s_on_other_rows(self):
+        self.rules()
+        disk = self.event()
+        (disk / "zz clip.mov").write_bytes(b"x")
+        browser = self.browser()
+        browser.keyboard = mock.Mock()
+        self.d.screen = lambda lines: None
+        browser.trail, browser.cursor = [disk], 0
+        browser.handle("key", "s", [])  # the top row is all of them
+        self.assertEqual((browser.disk, browser.only), (disk, ()))
+        browser.back()
+        browser.cursor = 2
+        browser.handle("key", "s", [])
+        self.assertIn("That is a file", browser.note)
+        self.assertIsNone(browser.plan)
+
+    def test_s_notices_a_clash_with_a_folder_beside_it(self):
+        self.rules()
+        disk = self.event()
+        twin = disk / "Northstar-2024-Baycity-footage"
+        twin.mkdir()
+        (twin / "b.MOV").write_bytes(b"b")
+        plan = self.d.organize.build_plan(disk, self.d.load_organize_rules(), twin.name)
+        self.assertEqual([(item["path"], item["action"]) for item in plan["changes"]], [(twin.name, "needs-decision")])
 
     def listed(self):
         browser, disk, frames = self.zipping()
@@ -1664,7 +1819,7 @@ class OrganizeScreen(Base):
         browser.organize_zip()
         self.assertIn("stopped", browser.result[1])
         self.assertEqual(list(disk.glob("*.zip*")), [])
-        browser.yes_no = lambda title: False
+        browser.yes_no = lambda title, more=(): False
         browser.organize_zip()
         self.assertIn("Nothing was compressed", browser.note)
 
@@ -1698,7 +1853,7 @@ class OrganizeScreen(Base):
         self.d.screen = lambda lines: frames.append("\n".join(lines))
         browser = self.browser()
         browser.keyboard = type("Keys", (), {"discard_keys": lambda self: None})()
-        browser.yes_no = lambda title: True
+        browser.yes_no = lambda title, more=(): True
         browser.use_disk(disk)
         for act, during, after in ((browser.organize_apply, "Renaming 1 folder", "Done. Renamed 1 folder"),
                                    (browser.organize_undo, "Putting the old names back", "Done. The old names are back")):
@@ -1718,7 +1873,7 @@ class OrganizeScreen(Base):
         self.d.screen = lambda lines: frames.append("\n".join(lines))
         browser = self.browser()
         browser.keyboard = type("Keys", (), {"discard_keys": lambda self: None})()
-        browser.yes_no = lambda title: True
+        browser.yes_no = lambda title, more=(): True
         browser.use_disk(disk)
         browser.organize_apply()
         (disk / "Nortshtar 2024 Baycity").mkdir()

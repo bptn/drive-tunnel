@@ -394,7 +394,8 @@ def handed_down(facts: dict, inherited: dict) -> dict:
     return context
 
 
-def walk_dirs(root: Path) -> list:
+def walk_dirs(root: Path, only: str = "") -> list:
+    """Every folder that may be renamed. With `only`, the others beside it are listed but not opened."""
     found = []
     for dirpath, dirnames, _filenames in os.walk(root):
         current = Path(dirpath)
@@ -403,7 +404,8 @@ def walk_dirs(root: Path) -> list:
             path = current / name
             if name.startswith(".") or name.lower() in SYSTEM_DIRS or path.is_symlink() or protected(path, root):
                 continue
-            kept.append(name)
+            if not only or current != root or name == only:
+                kept.append(name)
             found.append(path)
         dirnames[:] = kept
     return found
@@ -457,10 +459,11 @@ def shared_row(relative: Path, name: str) -> dict:
     return dict(row(relative, "rename", new_name, note), to=f"{SHARED_HOME}/{new_name}")
 
 
-def speed_tests(root: Path) -> list:
+def speed_tests(root: Path, only: str = "") -> list:
     """Disk speed test files are not event media."""
     found = []
-    for folder in [root, *walk_dirs(root)]:
+    folders = walk_dirs(root, only)
+    for folder in [path for path in folders if path.relative_to(root).parts[0] == only] if only else [root, *folders]:
         if folder.name == NOT_MEDIA:
             continue
         try:
@@ -633,23 +636,24 @@ def event_above(root: Path, rules: dict) -> dict:
     return context
 
 
-def build_plan(root: Path, rules: dict) -> dict:
+def build_plan(root: Path, rules: dict, only: str = "") -> dict:
+    """What would change inside `root`. With `only`, just that folder in it and everything below."""
     if any(part in CARD_ROOTS or part.startswith(ADOBE_PREFIXES) or RECORDS.search(part) or CARD_NAME.match(part)
-           or TEMPLATE.search(part) for part in root.parts):
+           for part in (root / only).parts) or any(TEMPLATE.search(part) for part in root.parts):
         raise SystemExit("This is a camera card, template, editing or copy-log folder. Choose the event folder above it.")
-    counts = count_media(root)
+    counts = count_media(root / only)
     changes = []
     inherited_by = {Path("."): event_above(root, rules)}
     if root.name.startswith("Shared_"):
         inherited_by[Path(".")]["shared"] = True
-    for path in walk_dirs(root):  # parents come before their subfolders
+    for path in walk_dirs(root, only):  # parents come before their subfolders
         inherited = inherited_by.get(path.parent.relative_to(root), {})
         changes.append(propose(path, root, rules, inherited))
         facts = own_facts(spelled(path.name, rules)[0], rules)
         inherited_by[path.relative_to(root)] = handed_down(facts, inherited)
         if path.name.startswith("Shared_") or changes[-1].get("to"):
             inherited_by[path.relative_to(root)]["shared"] = True
-    changes += speed_tests(root)
+    changes += speed_tests(root, only)
     settle_targets(changes)
     for item in changes:
         if item["action"] != "rename":
@@ -664,11 +668,13 @@ def build_plan(root: Path, rules: dict) -> dict:
             item["action"], item["new_name"] = "needs-decision", ""
             item.pop("to", None)
             item["note"] = "Something here already has the new name. Nothing was guessed."
+    if only:  # left until now, so a clash with a folder beside it is still noticed
+        changes = [item for item in changes if item["path"].split("/")[0] == only]
     for item in changes:
         if item["action"] == "rename":
             item["identity"] = identity(root / item["path"])
     return {"root": str(root.resolve()), "identity": identity(root), "counts": counts, "changes": changes,
-            "inside_event": bool(inherited_by[Path(".")])}
+            "inside_event": bool(inherited_by[Path(".")]), "only": only}
 
 
 def shown(text: str) -> str:
@@ -896,7 +902,8 @@ def apply_plan(root: Path, plan: dict) -> list:
     follows = earlier_path.name if earlier else ""
     if earlier and not finished(root, earlier):  # a finished one is fine: undo takes the newest first
         raise SystemExit("An earlier rename or undo on this disk did not finish. Put the old names back first.")
-    before = count_media(root)
+    only = plan.get("only", "")
+    before = count_media(root / only)
     if (before["mov"], before["mxf"], before["mp4"]) != (
         plan["counts"]["mov"],
         plan["counts"]["mxf"],
@@ -959,7 +966,12 @@ def apply_plan(root: Path, plan: dict) -> list:
                 entry["readme"], entry["sha"] = note_name, digest(text)
                 save_undo(root, record, done, "", follows)
         root_readme = write_root_readme(root, plan)
-        after = count_media(root)
+        after = count_media(root / only)
+        if only:  # it may have a new name, and parts of it may have moved out
+            now = [target_of(root, item) for item in renames if item["path"] == only] or [root / only]
+            now += [root / item["to"] for item in renames if item.get("to") and item["path"] != only]
+            found = [count_media(place) for place in now if place.is_dir()]
+            after = {key: sum(one[key] for one in found) for key in before}
         if (before["mov"], before["mxf"], before["mp4"]) != (after["mov"], after["mxf"], after["mp4"]):
             raise SystemExit("Media counts changed.")
         save_undo(root, record, done, root_readme, follows, unfinished=False)
@@ -974,7 +986,7 @@ def apply_plan(root: Path, plan: dict) -> list:
 
 
 def write_root_readme(root: Path, plan: dict) -> str:
-    if plan.get("inside_event"):  # the list of events belongs at the top of the drive
+    if plan.get("inside_event") or plan.get("only"):  # the list of all events belongs at the top of the drive
         return ""
     note_name = drive_note_name(root)
     readme = root / note_name
