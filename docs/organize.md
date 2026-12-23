@@ -1,0 +1,53 @@
+# Folder organizer
+
+The organizer renames folders on a contractor disk so each name can be found by search. It does not upload, zip, or delete footage.
+
+Nothing is renamed until you read the plan and answer `y`. A hidden shortcut keeps the old name, so a project that points at the old folder still opens. Camera clip files are never renamed. Card folders and Adobe preview folders are left alone.
+
+## Why the names are not in this repo
+
+The word lists (which events, cities, and contractors exist) come from a rules file on your computer. This repository stays public, so those lists are not stored here. `organize_rules.example.json` is only a shape, with made-up words.
+
+## In Drive Tunnel
+
+Open Drive Tunnel. Click the **ORGANIZE** tab.
+
+1. Drop the naming-steps text file once. It is saved on this computer and is not uploaded.
+2. Click the drive, or drop the drive or a folder onto the window.
+3. Read the plan. `skip` means that folder is left alone.
+4. Click **Rename these folders**, then click **Yes**.
+
+Old names stay as hidden shortcuts. Click **Put the old names back**, then **Yes**, to undo. The undo record is kept on the computer that did the renaming, not on the disk, so undo on that computer. Undo only moves a folder that is the same one the organizer renamed. To upload, open **UPLOADS** and drop the folder. Zip is not a button yet.
+
+If this computer has no Google sign-in, Drive Tunnel opens on Organize. Uploads stay closed until you sign in.
+
+## Commands
+
+```bash
+python3 organize.py import-txt ~/Desktop/Event_Folder_Naming_Steps.txt \
+  --out "$HOME/Library/Application Support/drive-tunnel/organize_rules.json"
+
+python3 organize.py plan /Volumes/SSD \
+  --rules "$HOME/Library/Application Support/drive-tunnel/organize_rules.json"
+
+python3 organize.py apply /Volumes/SSD
+python3 organize.py undo /Volumes/SSD
+```
+
+`plan` prints every rename and writes `.drive-tunnel-organize-plan.json` on that disk. Folders it cannot name without guessing are listed as skip and are not renamed. `apply` asks once, then renames only the rows that are ready. MOV, MXF, and MP4 counts are checked before and after. If they differ, the renames are undone. Unfinished `.zip.partial` files are left where they are. A second plan ignores the old-name shortcuts.
+
+Each renamed folder gets a note named for that folder, `Folder_Name_README.txt`. The drive gets one list named for the disk, `DriveName_Drive_README.txt`. Neither file is called README.txt. `undo` puts the folders back and removes the shortcuts and note files this tool added.
+
+## What a name is made of
+
+From the folder's own name, and from the parent for the event and the year only:
+
+`Event_Year_Location_ContentType_Component_Contractor`
+
+A missing year becomes `YearUnconfirmed`. A top-level event folder with no city becomes `LocationUnconfirmed`. A city, stage, or contractor that is not already written on the folder is not added. A top-level folder that holds more than one kind of media stops at `Event_Year_Location`.
+
+Folders are read from the top down. A subfolder takes the event and year from the nearest folder above that states them clearly, even if that folder is skipped. Files inside camera card folders count toward the kind of media. Two-word search terms are joined, as in `PanelDiscussions`. Words the lists do not cover stay at the end of the name, so nothing is lost (a mixed top folder still stops at the place). Camera card copies and ingest or transfer log folders are left alone, along with everything inside them. The folder's old words also stay on the Search line of its note.
+
+## What this does not do yet
+
+It does not zip the folder, compare the zip to the original, or delete the original. Those stay a separate step, and only after you ask.

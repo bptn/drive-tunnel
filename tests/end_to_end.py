@@ -89,7 +89,7 @@ d.backoff = lambda a: time.sleep(0.05)
 _scratch = tempfile.TemporaryDirectory(prefix="drive-tunnel-test-")  # removed on exit, pass or fail
 tmp = Path(_scratch.name).resolve()
 os.environ.pop("NO_COLOR", None)  # the colors are checked below
-d.APP_DIR = tmp / "app"; d.CONFIG_PATH, d.TOKEN_PATH, d.SESSION_PATH = (d.APP_DIR / x for x in ("config.json", "token.json", "sessions.json"))
+d.APP_DIR = tmp / "app"; d.organize.UNDO_DIR = d.APP_DIR / "organize-undo"; d.CONFIG_PATH, d.TOKEN_PATH, d.SESSION_PATH = (d.APP_DIR / x for x in ("config.json", "token.json", "sessions.json"))
 d.save_json(d.CONFIG_PATH, {"client_id": "x", "client_secret": "y"})
 d.save_json(d.TOKEN_PATH, {"refresh_token": "r", "access_token": "a", "expiry": time.time() + 9999})
 auth = d.Auth()
@@ -212,6 +212,7 @@ import argparse
 _start = d.command_start
 pid, fd = pty.fork()
 if pid == 0:
+    os.environ.update(LINES="30", COLUMNS="100")
     d.command_dest(argparse.Namespace(show=None)); os._exit(0)
 out = b""
 for key in [b"\r", b"\r", b"\r", b"u", paste(tmp / "after dest.bin"), b"y", b"", b"", b"q", None]:

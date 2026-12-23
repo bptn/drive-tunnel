@@ -6,3 +6,6 @@ credentials*.json
 token.json
 sessions.json
 config.json
+organize_rules.json
+.drive-tunnel-organize-plan.json
+.drive-tunnel-organize-undo.json
