@@ -10,6 +10,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import tidy  # noqa: E402
 
 
+def plan(root, ask, agree=lambda items, text: True):
+    return tidy.plan(root, ask=ask, agree=agree)
+
+
 class Preview(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -60,11 +64,11 @@ class Preview(unittest.TestCase):
     def test_a_card_or_website_cannot_be_chosen(self):
         self.make("index.html", "css/a.css")
         with self.assertRaises(tidy.Trouble):
-            tidy.plan(self.root, ask=self.fail)
+            plan(self.root, ask=self.fail)
         card = self.root.parent / "Cam" / "PRIVATE" / "M4ROOT"
         card.mkdir(parents=True)
         with self.assertRaises(tidy.Trouble):
-            tidy.plan(card, ask=self.fail)
+            plan(card, ask=self.fail)
 
     def test_vague_folders_are_opened_and_clear_ones_kept(self):
         self.make("New Folder/IMG_1.jpg", "New Folder/IMG_2.jpg", "Cottage/IMG_1.jpg", "Cottage/IMG_2.jpg")
@@ -81,35 +85,82 @@ class Preview(unittest.TestCase):
 
     def test_the_model_is_not_asked_about_obvious_things(self):
         self.make("zoom.pkg", "Screenshot 2025-02-11 at 9.png", "untitled.txt")
-        result = tidy.plan(self.root, ask=self.fail, agree=self.fail)
+        result = plan(self.root, ask=self.fail, agree=self.fail)
         self.assertEqual(sorted(item["folder_to"] for item in result["items"]), ["Installers", "Screenshots", "To Sort"])
 
     def test_nothing_is_sent_without_a_yes(self):
         self.make("a plan.pdf")
         with self.assertRaises(tidy.Trouble):
-            tidy.plan(self.root, ask=self.fail, agree=lambda items, text: False)
+            plan(self.root, ask=self.fail, agree=lambda items, text: False)
         for answer in ("", "n", "what"):
             with mock.patch("builtins.input", return_value=answer), mock.patch.object(tidy, "ask_ergo", self.fail), \
-                    mock.patch.object(sys, "argv", ["tidy.py", str(self.root)]), mock.patch("builtins.print"):
+                    mock.patch.object(sys, "argv", ["tidy.py", "--made-up", str(self.root)]), mock.patch("builtins.print"):
                 self.assertEqual(tidy.main(), 1)
+
+    def test_a_real_folder_is_never_sent(self):
+        self.make("a plan.pdf")
+        with mock.patch("builtins.input", return_value="y"), mock.patch.object(tidy, "ask_ergo", self.fail), \
+                mock.patch.object(sys, "argv", ["tidy.py", str(self.root)]), mock.patch("builtins.print"):
+            self.assertEqual(tidy.main(), 1)
+        with self.assertRaises(tidy.Trouble):  # and code that forgets to ask sends nothing
+            tidy.plan(self.root, ask=self.fail)
+
+    def test_different_years_in_dates_and_short_years_stay_apart(self):
+        self.make("20240101 talk.mov", "20250101 talk.mov", "Event 24 recap.mov", "Event 25 recap.mov")
+        self.assertEqual(len(self.groups()), 4)
+
+    def test_a_run_of_numbers_through_the_twenties_is_one_line(self):
+        self.make(*[f"clip {number}.mov" for number in range(1, 41)])
+        self.assertEqual(len(self.groups()), 1)
+
+    def test_a_huge_day_number_is_harmless(self):
+        self.assertLess(len(tidy.words_of("Day 202512231230")), 40)
+
+    def test_a_line_number_is_not_proof_of_a_year(self):
+        names = [f"{a}{b} plan.pdf" for a in ("red", "blue", "pink", "gold", "grey") for b in ("cat", "dog", "fox", "owl", "bee", "ant")]
+        self.make(*names)
+        self.assertEqual(plan(self.root, ask=lambda text: ("Event_2025: 1-30", 1, 1))["years"], ["Event_2025"])
+
+    def test_an_edit_project_cannot_be_chosen(self):
+        self.make("film.prproj", "clips/a.mov")
+        with self.assertRaises(tidy.Trouble):
+            plan(self.root, ask=self.fail)
+
+    def test_an_installer_that_is_a_folder_is_settled_here(self):
+        self.make("Setup.pkg/Contents/a")
+        self.assertEqual(plan(self.root, ask=self.fail)["items"][0]["folder_to"], "Installers")
+
+    def test_shortcuts_in_a_kept_folder_travel_with_it(self):
+        self.make("Cottage/IMG_1.jpg")
+        os.symlink("../x", self.root / "Cottage" / "link")
+        found = tidy.look(self.root)
+        self.assertEqual((found["left"], found["items"][0]["links"]), ([], 1))
+
+    def test_a_file_and_a_folder_of_one_name_clash(self):
+        kept = {"folder": True, "names": ["Report.pdf"], "folder_to": "All"}
+        loose = {"folder": False, "names": ["report.pdf"], "folder_to": "All"}
+        inside = {"folder": False, "names": ["a.txt"], "folder_to": "All/report.pdf"}
+        self.assertEqual(len(tidy.clashes([kept, loose])), 1)
+        self.assertEqual(len(tidy.clashes([loose, inside])), 1)
+        self.assertEqual(tidy.clashes([kept, inside]), [])
 
     def test_nothing_changes_on_the_disk(self):
         self.make("a plan.pdf", "b/zoom.pkg", "c.txt")
         before = sorted(str(path) for path in self.root.rglob("*"))
-        tidy.render(self.root, tidy.plan(self.root, ask=lambda text: ("Plans: 1-9", 1, 1)))
+        tidy.render(self.root, plan(self.root, ask=lambda text: ("Plans: 1-9", 1, 1)))
         self.assertEqual(sorted(str(path) for path in self.root.rglob("*")), before)
 
     def test_the_same_folder_is_not_paid_for_twice(self):
         self.make("a plan.pdf")
-        tidy.plan(self.root, ask=lambda text: ("Plans: 1", 10, 10))
-        again = tidy.plan(self.root, ask=self.fail)
+        plan(self.root, ask=lambda text: ("Plans: 1", 10, 10))
+        again = plan(self.root, ask=self.fail)
         self.assertEqual((again["items"][0]["folder_to"], again["tokens"]), ("Plans", [0, 0]))
         self.assertEqual(tidy.SAVED.stat().st_mode & 0o777, 0o600)
 
     def test_a_poor_answer_is_not_kept(self):
         self.make("a plan.pdf")
-        self.assertEqual(tidy.plan(self.root, ask=lambda text: ("Sorry", 1, 1))["unsure"], 1)
-        self.assertEqual(tidy.plan(self.root, ask=lambda text: ("Plans: 1", 1, 1))["unsure"], 0)
+        self.assertEqual(plan(self.root, ask=lambda text: ("Sorry", 1, 1))["unsure"], 1)
+        self.assertEqual(plan(self.root, ask=lambda text: ("Plans: 1", 1, 1))["unsure"], 0)
 
     def test_left_out_or_doubled_items_go_to_to_sort(self):
         items = [{"names": [name], "folder": False, "count": 1, "why": ""} for name in "abcd"]
@@ -122,6 +173,7 @@ class Preview(unittest.TestCase):
         for asked, shown in (("1: Whose is this?", "menu.pdf: Whose is this?"), ("2 Which event is clip.mov from?",
                              "Which event is clip.mov from?"), ("Whose is file 1?", "Whose is menu.pdf?"),
                              ("Is item 9 yours?", "Is item 9 yours?"),
+                             ("Whose is file 1 (menu.pdf)?", "Whose is menu.pdf?"),
                              ("2025 or 2024?", "2025 or 2024?")):
             self.assertEqual(tidy.with_names(asked, items), shown)
 
@@ -136,12 +188,12 @@ class Preview(unittest.TestCase):
 
     def test_a_year_nobody_wrote_is_pointed_out(self):
         self.make("northstar talk.mov", "harbor 25 talk.mov")
-        result = tidy.plan(self.root, ask=lambda text: ("Harbor_2025: 1\nNorthstar_2024: 2", 1, 1))
+        result = plan(self.root, ask=lambda text: ("Harbor_2025: 1\nNorthstar_2024: 2", 1, 1))
         self.assertEqual(result["years"], ["Northstar_2024"])
 
     def test_same_names_meeting_are_pointed_out(self):
         self.make("one/plan.pdf", "one/x.mov", "two/plan.pdf", "two/y.mov")
-        result = tidy.plan(self.root, ask=lambda text: ("All: 1-4", 1, 1))
+        result = plan(self.root, ask=lambda text: ("All: 1-4", 1, 1))
         self.assertEqual(tidy.clashes(result["items"]), ["All/plan.pdf"])
 
     def test_a_kept_folder_is_not_put_inside_its_own_name(self):
@@ -153,7 +205,7 @@ class Preview(unittest.TestCase):
         self.make("apple plan.pdf", "berry plan.pdf", "cherry plan.pdf")
         asked = []
         with mock.patch.object(tidy, "AT_ONCE", 2):
-            tidy.plan(self.root, ask=lambda text: (asked.append(text), ("Fruit: 1-2", 1, 1))[1])
+            plan(self.root, ask=lambda text: (asked.append(text), ("Fruit: 1-2", 1, 1))[1])
         self.assertEqual(len(asked), 2)
         self.assertIn("Fruit", asked[1])
 

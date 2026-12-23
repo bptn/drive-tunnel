@@ -106,4 +106,4 @@ It does not sort other loose files or folders into other folders, and it does no
 
 The same folder is not paid for twice: answers are kept on this Mac in `~/.drive-tunnel-previews.json`, which holds names and can be deleted. The key is read from the keychain (`bedrock-trial`) or `AWS_BEARER_TOKEN_BEDROCK`.
 
-**Use made-up folders only until the owner says real names may go to Amazon.**
+**Ergo is asked only with `--made-up`, which says every name in the folder is made up.** That stays until the owner says real names may go to Amazon.
