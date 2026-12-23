@@ -1,7 +1,10 @@
 #!/bin/bash
 # Runs as an administrator before anything is copied. Never closes a running copy: it may be uploading.
 APP="/Applications/Drive Tunnel.app"
-running() { /usr/bin/pgrep -qf '^python/bin/python3\.14 -I -B drive_tunnel\.py'; }
+running() {
+    /usr/bin/pgrep -qf '^python/bin/python3\.14 -I -B drive_tunnel\.py'
+    case $? in 0) return 0 ;; 1) return 1 ;; *) exit 1 ;; esac  # can't tell: change nothing
+}
 
 rm -f "$(dirname "$0")/first-install"
 [ -e "$APP" ] || touch "$(dirname "$0")/first-install"  # read by postinstall

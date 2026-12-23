@@ -796,6 +796,10 @@ class NewComputer(Base):
             self.assertIn(words, text)
         self.assertEqual(d.load_json(d.TOKEN_PATH, {})["refresh_token"], "r")
 
+    def test_a_refused_connection_file_says_how_to_replace_it(self):
+        said = self.d.try_again("Google refused the sign-in. Ask the person who set up Drive Tunnel to check.")
+        self.assertIn("for a new connection file, then drag it in here", said)
+
     def test_the_browser_is_not_opened_without_internet(self):
         with mock.patch.object(self.d.webbrowser, "open") as opened, self.assertRaises(SystemExit) as stopped:
             self.d.sign_in({"client_id": "c", "client_secret": "s"})
@@ -1218,6 +1222,20 @@ class SeveralComputers(Base):
             self.assertTrue(mini.shared.discard())
             self.assertEqual([file["trashed"] for file in self.drive.files.values()], [False, True])
             self.assertFalse(mini.shared.discard())
+
+    def test_turning_it_off_looks_through_every_page(self):
+        d, mini, trashed = self.d, self.computer("Mini"), []
+
+        def ask(url, method="GET", body=None):
+            if method == "PATCH":
+                return trashed.append(url)
+            if "pageToken=two" not in url:
+                return {"files": [], "nextPageToken": "two"}
+            return {"files": [{"id": "mine", "appProperties": {"computer": d.computer_id()}}]}
+
+        mini.shared.ask = ask
+        self.assertTrue(mini.shared.discard())
+        self.assertIn("/files/mine", trashed[0])
 
     def test_a_drop_or_quit_is_not_an_answer_about_sharing(self):
         d, mini = self.d, self.computer("Mini")

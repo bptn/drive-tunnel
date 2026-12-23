@@ -2607,17 +2607,22 @@ class SharedList:
 
         One that the person has shared is no longer the list in use, and stays.
         """
-        found = False
+        found, page = [], ""
         self.deadline = time.monotonic() + 30
-        query = urllib.parse.urlencode({
+        params = {
             "q": f"appProperties has {{ key='{self.MARK}' and value='uploads' }} and "
                  f"appProperties has {{ key='computer' and value='{computer_id()}' }} and 'me' in owners and trashed = false",
-            "fields": "files(id, shared, appProperties)", "spaces": "drive"})
-        for file in self.ask(f"{API}/files?{query}").get("files", []):
-            if file["appProperties"].get("computer") == computer_id() and not file.get("shared"):
-                self.ask(f"{API}/files/{file['id']}?fields=id", "PATCH", {"trashed": True})
-                found = True
-        return found
+            "fields": "nextPageToken, files(id, shared, appProperties)", "spaces": "drive"}
+        while True:
+            reply = self.ask(f"{API}/files?{urllib.parse.urlencode({**params, **({'pageToken': page} if page else {})})}")
+            found += [file["id"] for file in reply.get("files", [])
+                      if file["appProperties"].get("computer") == computer_id() and not file.get("shared")]
+            page = reply.get("nextPageToken")
+            if not page:
+                break
+        for file_id in found:
+            self.ask(f"{API}/files/{file_id}?fields=id", "PATCH", {"trashed": True})
+        return bool(found)
 
     def show(self, others: list) -> None:
         now, sent, listed = time.time(), {}, []
@@ -4300,7 +4305,13 @@ def try_again(problem: str) -> str:
         return f"{OFFLINE}, then press Enter to try again."
     if problem == REFUSED:
         return f"{REFUSED} Press Enter, then choose your work account."
+    if problem.startswith("Google refused the sign-in."):
+        return f"Google refused the sign-in. Press Enter to try again. {new_file_help()}"
     return f"{problem.replace(' Try signing in again.', '')} Press Enter to try again."
+
+
+def new_file_help() -> str:
+    return f"If it keeps happening, ask {contact()} for a new connection file, then drag it in here."
 
 
 def sign_in_with_keys():
@@ -4315,7 +4326,7 @@ def sign_in_with_keys():
         nonlocal told
         if not told and time.monotonic() - started > 30:
             told = True  # Google shows this in the browser and never tells Drive Tunnel
-            say_wrapped(f"Did Google block it? {try_again(REFUSED)}", "yellow")
+            say_wrapped(f"Did Google block it? {try_again(REFUSED)} {new_file_help()}", "yellow")
         return waiting_key(keyboard)
 
     try:
