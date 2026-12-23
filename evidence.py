@@ -340,7 +340,49 @@ def together(parts: list) -> dict:
     return result("nothing", why="The folders inside don't all say the same thing.")
 
 
-def own_name(folder: Path, answer: dict, formats: Counter, words: Words, above: list) -> dict:
+def one_stray(part: dict) -> bool:
+    """One clip that names another subject, among files that do not. A strong or mixed reading is not a stray."""
+    return part["status"] not in ("strong", "mixed") and part.get("clear", 0) <= 1 and part.get("share", 1) < 0.5
+
+
+def part_subjects(part: dict) -> list:
+    if part["status"] == "mixed":
+        return [subject for subject in part["subjects"] if subject]
+    return [part["subject"]] if part.get("subject") else []
+
+
+def only_strays(clear_subject: str, pieces: list) -> bool:
+    """True when every other subject in `pieces` is a single stray clip."""
+    saw = False
+    for part in pieces:
+        if not any(subject != clear_subject for subject in part_subjects(part)):
+            continue
+        saw = True
+        if not one_stray(part):
+            return False
+    return saw
+
+
+def from_the_files(clear_subject: str, pieces: list, where: str) -> dict | None:
+    """A question or a real disagreement that a combined answer can drop when a sibling says nothing."""
+    questions = [part for part in pieces if part["status"] == "ask"]
+    if questions:
+        return questions[0]
+    others = []
+    for part in pieces:
+        if one_stray(part):
+            continue
+        for subject in part_subjects(part):
+            if subject != clear_subject and subject not in others:
+                others.append(subject)
+    if not others:
+        return None
+    whose = "its" if where[0] == chr(34) else "these"
+    return result("ask", subjects=list(dict.fromkeys([clear_subject, *others])),
+                  why=f"{where} says {clear_subject}, but {whose} files say {spoken(others)}.")
+
+
+def own_name(folder: Path, answer: dict, formats: Counter, words: Words, above: list, pieces: list | None = None) -> dict:
     """What the owner wrote on the folder wins, then the subject written on a folder above. If its contents say something else, ask."""
     name = organize.spelled(folder.name, words.rules)[0]
     clues, fixed = words.clues(name)
@@ -359,12 +401,19 @@ def own_name(folder: Path, answer: dict, formats: Counter, words: Words, above: 
                           f"{count} of its {total} files are {kind}.")
     if len(clear) == 1:
         # A question stands. So does a real disagreement. One stray clip among other files does not.
+        pieces = pieces if pieces is not None else [answer]
         if answer["status"] == "ask":
             return answer
+        if answer["status"] == "mixed" and not only_strays(clear[0], pieces):
+            held = spoken(answer["subjects"])
+            return result("ask", subjects=list(dict.fromkeys([clear[0], *answer["subjects"]])), odd=answer["odd"],
+                          why=f"{where} says {clear[0]}, but {'its' if where[0] == chr(34) else 'these'} files say {held}.")
+        found = from_the_files(clear[0], pieces, where)
+        if found:
+            return found
         other = answer.get("subject") not in (None, clear[0])
-        one_stray = answer.get("clear", 0) <= 1 and answer.get("share", 1) < 0.5
-        if answer["status"] == "mixed" or (other and not one_stray):
-            held = spoken(answer["subjects"] if answer["status"] == "mixed" else [answer["subject"]])
+        if other and not one_stray(answer):
+            held = spoken([answer["subject"]])
             return result("ask", subjects=list(dict.fromkeys([clear[0], *answer["subjects"]])), odd=answer["odd"],
                           why=f"{where} says {clear[0]}, but {'its' if where[0] == chr(34) else 'these'} files say {held}.")
         odd = answer["odd"] if answer["subject"] == clear[0] else []
@@ -486,7 +535,7 @@ def look_inside(top: Path, words: Words, above: dict | None = None) -> dict:
                 parts.append(answer)
         if not parts:
             return None, formats, every
-        answer = own_name(folder, together(parts), formats, words, known["subject above"])
+        answer = own_name(folder, together(parts), formats, words, known["subject above"], parts)
         if len(parts) > 1 and answer["status"] != "ask" and organize.own_facts(folder.name, words.rules)["event"] \
                 and not any(sure for sure, _word in words.clues(folder.name)[0].values()):
             # An event folder is not named for one subject because that is all it holds today.

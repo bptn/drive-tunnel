@@ -268,16 +268,27 @@ class Folders(unittest.TestCase):
         self.put("Harbor 2024/Interviews/two", numbered("broll", 2) + [f"PANA{number}.mov" for number in range(8)])
         self.put("Harbor 2024/Interviews/one", ["broll_01.mov"] + [f"PANA{number}.mov" for number in range(8)])
         self.put("Northstar 2025/Interviews/card", numbered("cooking"))
+        self.put("Northstar 2024/Interviews/card 1", ["PANA3319.mov"])
+        self.put("Northstar 2024/Interviews/card 2", numbered("broll"))
+        self.put("Harbor 2025/Interviews/one", ["broll_01.mov"] + [f"PANA{number}.mov" for number in range(8)])
+        self.put("Harbor 2025/Interviews/two", numbered("interview"))
         rows = self.rows()
         self.assertEqual(rows["Harbor 2024/Interviews/cooking"]["status"], "ask")
         self.assertIn('say "cooking"', rows["Harbor 2024/Interviews/cooking"]["why"])
+        self.assertEqual(rows["Harbor 2024/Interviews"]["status"], "ask")
+        self.assertNotEqual(rows["Harbor 2024"]["status"], "strong")
         self.assertEqual(rows["Northstar 2025/Interviews/card"]["status"], "ask")
         self.assertEqual(rows["Northstar 2025/Interviews"]["status"], "ask")
         self.assertNotEqual(rows["Northstar 2025"]["status"], "strong")
+        self.assertEqual(rows["Northstar 2024/Interviews"]["status"], "ask")
+        self.assertIn("files say Broll", rows["Northstar 2024/Interviews"]["why"])
+        self.assertNotEqual(rows["Northstar 2024"]["status"], "strong")
         self.assertEqual(rows["Harbor 2024/Interviews/two"]["status"], "ask")
         self.assertIn("these files say Broll", rows["Harbor 2024/Interviews/two"]["why"])
         self.assertEqual(rows["Harbor 2024/Interviews/one"]["status"], "strong")
         self.assertEqual(rows["Harbor 2024/Interviews/one"]["suggested"], "Harbor_2024_Video_Interviews_one")
+        self.assertEqual(rows["Harbor 2025/Interviews"]["status"], "strong")
+        self.assertEqual(rows["Harbor 2025/Interviews"]["subject"], "Interviews")
 
     def test_the_subject_above_is_used_and_a_disagreement_is_asked_about(self):
         self.put("Harbor 2024/Interviews/card 1", ["PANA3319.mov"])
@@ -287,6 +298,8 @@ class Folders(unittest.TestCase):
         self.assertEqual(rows["Harbor 2024/Interviews/card 1"]["suggested"], "Harbor_2024_Video_Interviews_card_1")
         self.assertEqual(rows["Harbor 2024/Interviews/card 2"]["why"],
                          "The folder above says Interviews, but these files say Broll.")
+        self.assertEqual(rows["Harbor 2024/Interviews"]["status"], "ask")
+        self.assertNotEqual(rows["Harbor 2024"]["status"], "strong")
         self.assertEqual(rows["Harbor 2024/CameraOne/x"]["status"], "ask")
 
     def test_a_missing_event_is_asked_for_and_notes_do_not_count(self):
