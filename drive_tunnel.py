@@ -1901,9 +1901,17 @@ chosen.join('\\n');
 """
 
 
-def choose_in_finder() -> list:
+def choose_in_finder(folder_to_organize: bool = False) -> list:
     """Open the Mac file window. Returns the files and folders picked, or [] on cancel."""
-    result = subprocess.run(["osascript", "-l", "JavaScript", "-e", PICKER], capture_output=True, text=True)
+    script = PICKER
+    if folder_to_organize:  # one folder, starting from the person's own files
+        for old, new in (("canChooseFiles = true", "canChooseFiles = false"),
+                         ("allowsMultipleSelection = true", "allowsMultipleSelection = false"),
+                         ("Choose files or folders to upload. Hold Command or Shift to select more than one.",
+                          "Choose the folder to organize."),
+                         ("fileURLWithPath('/Volumes')", "fileURLWithPath($.NSHomeDirectory())")):
+            script = script.replace(old, new)
+    result = subprocess.run(["osascript", "-l", "JavaScript", "-e", script], capture_output=True, text=True)
     if result.returncode != 0:
         raise OSError("Couldn't open the Finder window. Drag your files in instead.")
     return [Path(line) for line in result.stdout.splitlines() if line and Path(line).exists()]
@@ -2398,6 +2406,9 @@ class Browser:
                 self.stack.append({"id": dest["folder_id"], "name": dest.get("folder_path") or "folder"})
         self.ready = False  # True shows the upload screen: drop area and queue
         self.organizing = False  # True shows the disk organizer: click or drop a drive
+        self.result: list = []  # what the last rename or undo did; stays until another folder is chosen
+        self.trail: list = []  # folders opened on the organize screen, while choosing one
+        self.cursor = 0
         self.uploads_open = True  # False until this computer has a Google sign-in
         self.disk = None
         self.plan = None
@@ -2532,23 +2543,28 @@ class Browser:
             self.note = str(exc)
         if rules is None:
             lines.append("Drop your naming-steps text file here once. It stays on this computer.")
-        else:
-            lines.append("Word list is saved on this computer.")
-        lines.append("Drop a drive or a folder, or click one.")
-        for path in connected_disks():
-            label = printable(path.name)[: max(1, width - 4)]
-            self.clicks[len(lines) + 1] = ("organize", ("disk", path))
-            if self.disk and Path(self.disk) == path:
-                lines.append(f" \033[7m {label} \033[0m")
-            else:
-                lines.append(f"  {label}")
-        if len(lines) == len(head) + 3:
-            lines.append("  No external drive is plugged in. You can still drop a folder.")
+        if not (self.disk and self.plan is not None):
+            self.draw_places(lines, width, height)
+            return
+        self.clicks[len(lines) + 1] = ("organize", ("back",))
+        lines.append(paint("\u2190 Choose another folder (Esc)", "gray"))
         lines.append("")
         changes = [item for item in (self.plan or {}).get("changes", []) if item["action"] in {"rename", "needs-decision"}]
+        if self.result:
+            shown = max(1, height - len(lines) - 9)
+            lines.append(paint(clip(printable(self.result[0]), width), "green"))
+            lines.extend(clip(printable(f"  {line}"), width) for line in self.result[1 : shown + 1])
+            if len(self.result) > shown + 1:
+                lines.append(paint(f"  and {len(self.result) - shown - 1} more", "gray"))
+            lines.append("")
         if self.disk and self.plan is not None:
             ready = sum(item["action"] == "rename" for item in changes)
-            lines.append(printable(f"Plan for {Path(self.disk).name}: {ready} folders can be renamed.")[:width])
+            name = Path(self.disk).name
+            if ready:
+                head_line = f"Plan for {name}: {plural(ready, 'folder')} can be renamed. Nothing has changed yet."
+            else:
+                head_line = f"Nothing to rename in {name}." + (" Left as they are:" if changes else "")
+            lines.append(clip(printable(head_line), width))
             room = max(3, height - len(lines) - 8)
             start = max(0, min(self.plan_index, len(changes) - 1))
             self.plan_index = start
@@ -2566,8 +2582,6 @@ class Browser:
                     break
                 lines.extend(text)
                 used += len(text)
-            if not changes:
-                lines.append("  Nothing to rename.")
         if self.typed:
             lines.append(printable(f"Received: {self.typed}")[:width])
         if self.disk and self.plan is not None and any(item["action"] == "rename" for item in changes):
@@ -2578,13 +2592,78 @@ class Browser:
             lines.append("\033[4mPut the old names back\033[24m")
         if self.note:
             lines.append(printable(self.note)[:width])
-        lines.append("Zip is not on this screen yet. Open Uploads and drop a folder to upload it.")
+        lines.append("")
+        lines += legend([("R", "rename"), ("U", "put names back"), ("Esc", "choose another"), ("Tab", "folders"),
+                         ("Q", "quit")], width)
         screen(lines)
+
+    def places(self) -> list:
+        """(label, folder, plan_it) rows: where to start, or what is inside the open folder."""
+        if not self.trail:
+            mine = [Path.home() / name for name in ("Desktop", "Documents", "Downloads")]
+            return [(path.name, path, False) for path in [*mine, *connected_disks()] if path.is_dir()]
+        here = self.trail[-1]
+        try:
+            inside = sorted((path for path in here.iterdir()
+                             if not path.name.startswith(".") and not path.is_symlink() and path.is_dir()),
+                            key=lambda path: path.name.casefold())
+        except OSError:
+            inside = []
+            self.note = "That folder can't be opened."
+        return [(f"Organize this folder: {here.name}", here, True),
+                *((f"{path.name}/", path, False) for path in inside)]
+
+    def draw_places(self, lines: list, width: int, height: int) -> None:
+        rows = self.places()
+        lines.append(clip(printable(" / ".join(path.name for path in self.trail)), width)
+                     if self.trail else "Choose what to organize:")
+        room = max(3, height - len(lines) - 5)
+        self.cursor = max(0, min(self.cursor, len(rows) - 1))
+        start = max(0, min(self.cursor - room // 2, len(rows) - room))
+        for index, (label, path, plan_it) in enumerate(rows[start : start + room], start=start):
+            text = clip(printable(label), max(1, width - 4))
+            self.clicks[len(lines) + 1] = ("organize", ("place", index))
+            lines.append(f" \033[7m {text} \033[0m" if index == self.cursor else f"  {text}")
+        if self.typed:
+            lines.append(printable(f"Received: {self.typed}")[:width])
+        if self.note:
+            lines.append(printable(self.note)[:width])
+        lines.append("")
+        lines += legend([("\u2191\u2193", "move"), ("Enter", "open"), ("\u2190", "back"), ("O", "Finder window"),
+                         ("Tab", "folders"), ("Q", "quit")], width)
+        screen(lines)
+
+    def open_place(self) -> None:
+        rows = self.places()
+        if not rows:
+            return
+        _label, path, plan_it = rows[max(0, min(self.cursor, len(rows) - 1))]
+        if plan_it:
+            self.use_disk(path)
+        else:
+            self.trail.append(path)
+            self.cursor, self.note = 0, ""
+
+    def back(self) -> None:
+        """From a plan to the folder list it came from, then up a folder at a time."""
+        self.typed, self.note = "", ""
+        if self.disk:
+            self.disk, self.plan, self.result = None, None, []
+        elif self.trail:
+            left = self.trail.pop()
+            self.cursor = next((n for n, row in enumerate(self.places()) if row[1] == left), 0)
+
+    def working(self, text: str) -> None:
+        """Say what is happening before something that takes a while."""
+        screen(["\033[1mDRIVE TUNNEL\033[0m", self.tab_bar(), "", paint(text, "blue")])
 
     def use_disk(self, path: Path, keep_note: bool = False) -> None:
         path = Path(path)
         if path.is_symlink() or not path.is_dir():
             self.note = "Drop a folder, or click a drive."
+            return
+        if path == Path(path.anchor) or path == Path.home():
+            self.note = "That is too much at once. Choose a folder inside it."
             return
         try:
             rules = load_organize_rules()
@@ -2595,6 +2674,9 @@ class Browser:
             self.disk, self.plan = path, None
             self.note = "Drop the naming-steps text file first. Then drop the drive again."
             return
+        if not keep_note:
+            self.result = []
+        self.working(f"Reading {printable(path.name)}\u2026")
         try:
             self.plan = organize.build_plan(path, rules)
         except (SystemExit, OSError) as exc:
@@ -2603,8 +2685,7 @@ class Browser:
         self.disk = path
         self.plan_index = 0
         if not keep_note:
-            ready = sum(item["action"] == "rename" for item in self.plan["changes"])
-            self.note = f"{ready} folders can be renamed. Nothing changes until you click Rename, then Yes."
+            self.note = ""  # the plan itself says what can be renamed
 
     def import_rules_file(self, path: Path) -> None:
         try:
@@ -2657,10 +2738,12 @@ class Browser:
         clicked = kind == "click"
         if clicked:
             try:
-                row = int(value.split(";")[1])
-            except (IndexError, ValueError):
+                column, row = (int(part) for part in value.split(";"))
+            except ValueError:
                 return False
             value = {3: "y", 4: "n"}.get(row, "")
+            if not value or column > len(lines[row - 1]):  # blank space beside the word is not an answer
+                return False
             kind = "key"
         return kind == "key" and value in ("y", "Y") and (clicked or self.keyboard.idle(0.1))
 
@@ -2672,19 +2755,24 @@ class Browser:
         if ready == 0:
             self.note = "Nothing is ready to rename."
             return
-        if not self.yes_no(f"Rename {ready} folders on {Path(self.disk).name}? Files are not deleted."):
+        if not self.yes_no(f"Rename {plural(ready, 'folder')} in {Path(self.disk).name}? No files are deleted."):
             self.note = "Cancelled. No folders were renamed."
             return
         if not self.hold_uploads():
             return
+        name = Path(self.disk).name
+        self.result = []
+        self.working(f"Renaming {plural(ready, 'folder')} in {printable(name)}\u2026 Please wait.")
         try:
-            organize.apply_plan(Path(self.disk), self.plan)
+            done = organize.apply_plan(Path(self.disk), self.plan)
         except (SystemExit, OSError) as exc:
             self.note = str(exc)[:180]
             return
         finally:
             self.release_uploads()
-        self.note = "Renamed. The old names are hidden shortcuts. Open Uploads and drop a folder to upload."
+        self.result = [f"Done. Renamed {plural(len(done), 'folder')} in {name}.",
+                       *(f"{entry['old']}  ->  {entry['new']}" for entry in reversed(done))]
+        self.note = "Old project links still work. To upload, open UPLOADS and drag a folder in."
         self.use_disk(self.disk, keep_note=True)
 
     def organize_undo(self) -> None:
@@ -2693,11 +2781,14 @@ class Browser:
         if not organize.find_undo(Path(self.disk))[1]:
             self.note = "This computer has no undo record for this disk."
             return
-        if not self.yes_no(f"Put the renamed folders on {Path(self.disk).name} back?"):
+        if not self.yes_no(f"Put the old folder names back in {Path(self.disk).name}?"):
             self.note = "Cancelled. Names were left as they are."
             return
         if not self.hold_uploads():
             return
+        name = Path(self.disk).name
+        self.result = []
+        self.working(f"Putting the old names back in {printable(name)}\u2026 Please wait.")
         try:
             blocked = organize.undo(Path(self.disk))
         except (SystemExit, OSError) as exc:
@@ -2705,9 +2796,9 @@ class Browser:
             return
         finally:
             self.release_uploads()
-        note = organize.blocked_message(blocked) if blocked else "Folders restored."
+        self.result = [] if blocked else [f"Done. The old names are back in {name}."]
         self.use_disk(self.disk, keep_note=True)
-        self.note = note
+        self.note = organize.blocked_message(blocked) if blocked else ""
 
     def hold_uploads(self) -> bool:
         """Folders must not move while one of them is being read for an upload."""
@@ -2728,10 +2819,23 @@ class Browser:
         self.uploads.frozen = False
         self.uploads.wake.set()
 
+    def organize_choose(self) -> None:
+        try:
+            chosen = choose_in_finder(folder_to_organize=True)
+        except OSError:
+            self.note = "Couldn't open the Finder window. Drag the folder in instead."
+            return
+        self.keyboard.discard_keys()  # keys typed behind the Finder window answer nothing
+        if chosen:
+            self.use_disk(chosen[0])
+
     def organize_click(self, item: tuple) -> None:
         kind = item[0]
-        if kind == "disk":
-            self.use_disk(item[1])
+        if kind == "place":
+            self.cursor = item[1]
+            self.open_place()
+        elif kind == "back":
+            self.back()
         elif kind == "rename":
             self.organize_apply()
         elif kind == "undo":
@@ -3106,19 +3210,29 @@ class Browser:
             return False
         self.quit_asked = False
         if self.organizing:
+            if self.typed and len(value) == 1 and value.isprintable():  # the rest of a dropped path
+                return self.organize_receive("piece", value)
             if value == "\t":
-                self.show_tab("queue")
-            elif value == "UP":
-                self.plan_index = max(0, self.plan_index - 1)
-            elif value == "DOWN":
-                self.plan_index += 1
+                self.show_tab("folders")
+            elif value in ("o", "O"):
+                self.organize_choose()
+            elif value in ("r", "R"):
+                self.organize_apply()
+            elif value in ("u", "U"):
+                self.organize_undo()
+            elif value in ("UP", "DOWN"):
+                step = -1 if value == "UP" else 1
+                if self.plan is not None:
+                    self.plan_index = max(0, self.plan_index + step)
+                else:
+                    self.cursor += step
+            elif value in ("RIGHT", "\n", "\r") and self.plan is None:
+                self.open_place()
             elif value in ("LEFT", "ESC"):
-                self.typed = ""
-                self.disk, self.plan = None, None
-                self.note = "Drop a drive, or click its name."
+                self.back()
             return True
-        if value == "\t":
-            self.ready, self.typed = not self.ready, ""
+        if value == "\t":  # Folders, Uploads, Organize, and round again
+            self.show_tab("organize" if self.ready else "queue")
             return True
         if self.ready and self.typed:
             return self.collect(value, rows)
@@ -3308,7 +3422,7 @@ def command_start(_args, ready: bool = False) -> None:
     browser.organizing = organizing
     browser.uploads_open = not organizing
     if organizing:
-        browser.note = "Drop a drive, or click its name. Uploads need a sign-in."
+        browser.note = "Choose a folder to organize. Uploads need a sign-in."
     elif uploads.paused:
         browser.note = Toned("Some uploads are paused. Press Tab, then P to resume all or Space for one.", "yellow")
     # own screen, bracketed paste, no cursor, clicks reported

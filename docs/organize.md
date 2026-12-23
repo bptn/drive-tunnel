@@ -13,7 +13,7 @@ The word lists (which events, cities, and contractors exist) come from a rules f
 Open Drive Tunnel. Click the **ORGANIZE** tab.
 
 1. Drop the naming-steps text file once. It is saved on this computer and is not uploaded.
-2. Click the drive, or drop the drive or a folder onto the window.
+2. Pick a folder: move with the arrow keys, open with Enter or Right, go back with Left or Esc, and choose **Organize this folder**. Or press `O` for a Finder window, or drag a folder onto the window. Tab moves between FOLDERS, UPLOADS and ORGANIZE.
 3. Read the plan. `skip` means that folder is left alone.
 4. Click **Rename these folders**, then click **Yes**.
 
