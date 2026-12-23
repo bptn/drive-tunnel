@@ -163,13 +163,17 @@ def spelled(name: str, rules: dict) -> tuple:
     known = {word.casefold(): word for word in EVENT_WORDS}
     for key in ("events", "locations", "content_types", "components", "contractors"):
         known.update({piece.casefold(): piece for word in rules[key] for piece in re.findall(r"[A-Za-z]+", word)})
+    listed = [word for key in ("events", "locations", "content_types", "components", "contractors") for word in rules[key]]
+    listed += rules.get("written_as", {}).values()
+    exact = [match.span() for word in listed for match in re.finditer(word_pattern(word), name, re.IGNORECASE)]
     fixed = []
 
     def fix(match):
         word = match.group()
         low = word.casefold()
         right = told.get(low)
-        if right is None and len(word) >= 5 and low not in known:
+        already = any(start < match.end() and match.start() < end for start, end in exact)
+        if right is None and not already and len(word) >= 5 and low not in known:
             near = [known[each] for each in known if len(each) >= 5 and one_slip(low, each)]
             right = near[0] if len(near) == 1 else None
         if right is None or right.casefold() == low:
@@ -437,9 +441,8 @@ def holds_cards(path: Path) -> bool:
         return False
 
 
-def shared_row(relative: Path) -> dict:
+def shared_row(relative: Path, name: str) -> dict:
     """Material for more than one event goes together in one folder at the top."""
-    name = relative.name
     if re.search(r"sound[\s_-]*effect", name, re.IGNORECASE):
         new_name = "Shared_Audio_SoundEffects"
     elif re.search(r"music", name, re.IGNORECASE):
@@ -485,8 +488,9 @@ def links_out(folder: Path) -> bool:
 
 
 def taken(item: dict, source: Path, target: Path) -> bool:
-    """Something is already there. A plain rename may meet itself; a move may not."""
-    return os.path.lexists(target) and (bool(item.get("to")) or not target.exists() or not target.samefile(source))
+    """Something is already there. A plain rename may meet itself; a move, or an earlier round's shortcut, may not."""
+    return os.path.lexists(target) and (
+        bool(item.get("to")) or target.is_symlink() or not target.samefile(source))
 
 
 def target_of(root: Path, item: dict) -> Path:
@@ -499,7 +503,7 @@ def propose(path: Path, root: Path, rules: dict, inherited: dict) -> dict:
     name, fixed = spelled(path.name, rules)
     facts = own_facts(name, rules)
     if path.name in SHARED_KINDS and not inherited.get("shared") and not inherited.get("event"):
-        return shared_row(relative)  # named before there was one place for these
+        return shared_row(relative, relative.name)  # named before there was one place for these
     if path.name.startswith("Shared_") or path.name == NOT_MEDIA:
         return row(relative, "keep", path.name, "Already the shared or not-event folder.")
     for key, what in (("events", "event"), ("locations", "city"), ("years", "year")):
@@ -511,7 +515,7 @@ def propose(path: Path, root: Path, rules: dict, inherited: dict) -> dict:
     if inherited.get("shared") and not facts["event"]:
         return row(relative, "keep", relative.name, "Inside shared material. Left as it is.")
     if not event and facts["shared"]:
-        return shared_row(relative)
+        return with_spelling(shared_row(relative, name), fixed)
     if not event:
         return row(relative, "needs-decision", "", "No event name on this folder or its parent. Nothing was guessed.")
     kinds, words = contents_of(path, rules)
@@ -552,10 +556,14 @@ def propose(path: Path, root: Path, rules: dict, inherited: dict) -> dict:
     note = "Event and year come from the parent." if not facts["event"] or not facts["year"] else "Built only from words already on the folder."
     if top and "LocationUnconfirmed" in parts:
         note = "No city was written on the folder, so the name says LocationUnconfirmed."
-    item = ready_or_same(relative, new_name, note)
+    return with_spelling(ready_or_same(relative, new_name, note), fixed)
+
+
+def with_spelling(item: dict, fixed: list) -> dict:
     if fixed and item["action"] == "rename":
         item["spelling"] = fixed
-        item["note"] = "Spelling: " + ", ".join(f"{wrong} becomes {right}" for wrong, right in fixed) + ". " + note
+        changes = ", ".join(f"{wrong} becomes {right}" for wrong, right in fixed)
+        item["note"] = f"Spelling: {changes}. {item['note']}"
     return item
 
 
@@ -619,7 +627,7 @@ def event_above(root: Path, rules: dict) -> dict:
     for folder in reversed([chosen, *chosen.parents]):
         if folder == home or folder in home.parents or folder.parent == Path("/Volumes"):
             continue
-        facts = own_facts(folder.name, rules)
+        facts = own_facts(spelled(folder.name, rules)[0], rules)
         if context or (facts["event"] and facts["year"]):
             context = handed_down(facts, {**context, "inside": True})
     return context
@@ -793,15 +801,32 @@ def find_undo(root: Path) -> tuple:
     """
     if not UNDO_DIR.is_dir():
         return None, None
+    found, later = None, {}  # later: a record's file name, and the round made after it
     for path in sorted(UNDO_DIR.glob("*.json"), key=lambda each: each.stat().st_mtime, reverse=True):
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
-            for action in record["actions"]:
-                if any(path_ and is_folder(path_, action["identity"]) for path_ in spots(root, action)):
-                    return path, record
-        except (OSError, ValueError, KeyError, TypeError):
+            if record.get("after"):
+                later[record["after"]] = (path, record)
+            if not found and any(place and is_folder(place, action["identity"])
+                                 for action in record["actions"] for place in spots(root, action)):
+                found = (path, record)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
-    return None, None
+    # A later round comes first even if its folders have been moved away since.
+    while found and found[0].name in later:
+        found = later.pop(found[0].name)
+    return found or (None, None)
+
+
+def finished(root: Path, record: dict) -> bool:
+    """Every folder in this record is where the round put it, so another round may follow."""
+    if "unfinished" in record:
+        return not record["unfinished"]
+    for action in record["actions"]:  # written before rounds were marked
+        place = root / (action.get("to") or f"{action['parent']}/{action['new']}")
+        if not is_folder(place.resolve(), action["identity"]):
+            return False
+    return True
 
 
 def read_undo(root: Path) -> tuple:
@@ -853,10 +878,10 @@ def preflight(root: Path, renames: list) -> None:
             raise SystemExit(f"{new_name} already exists. Nothing was changed.")
 
 
-def rollback(root: Path, record: Path, done: list, root_readme: str) -> list:
+def rollback(root: Path, record: Path, done: list, root_readme: str, after: str) -> list:
     note = root / root_readme if root_readme else None
     sha = digest(note.read_text(encoding="utf-8")) if note and note.is_file() else ""
-    return finish_undo(root, record, list(reversed(done)), root_readme, sha)
+    return finish_undo(root, record, list(reversed(done)), root_readme, sha, after)
 
 
 def shortcut_text(action: dict) -> str:
@@ -867,8 +892,9 @@ def shortcut_text(action: dict) -> str:
 def apply_plan(root: Path, plan: dict) -> list:
     if Path(plan["root"]).resolve() != root.resolve():
         raise SystemExit("This plan was written for a different disk. Run plan again.")
-    earlier = find_undo(root)[1]
-    if earlier and earlier.get("unfinished"):  # a finished one is fine: undo takes the newest first
+    earlier_path, earlier = find_undo(root)
+    follows = earlier_path.name if earlier else ""
+    if earlier and not finished(root, earlier):  # a finished one is fine: undo takes the newest first
         raise SystemExit("An earlier rename or undo on this disk did not finish. Put the old names back first.")
     before = count_media(root)
     if (before["mov"], before["mxf"], before["mp4"]) != (
@@ -911,13 +937,13 @@ def apply_plan(root: Path, plan: dict) -> list:
                 if not os.path.lexists(target.parent):
                     entry["made"] = target.parent.name
             done.append(entry)
-            save_undo(root, record, done, "")  # written down before anything moves
+            save_undo(root, record, done, "", follows)  # written down before anything moves
             if taken(item, source, target):  # made since the check
                 raise SystemExit(f"{item['new_name']} already exists.")
             if entry.get("made"):
                 target.parent.mkdir()
                 entry["made_identity"] = identity(target.parent)
-                save_undo(root, record, done, "")
+                save_undo(root, record, done, "", follows)
             if item.get("to") and settled(root, target.parent.relative_to(root).as_posix()) is None:
                 raise SystemExit(f"{target.parent.name} is not a normal folder on this disk.")
             source.rename(target)
@@ -931,14 +957,14 @@ def apply_plan(root: Path, plan: dict) -> list:
                 text = readme_text(item["new_name"], old_name, item["note"])
                 write_text_safely(readme, text)
                 entry["readme"], entry["sha"] = note_name, digest(text)
-                save_undo(root, record, done, "")
+                save_undo(root, record, done, "", follows)
         root_readme = write_root_readme(root, plan)
         after = count_media(root)
         if (before["mov"], before["mxf"], before["mp4"]) != (after["mov"], after["mxf"], after["mp4"]):
             raise SystemExit("Media counts changed.")
-        save_undo(root, record, done, root_readme, unfinished=False)
+        save_undo(root, record, done, root_readme, follows, unfinished=False)
     except BaseException as exc:  # Ctrl-C too
-        blocked = rollback(root, record, done, root_readme)
+        blocked = rollback(root, record, done, root_readme, follows)
         if blocked:
             raise SystemExit(f"Renaming stopped part way. {blocked_message(blocked)}") from exc
         if isinstance(exc, SystemExit):
@@ -966,8 +992,8 @@ def write_root_readme(root: Path, plan: dict) -> str:
     return note_name
 
 
-def save_undo(root: Path, record: Path, done: list, root_readme: str, unfinished: bool = True) -> None:
-    payload = {"actions": list(reversed(done)), "root_readme": root_readme, "unfinished": unfinished}
+def save_undo(root: Path, record: Path, done: list, root_readme: str, after: str, unfinished: bool = True) -> None:
+    payload = {"actions": list(reversed(done)), "root_readme": root_readme, "after": after, "unfinished": unfinished}
     if root_readme:
         payload["root_sha"] = digest((root / root_readme).read_text(encoding="utf-8"))
     write_text_safely(record, json.dumps(payload, indent=2) + "\n")
@@ -1034,11 +1060,13 @@ def undo_actions(root: Path, actions: list) -> list:
     return blocked
 
 
-def finish_undo(root: Path, record: Path, actions: list, root_readme: str, root_sha: str = "") -> list:
+def finish_undo(root: Path, record: Path, actions: list, root_readme: str, root_sha: str = "",
+                after: str = "") -> list:
     """Undo these entries. The record is removed only once every one of them is back."""
     blocked = undo_actions(root, actions)
     if blocked:
-        left = {"actions": blocked, "root_readme": root_readme, "root_sha": root_sha, "unfinished": True}
+        left = {"actions": blocked, "root_readme": root_readme, "root_sha": root_sha, "after": after,
+                "unfinished": True}
         write_text_safely(record, json.dumps(left, indent=2) + "\n")
         return blocked
     if root_readme == drive_note_name(root) and unchanged(root / root_readme, root_sha):
@@ -1049,8 +1077,10 @@ def finish_undo(root: Path, record: Path, actions: list, root_readme: str, root_
 
 def undo(root: Path) -> list:
     path, record = read_undo(root)
-    return finish_undo(
-        root, path, record["actions"], record.get("root_readme") or "", record.get("root_sha") or "")
+    # Marked before anything moves, so a round cannot be added to a half-undone drive.
+    write_text_safely(path, json.dumps(dict(record, unfinished=True), indent=2) + "\n")
+    return finish_undo(root, path, record["actions"], record.get("root_readme") or "", record.get("root_sha") or "",
+                       record.get("after") or "")
 
 
 def blocked_message(blocked: list) -> str:
