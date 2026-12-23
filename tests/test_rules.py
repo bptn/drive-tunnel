@@ -918,6 +918,38 @@ class OrganizeScreen(Base):
         self.assertTrue(browser.organizing)
         self.assertFalse(browser.ready)
 
+    def test_tab_goes_round_all_three_screens(self):
+        browser, seen = self.browser(), []
+        browser.organizing, browser.uploads_open = False, True
+        for _ in range(3):
+            browser.handle("key", "\t", [])
+            seen.append((browser.ready, browser.organizing))
+        self.assertEqual(seen, [(True, False), (False, True), (False, False)])
+
+    def test_a_folder_is_chosen_in_finder(self):
+        self.rules()
+        disk = self.event()
+        self.d.choose_in_finder = lambda folder_to_organize=False: [disk]
+        browser = self.browser()
+        browser.keyboard = type("Keys", (), {"discard_keys": lambda self: None})()
+        browser.handle("key", "o", [])
+        self.assertEqual(browser.disk, disk)
+        self.assertTrue(any(item["action"] == "rename" for item in browser.plan["changes"]))
+
+    def test_only_a_click_on_the_word_yes_confirms(self):
+        self.d.screen = lambda lines: None
+        for click, expected in (("40;3", False), ("7;3", False), ("2;3", True), ("2;4", False)):
+            browser = self.browser()
+            browser.keyboard = type("Keys", (), {
+                "discard_keys": lambda self: None, "next_action": lambda self, c=click: ("click", c)})()
+            self.assertEqual(browser.yes_no("Rename?"), expected, click)
+
+    def test_the_whole_home_folder_is_not_planned(self):
+        self.rules()
+        browser = self.browser()
+        browser.use_disk(Path.home())
+        self.assertIsNone(browser.plan)
+
     def test_a_long_new_name_is_shown_in_full(self):
         self.rules()
         disk = self.tmp / "SSD"

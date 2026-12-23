@@ -1901,9 +1901,17 @@ chosen.join('\\n');
 """
 
 
-def choose_in_finder() -> list:
+def choose_in_finder(folder_to_organize: bool = False) -> list:
     """Open the Mac file window. Returns the files and folders picked, or [] on cancel."""
-    result = subprocess.run(["osascript", "-l", "JavaScript", "-e", PICKER], capture_output=True, text=True)
+    script = PICKER
+    if folder_to_organize:  # one folder, starting from the person's own files
+        for old, new in (("canChooseFiles = true", "canChooseFiles = false"),
+                         ("allowsMultipleSelection = true", "allowsMultipleSelection = false"),
+                         ("Choose files or folders to upload. Hold Command or Shift to select more than one.",
+                          "Choose the folder to organize."),
+                         ("fileURLWithPath('/Volumes')", "fileURLWithPath($.NSHomeDirectory())")):
+            script = script.replace(old, new)
+    result = subprocess.run(["osascript", "-l", "JavaScript", "-e", script], capture_output=True, text=True)
     if result.returncode != 0:
         raise OSError("Couldn't open the Finder window. Drag your files in instead.")
     return [Path(line) for line in result.stdout.splitlines() if line and Path(line).exists()]
@@ -2534,7 +2542,10 @@ class Browser:
             lines.append("Drop your naming-steps text file here once. It stays on this computer.")
         else:
             lines.append("Word list is saved on this computer.")
-        lines.append("Drop a drive or a folder, or click one.")
+        lines.append("Choose what to organize:")
+        self.clicks[len(lines) + 1] = ("organize", ("choose",))
+        lines.append("  \033[4mChoose a folder (Desktop, Documents, any drive)\033[24m")
+        before = len(lines)
         for path in connected_disks():
             label = printable(path.name)[: max(1, width - 4)]
             self.clicks[len(lines) + 1] = ("organize", ("disk", path))
@@ -2542,8 +2553,8 @@ class Browser:
                 lines.append(f" \033[7m {label} \033[0m")
             else:
                 lines.append(f"  {label}")
-        if len(lines) == len(head) + 3:
-            lines.append("  No external drive is plugged in. You can still drop a folder.")
+        if len(lines) == before:
+            lines.append("  No external drive is plugged in. You can also drag a folder in.")
         lines.append("")
         changes = [item for item in (self.plan or {}).get("changes", []) if item["action"] in {"rename", "needs-decision"}]
         if self.disk and self.plan is not None:
@@ -2578,13 +2589,16 @@ class Browser:
             lines.append("\033[4mPut the old names back\033[24m")
         if self.note:
             lines.append(printable(self.note)[:width])
-        lines.append("Zip is not on this screen yet. Open Uploads and drop a folder to upload it.")
+        lines.append(paint(clip("O choose folder    R rename    U put names back    Tab folders    Q quit", width), "gray"))
         screen(lines)
 
     def use_disk(self, path: Path, keep_note: bool = False) -> None:
         path = Path(path)
         if path.is_symlink() or not path.is_dir():
             self.note = "Drop a folder, or click a drive."
+            return
+        if path == Path(path.anchor) or path == Path.home():
+            self.note = "That is too much at once. Choose a folder inside it."
             return
         try:
             rules = load_organize_rules()
@@ -2657,10 +2671,12 @@ class Browser:
         clicked = kind == "click"
         if clicked:
             try:
-                row = int(value.split(";")[1])
-            except (IndexError, ValueError):
+                column, row = (int(part) for part in value.split(";"))
+            except ValueError:
                 return False
             value = {3: "y", 4: "n"}.get(row, "")
+            if not value or column > len(lines[row - 1]):  # blank space beside the word is not an answer
+                return False
             kind = "key"
         return kind == "key" and value in ("y", "Y") and (clicked or self.keyboard.idle(0.1))
 
@@ -2728,9 +2744,21 @@ class Browser:
         self.uploads.frozen = False
         self.uploads.wake.set()
 
+    def organize_choose(self) -> None:
+        try:
+            chosen = choose_in_finder(folder_to_organize=True)
+        except OSError:
+            self.note = "Couldn't open the Finder window. Drag the folder in instead."
+            return
+        self.keyboard.discard_keys()  # keys typed behind the Finder window answer nothing
+        if chosen:
+            self.use_disk(chosen[0])
+
     def organize_click(self, item: tuple) -> None:
         kind = item[0]
-        if kind == "disk":
+        if kind == "choose":
+            self.organize_choose()
+        elif kind == "disk":
             self.use_disk(item[1])
         elif kind == "rename":
             self.organize_apply()
@@ -3106,8 +3134,16 @@ class Browser:
             return False
         self.quit_asked = False
         if self.organizing:
+            if self.typed and len(value) == 1 and value.isprintable():  # the rest of a dropped path
+                return self.organize_receive("piece", value)
             if value == "\t":
-                self.show_tab("queue")
+                self.show_tab("folders")
+            elif value in ("o", "O"):
+                self.organize_choose()
+            elif value in ("r", "R"):
+                self.organize_apply()
+            elif value in ("u", "U"):
+                self.organize_undo()
             elif value == "UP":
                 self.plan_index = max(0, self.plan_index - 1)
             elif value == "DOWN":
@@ -3117,8 +3153,8 @@ class Browser:
                 self.disk, self.plan = None, None
                 self.note = "Drop a drive, or click its name."
             return True
-        if value == "\t":
-            self.ready, self.typed = not self.ready, ""
+        if value == "\t":  # Folders, Uploads, Organize, and round again
+            self.show_tab("organize" if self.ready else "queue")
             return True
         if self.ready and self.typed:
             return self.collect(value, rows)

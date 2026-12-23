@@ -375,6 +375,10 @@ def digest(text: str) -> str:
 
 
 def build_plan(root: Path, rules: dict) -> dict:
+    here = root.parts
+    if (any(part in CARD_ROOTS or part.startswith(ADOBE_PREFIXES) or RECORDS.search(part) for part in here)
+            or CARD_NAME.match(root.name)):
+        raise SystemExit("This is a camera card, editing or copy-log folder. Choose the event folder above it.")
     counts = count_media(root)
     changes = []
     inherited_by = {Path("."): {}}

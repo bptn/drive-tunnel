@@ -246,6 +246,12 @@ class TopDown(unittest.TestCase):
         rows = organize.render(organize.build_plan(self.root, self.rules)).splitlines()
         self.assertEqual(sum(row.startswith("rename  ") for row in rows), 1)
 
+    def test_a_card_or_log_folder_cannot_be_planned_on_its_own(self):
+        for inner in ("DCIM", "DCIM/105_S1_2", "Panasonic_PRIVATE/PANA_GRP", "TransferLogs"):
+            (self.root / inner).mkdir(parents=True, exist_ok=True)
+            with self.assertRaises(SystemExit):
+                organize.build_plan(self.root / inner, self.rules)
+
     def test_every_city_is_imported(self):
         rules = organize.lists_from_text("Location: Baycity, Lakeside.\nEvent: Northstar.")
         self.assertEqual(rules["locations"], ["Baycity", "Lakeside"])
