@@ -531,7 +531,8 @@ def look_inside(top: Path, words: Words, above: dict | None = None) -> dict:
             every += below
             if held or any(part.get("subject") or part["status"] == "ask" for part in child_parts):
                 parts += child_parts  # a folder of notes has no say in what was filmed
-        stated = any(sure for sure, _word in words.clues(organize.spelled(folder.name, words.rules)[0])[0].values())
+        # One written subject reports one answer. Two, or none, pass the file readings through.
+        stated = sum(sure for sure, _word in words.clues(organize.spelled(folder.name, words.rules)[0])[0].values()) == 1
         if not parts:
             return None, formats, every, []
         answer = own_name(folder, together(parts), formats, words, known["subject above"], parts)
@@ -541,7 +542,7 @@ def look_inside(top: Path, words: Words, above: dict | None = None) -> dict:
             answer = result("nothing", why="The folders inside are named one by one.")
         # The folder above hears what is really in here, not its own subject said back to it.
         upward = own_name(folder, together(parts), formats, words, [], parts) if known["subject above"] else answer
-        reported = [upward] if stated else parts
+        reported = [upward] if stated or upward["status"] == "ask" else parts
         adds, status, question, odd = placed(every, known, folder, words, len(parts) > 1)
         if question:
             answers[folder] = {**answer, "status": "ask", "subject": None, "why": question, "odd": odd, "adds": {}}

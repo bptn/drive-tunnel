@@ -312,6 +312,16 @@ class Folders(unittest.TestCase):
         self.assertEqual(rows["Northstar 2024/Interviews"]["status"], "ask")
         self.assertEqual(rows["Harbor 2026/Interviews"]["status"], "ask")
         self.assertNotEqual(rows["Harbor 2026"]["status"], "strong")
+        self.put("Northstar 2026/Interviews/Photos", numbered("interview"))
+        self.put("Harbor 2023/Interviews/Broll and Keynotes/card 1", ["PANA3319.mov"])
+        self.put("Harbor 2023/Interviews/Broll and Keynotes/card 2", numbered("broll"))
+        self.put("Harbor 2023/Interviews/Interviews and Broll/card 1", numbered("interview"))
+        self.put("Harbor 2023/Interviews/Interviews and Broll/card 2", numbered("cooking"))
+        rows = self.rows()
+        self.assertEqual(rows["Northstar 2026/Interviews/Photos"]["status"], "ask")
+        self.assertNotEqual(rows["Northstar 2026/Interviews"]["status"], "strong")
+        self.assertEqual(rows["Harbor 2023/Interviews"]["status"], "ask")
+        self.assertNotEqual(rows["Harbor 2023"]["status"], "strong")
 
     def test_the_subject_above_is_used_and_a_disagreement_is_asked_about(self):
         self.put("Harbor 2024/Interviews/card 1", ["PANA3319.mov"])
