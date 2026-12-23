@@ -10,7 +10,7 @@ The user owns the product and makes the calls. Grok drafted the first version. C
 
 - `main` has the full-screen view, the upload queue and account switching, reviewed by Codex (notes in `docs/reviews/`).
 - Branch from `main`.
-- The folder organizer is the **ORGANIZE** tab in the full-screen view, and `organize.py` ([docs/organize.md](docs/organize.md)). It renames folders only after a yes. It does not move files into other folders, and it never deletes. `compress.py` makes one stored zip beside each event folder and compares it byte for byte before giving it its name. The word lists stay in the user's own rules file. Do not commit that file or quote its names. Delete-after-yes is still not built.
+- The folder organizer is the **ORGANIZE** tab in the full-screen view, and `organize.py` ([docs/organize.md](docs/organize.md)). It renames folders only after a yes. It moves only two things, both undoable: shared logos, music and sound effects into `Shared_MultiEvent_PromotionalAssets`, and disk speed tests into `_NotEventMedia`. Other loose files stay where they are, and it never deletes. `compress.py` makes one stored zip beside each event folder and compares it byte for byte before giving it its name. The word lists stay in the user's own rules file. Do not commit that file or quote its names. Delete-after-yes is still not built.
 
 ## Rules
 

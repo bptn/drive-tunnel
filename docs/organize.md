@@ -1,6 +1,6 @@
 # Folder organizer
 
-The organizer renames folders on a contractor disk so each name can be found by search. It can then make one zip per event folder. It does not upload, move files between folders, or delete footage.
+The organizer renames folders on a contractor disk so each name can be found by search. It can then make one zip per event folder. It does not upload or delete footage, and it moves only shared material and disk speed tests (see below).
 
 Nothing is renamed until you read the plan and answer `y`. A hidden shortcut keeps the old name, so a project that points at the old folder still opens. Camera clip files are never renamed. Card folders and Adobe preview folders are left alone.
 
@@ -54,10 +54,34 @@ From the folder's own name, and from the parent for the event and the year only:
 
 `Event_Year_Location_ContentType_Component_Contractor`
 
-A missing year becomes `YearUnconfirmed`. A top-level event folder with no city becomes `LocationUnconfirmed`. A city, stage, or contractor that is not already written on the folder is not added. A top-level folder that holds more than one kind of media stops at `Event_Year_Location`.
+The parent also passes down whether the footage is raw or edited. A missing year becomes `YearUnconfirmed`. A top-level event folder with no city becomes `LocationUnconfirmed`. A city, stage, or contractor that is not already written on the folder is not added. A top-level folder that holds more than one kind of media stops at `Event_Year_Location`.
 
 Folders are read from the top down. If you choose an event folder (its name states an event and a year), the folders inside take both from it, and the event folder itself keeps its name. A drive's own name is never used. A subfolder takes the event and year from the nearest folder above that states them clearly, even if that folder is skipped. Files inside camera card folders count toward the kind of media. Two-word search terms are joined, as in `PanelDiscussions`. Words the lists do not cover stay at the end of the name, so nothing is lost (a mixed top folder still stops at the place). Camera card copies and ingest or transfer log folders are left alone, along with everything inside them. The folder's old words also stay on the Search line of its note.
 
+Some details:
+
+- `DAY 1` and `Day one` are read as `Day1` when that is on the list. Dates such as `11-06-2025` stay whole.
+- A subfolder with a few stills among its clips is still named for the clips (at least 80% of the files).
+- Folders inside a template folder, and folders whose name is only six or more digits (cameras make these), are left alone.
+
+Two optional lines in the naming-steps file add what a folder name does not say:
+
+```
+Confirmed city: Northstar 2024, Northstar 2025 = Baycity
+Written as: Harbor Gala = Harbor_Gala
+```
+
+The first gives the city of an event whose folder has none. The second sets how an event is spelled in a name.
+
+## What it moves
+
+The plan shows these as `move`, and undo puts them back.
+
+- Logos, music and sound effects with no event name go into `Shared_MultiEvent_PromotionalAssets`. A hidden shortcut stays at the old place.
+- Disk speed test files go into `_NotEventMedia`. They get no shortcut.
+
+Nothing is moved onto something already there, and a folder holding a link to something outside it stays where it is.
+
 ## What this does not do yet
 
-It does not sort loose files or folders into other folders, and it does not delete an original after its zip is checked.
+It does not sort other loose files or folders into other folders, and it does not delete an original after its zip is checked.

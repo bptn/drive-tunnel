@@ -181,7 +181,7 @@ class Plan(unittest.TestCase):
         locked.mkdir()
         locked.chmod(0)
         try:
-            self.assertEqual(organize.file_kinds(locked), set())
+            self.assertFalse(organize.file_kinds(locked))
         finally:
             locked.chmod(0o700)
 
@@ -582,6 +582,176 @@ class Recovery(unittest.TestCase):
         path.write_text(json.dumps(dict(RULES, events=[1])))
         with self.assertRaises(SystemExit):
             organize.load_rules(path)
+
+
+class FullNames(unittest.TestCase):
+    """Names on a drive with several years of one event, and the two moves."""
+
+    setUp, folder = Plan.setUp, Plan.folder
+
+    RULES = dict(RULES, events=["Northstar", "Harbor", "Harbor Gala"], components=["Day1", "Day2", "Logos", "Music"],
+                 written_as={"Harbor Gala": "Harbor\u00ae_Gala"},
+                 confirmed=[["Northstar 2024", "Baycity"], ["Harbor Gala 2026", "Baycity"]])
+
+    def plan(self):
+        return {item["path"]: item for item in organize.build_plan(self.root, self.RULES)["changes"]}
+
+    def new(self, path):
+        return self.plan()[path]["new_name"]
+
+    def test_a_confirmed_city_and_spelling_are_used_only_for_that_event_and_year(self):
+        for name in ("NORTHSTAR 2024", "Northstar 2023", "HARBOR GALA 2026"):
+            self.folder(name + "/Footage")
+            self.folder(name + "/Music", "song.wav")
+        self.assertEqual(self.new("NORTHSTAR 2024"), "Northstar_2024_Baycity")
+        self.assertEqual(self.new("Northstar 2023"), "Northstar_2023_LocationUnconfirmed")
+        self.assertEqual(self.new("HARBOR GALA 2026"), "Harbor\u00ae_Gala_2026_Baycity")
+        self.assertEqual(self.new("HARBOR GALA 2026/Footage"), "Harbor\u00ae_Gala_2026_Video_RawFootage")
+
+    def test_a_written_city_wins_over_the_confirmed_one(self):
+        self.folder("Northstar_2024_Farville_Video")
+        self.assertIn("_Farville", self.new("Northstar_2024_Farville_Video"))
+
+    def test_days_cards_and_dates_stay_apart(self):
+        for name in ("DAY 1 Card 1", "Day two Card 2", "DAY 1 - 11-06-2024"):
+            self.folder("Northstar 2024/Footage/" + name)
+        base = "Northstar 2024/Footage/"
+        self.assertEqual(self.new(base + "DAY 1 Card 1"), "Northstar_2024_Video_RawFootage_Day1_Card_1")
+        self.assertEqual(self.new(base + "Day two Card 2"), "Northstar_2024_Video_RawFootage_Day2_Card_2")
+        self.assertEqual(self.new(base + "DAY 1 - 11-06-2024"), "Northstar_2024_Video_RawFootage_Day1_11-06-2024")
+
+    def test_a_few_stills_do_not_change_what_a_subfolder_is(self):
+        path = self.folder("Northstar 2024/Interviews", None)
+        for number in range(9):
+            (path / f"{number}.mov").write_bytes(b"x")
+        (path / "still.jpg").write_bytes(b"x")
+        self.assertEqual(self.new("Northstar 2024/Interviews"), "Northstar_2024_Video_Interviews")
+
+    def test_camera_numbers_and_template_insides_are_left_alone(self):
+        self.folder("Northstar 2024/Footage/09034919")
+        self.folder("Northstar 2024/Title templates/Footage")
+        plan = self.plan()
+        for path in ("Northstar 2024/Footage/09034919", "Northstar 2024/Title templates/Footage"):
+            self.assertNotEqual(plan.get(path, {}).get("action"), "rename")
+        self.assertEqual(plan["Northstar 2024/Title templates"]["action"], "rename")
+
+    def test_the_two_moves_and_undo(self):
+        self.folder("MISC/Logos", "mark.png")
+        self.folder("MISC/Sound Effects", "hit.wav")
+        (self.root / "MISC/DiskSpeedTestTemp1").write_bytes(b"speed")
+        before = sorted(str(path) for path in self.root.rglob("*"))
+        home = self.root / organize.SHARED_HOME
+        organize.apply_plan(self.root, organize.build_plan(self.root, self.RULES))
+        self.assertEqual((home / "Shared_PromotionalAssets_Logos/mark.png").read_bytes(), b"frame")
+        self.assertEqual((self.root / "MISC/Sound Effects/hit.wav").read_bytes(), b"frame")  # through the shortcut
+        self.assertEqual((self.root / organize.NOT_MEDIA / "DiskSpeedTestTemp1").read_bytes(), b"speed")
+        self.assertFalse([i for i in self.plan().values() if i["action"] == "rename"])
+        self.assertEqual(organize.undo(self.root), [])
+        self.assertEqual(sorted(str(path) for path in self.root.rglob("*")), before)
+
+    def test_undo_keeps_an_added_folder_that_holds_something_new(self):
+        self.folder("MISC/Logos", "mark.png")
+        organize.apply_plan(self.root, organize.build_plan(self.root, self.RULES))
+        mine = self.root / organize.SHARED_HOME / "mine.txt"
+        mine.write_text("keep")
+        organize.undo(self.root)
+        self.assertEqual(mine.read_text(), "keep")
+        self.assertTrue((self.root / "MISC/Logos/mark.png").is_file())
+
+    def test_a_plan_cannot_move_somewhere_else(self):
+        self.folder("MISC/Logos", "mark.png")
+        plan = organize.build_plan(self.root, self.RULES)
+        for item in plan["changes"]:
+            if item.get("to"):
+                item["to"] = "../" + item["new_name"]
+        with self.assertRaises(SystemExit):
+            organize.apply_plan(self.root, plan)
+
+    def test_two_shared_folders_with_one_destination_are_not_merged(self):
+        self.folder("One/Logos", "a.png")
+        self.folder("Two/Logos", "b.png")
+        self.assertNotIn("rename", [self.plan()[name]["action"] for name in ("One/Logos", "Two/Logos")])
+
+    def test_names_this_tool_writes_are_read_back(self):
+        rules = json.loads(json.dumps(dict(self.RULES, written_as={"Harbor Gala": "Gala"},
+                                           confirmed=[["Northstar 2024", "New Town"]])))
+        organize.complete(rules)
+        self.assertTrue(organize.is_event_folder("Gala_2026_Baycity", rules))
+        self.folder("Northstar 2024 Interviews")
+        self.folder("HARBOR GALA 2026 Baycity")
+        organize.apply_plan(self.root, organize.build_plan(self.root, rules))
+        self.assertTrue((self.root / "Gala_2026_Baycity_Video").is_dir() or (self.root / "Gala_2026_Baycity").is_dir())
+        self.assertFalse([i for i in organize.build_plan(self.root, rules)["changes"] if i["action"] == "rename"])
+
+    def test_only_a_speed_test_is_a_speed_test(self):
+        (self.root / "Disk Speed Testimonial.mov").write_bytes(b"x")
+        (self.root / "DiskSpeedTest.mov").write_bytes(b"x")
+        (self.root / "Disk Speed Test 2.tmp").write_bytes(b"x")
+        self.assertEqual(list(self.plan()), ["Disk Speed Test 2.tmp"])
+
+    def test_a_folder_with_a_link_leading_out_is_not_moved(self):
+        self.folder("MISC/Logos", "mark.png")
+        os.symlink("../other.png", self.root / "MISC/Logos/link.png")
+        self.assertEqual(self.plan()["MISC/Logos"]["action"], "needs-decision")
+
+    def test_a_move_never_lands_on_something_already_there(self):
+        self.folder("MISC/Logos", "mark.png")
+        (self.root / organize.SHARED_HOME).mkdir()
+        mine = self.root / organize.SHARED_HOME / "Shared_PromotionalAssets_Logos"
+        before = organize.build_plan(self.root, self.RULES)
+        os.symlink("../MISC/Logos", mine)
+        self.assertEqual(self.plan()["MISC/Logos"]["action"], "needs-decision")
+        with self.assertRaises(SystemExit):
+            organize.apply_plan(self.root, before)
+        self.assertTrue(mine.is_symlink())
+
+    def test_undo_leaves_a_folder_that_replaced_the_added_one(self):
+        self.folder("MISC/Logos", "mark.png")
+        organize.apply_plan(self.root, organize.build_plan(self.root, self.RULES))
+        home = self.root / organize.SHARED_HOME
+        home.rename(self.root / "aside")
+        home.mkdir()
+        (self.root / "aside/Shared_PromotionalAssets_Logos").rename(home / "Shared_PromotionalAssets_Logos")
+        self.assertEqual(organize.undo(self.root), [])
+        self.assertTrue(home.is_dir())
+
+    def test_a_retried_undo_still_removes_the_added_folder(self):
+        for number in (1, 2):
+            (self.root / f"DiskSpeedTest{number}").write_bytes(b"x")
+        organize.apply_plan(self.root, organize.build_plan(self.root, self.RULES))
+        for number in (1, 2):  # whichever of them made the folder
+            (self.root / f"DiskSpeedTest{number}").write_bytes(b"in the way")
+            organize.undo(self.root)
+            (self.root / f"DiskSpeedTest{number}").unlink()
+            self.assertEqual(organize.undo(self.root), [])
+            self.assertFalse((self.root / organize.NOT_MEDIA).exists())
+            if number == 1:
+                organize.apply_plan(self.root, organize.build_plan(self.root, self.RULES))
+
+    def test_shared_folders_from_an_earlier_version_are_gathered(self):
+        self.folder("Shared_Audio_Music", "song.wav")
+        self.assertEqual(self.plan()["Shared_Audio_Music"]["to"], f"{organize.SHARED_HOME}/Shared_Audio_Music")
+
+    def test_choosing_the_shared_folder_itself_moves_nothing(self):
+        self.folder(f"{organize.SHARED_HOME}/Shared_Audio_Music", "song.wav")
+        plan = organize.build_plan(self.root / organize.SHARED_HOME, self.RULES)
+        self.assertEqual([item["action"] for item in plan["changes"]], ["keep"])
+
+    def test_template_samples_do_not_name_the_parent(self):
+        path = self.folder("Northstar 2024/Stills", "still.jpg")
+        (path / "Title templates").mkdir()
+        for number in range(9):
+            (path / "Title templates" / f"{number}.mov").write_bytes(b"x")
+        self.assertEqual(self.new("Northstar 2024/Stills"), "Northstar_2024_Photos_Stills")
+
+    def test_moves_are_counted_apart_from_renames(self):
+        self.assertEqual(organize.counted([{}, {}, {"to": "x"}], "rename", "move"), "rename 2 folders and move 1 item")
+
+    def test_the_two_extra_lines_are_imported(self):
+        rules = organize.lists_from_text("Confirmed city: Northstar 2024, Harbor 2025 = Baycity\n"
+                                         "Written as: Harbor Gala = Harbor_Gala\nContentType: Video, Photos.\n")
+        self.assertEqual(rules["confirmed"], [["Northstar 2024", "Baycity"], ["Harbor 2025", "Baycity"]])
+        self.assertEqual(rules["written_as"], {"Harbor Gala": "Harbor_Gala"})
 
 
 if __name__ == "__main__":
