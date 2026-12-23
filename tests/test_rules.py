@@ -563,10 +563,63 @@ class SecondLook(Base):
         os.environ["NO_COLOR"] = "1"
         self.addCleanup(os.environ.pop, "NO_COLOR", None)
         uploads = d.Uploads(None)
-        item = self.queued(self.file("\u6f22" * 40 + ".bin", b"1"), status="done", detail="contents not checked")
+        item = self.queued(self.file("\u6f22" * 40 + ".bin", b"1"), status="done", unchecked=True, detail="contents not checked")
         row = uploads.rows_for(item, 60)[0]
         self.assertLessEqual(d.columns(row), 60)
-        self.assertIn("contents not checked", row)
+        self.assertIn("(not checked)", row)
+
+    def test_an_apostrophe_and_a_letter_in_one_read_stay_in_the_search(self):
+        browser = self.searching()
+        for kind, value in self.d.split_input(b"'s")[0]:
+            browser.handle(kind, value, [])
+        self.assertEqual((browser.ready, browser.searching, browser.search), (False, True, "'s"))
+
+    def test_a_rewrite_that_restores_the_date_is_not_called_a_match(self):
+        d = self.d
+        match = self.drive_copy(self.big.read_bytes())
+        real = d.md5_file
+
+        def rewritten(path):
+            digest, old = real(path), path.stat()
+            with path.open("r+b") as handle:
+                handle.write(b"z")
+            os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
+            return digest
+
+        d.md5_file = rewritten
+        with self.assertRaises(SystemExit):
+            self.upload([match])
+
+    def test_a_real_file_dropped_during_a_search_is_uploaded(self):
+        browser, got = self.searching(), []
+        browser.confirm = lambda paths: got.extend(paths) or False
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(self.big.parent)
+        browser.handle("piece", f'"{self.big.name}"', [])
+        self.assertEqual([path.name for path in got], [self.big.name])
+
+    def test_a_file_name_cannot_mark_a_result_unchecked(self):
+        item = self.queued(self.big, status="done", detail='saved in Drive as "not checked (2).bin"')
+        self.assertNotIn("(not checked)", self.d.Uploads(None).line(item))
+
+    def test_a_permissions_change_does_not_fail_an_unverified_upload(self):
+        self.intercept_upload()
+
+        def send(*args):
+            self.big.chmod(0o600)
+            return {"id": "new"}
+
+        self.d.stream_file = send
+        self.big.chmod(0o644)
+        self.d.upload_one(None, self.big, "f", False, False, existing=[])
+
+    def test_a_narrow_window_still_says_not_checked(self):
+        os.environ["NO_COLOR"] = "1"
+        self.addCleanup(os.environ.pop, "NO_COLOR", None)
+        item = self.queued(self.file("clip.mov", b"1"), status="done", unchecked=True,
+                           detail="already in Drive, contents not checked")
+        self.assertIn("(not checked)", self.d.Uploads(None).rows_for(item, 50)[0])
 
 
 class Searching(Base):
