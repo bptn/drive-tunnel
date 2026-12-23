@@ -1,6 +1,6 @@
 # Folder organizer
 
-The organizer renames folders on a contractor disk so each name can be found by search. It does not upload, zip, or delete footage.
+The organizer renames folders on a contractor disk so each name can be found by search. It can then make one zip per event folder. It does not upload, move files between folders, or delete footage.
 
 Nothing is renamed until you read the plan and answer `y`. A hidden shortcut keeps the old name, so a project that points at the old folder still opens. Camera clip files are never renamed. Card folders and Adobe preview folders are left alone.
 
@@ -17,9 +17,19 @@ Open Drive Tunnel. Click the **ORGANIZE** tab.
 3. Read the plan. `skip` means that folder is left alone.
 4. Click **Rename these folders**, then click **Yes**.
 
-Old names stay as hidden shortcuts. Click **Put the old names back**, then **Yes**, to undo. The undo record is kept on the computer that did the renaming, not on the disk, so undo on that computer. Undo only moves a folder that is the same one the organizer renamed. To upload, open **UPLOADS** and drop the folder. Zip is not a button yet.
+Old names stay as hidden shortcuts. Click **Put the old names back**, then **Yes**, to undo. The undo record is kept on the computer that did the renaming, not on the disk, so undo on that computer. Undo only moves a folder that is the same one the organizer renamed. To upload, open **UPLOADS** and drop the folder.
 
 If this computer has no Google sign-in, Drive Tunnel opens on Organize. Uploads stay closed until you sign in.
+
+## Compress
+
+After renaming, press `Z` or click **Compress into zip files**, then **Yes**. Each event folder gets one zip beside it with the same name. If you chose an event folder itself, that folder gets the zip.
+
+- Files are stored, not recompressed, so a zip is about the size of its folder. `.DS_Store` and `._` files are left out, and shortcuts stay shortcuts.
+- A folder is skipped if it already has a zip, or if the disk would have less than 2 GB left.
+- Every file in the zip is compared with the original, byte for byte. The zip gets its name only if all of them match. Until then it ends in `.zip.partial`.
+- Esc, twice, stops it and removes the unfinished zip.
+- The original folder always stays.
 
 ## Commands
 
@@ -50,4 +60,4 @@ Folders are read from the top down. If you choose an event folder (its name stat
 
 ## What this does not do yet
 
-It does not zip the folder, compare the zip to the original, or delete the original. Those stay a separate step, and only after you ask.
+It does not sort loose files or folders into other folders, and it does not delete an original after its zip is checked.

@@ -39,7 +39,7 @@ The consent screen is Internal, so accounts outside the organization cannot sign
 
 ## Planned
 
-Navigation stays simple and keyboard-first, and will be refined with use. The upload queue is built. Sign-in from inside the view, zip, and delete-after-yes are not.
+Navigation stays simple and keyboard-first, and will be refined with use. The upload queue is built. Zip is built too. Sign-in from inside the view and delete-after-yes are not.
 
 ### Easier first run
 
@@ -52,8 +52,8 @@ Built. Items upload one at a time, the queue is saved, and it holds before 750 G
 ### Prepare a folder before upload
 
 1. **Reorganize.** Started in `organize.py`. It shows the planned renames from a local word list, changes nothing until approved, leaves a hidden shortcut under the old name, and can undo. It does not guess a city, stage, or contractor that is not already written on the folder. Zip and delete are still not part of this step.
-2. **Compress** the approved folder to a zip. Video barely shrinks, so storing without compression is likely the right default. The zip needs free space on the source drive.
-3. **Compare** every file inside the zip, byte for byte, with the original.
+2. **Compress** (built, `compress.py`) the approved folder to a zip. Video barely shrinks, so storing without compression is likely the right default. The zip needs free space on the source drive.
+3. **Compare** (built, part of compress) every file inside the zip, byte for byte, with the original.
 4. **Upload** the zip and check its MD5 against Drive.
 5. **Offer to remove the original** to free space: `y/N`, default No, only after steps 3 and 4 pass. Deletion cannot be undone.
 

@@ -61,6 +61,7 @@ SESSION_PATH = APP_DIR / "sessions.json"
 
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+import compress  # noqa: E402  one checked zip per event folder
 import organize  # noqa: E402  the folder planner, used by the Organize screen
 
 
@@ -2589,13 +2590,16 @@ class Browser:
         if self.disk and self.plan is not None and any(item["action"] == "rename" for item in changes):
             self.clicks[len(lines) + 1] = ("organize", ("rename",))
             lines.append("\033[4mRename these folders\033[24m")
+        if self.zippable():
+            self.clicks[len(lines) + 1] = ("organize", ("zip",))
+            lines.append("\033[4mCompress into zip files\033[24m")
         if self.disk and organize.find_undo(Path(self.disk))[1]:
             self.clicks[len(lines) + 1] = ("organize", ("undo",))
             lines.append("\033[4mPut the old names back\033[24m")
         if self.note:
             lines.append(printable(self.note)[:width])
         lines.append("")
-        lines += legend([("R", "rename"), ("U", "put names back"), ("Esc", "choose another"), ("Tab", "folders"),
+        lines += legend([("R", "rename"), ("Z", "compress"), ("U", "put names back"), ("Esc", "choose another"), ("Tab", "folders"),
                          ("Q", "quit")], width)
         screen(lines)
 
@@ -2802,6 +2806,102 @@ class Browser:
         self.use_disk(self.disk, keep_note=True)
         self.note = organize.blocked_message(blocked) if blocked else ""
 
+    def zippable(self) -> list:
+        """The event folders that would each get a zip: the chosen one, or those directly inside it."""
+        rules = load_organize_rules() if self.disk and self.plan is not None else None
+        if not rules:
+            return []
+        disk = Path(self.disk)
+        if self.plan.get("inside_event"):
+            return [disk]
+        return [disk / item["path"] for item in self.plan["changes"]
+                if "/" not in item["path"] and organize.is_event_folder(item["path"], rules)]
+
+    def organize_zip(self) -> None:
+        """One zip beside each event folder, checked byte for byte. The folders stay."""
+        folders = self.zippable()
+        if not folders:
+            self.note = "There are no event folders to compress here."
+            return
+        if any(item["action"] == "rename" for item in self.plan["changes"]):
+            self.note = "Rename the folders first, so the zips and what is inside them get the right names."
+            return
+        self.working("Measuring the folders\u2026")
+        ready, skipped, size = [], [], 0
+        for folder in folders:
+            reason = compress.problem(folder)
+            if reason:
+                skipped.append(f"{folder.name}: skipped, it {reason}.")
+            else:
+                ready.append(folder)
+                size += compress.size_of(compress.contents(folder))
+        if not ready:
+            self.result = ["Nothing was compressed.", *skipped]
+            return
+        what = f"{ready[0].name} ({human(size)})" if len(ready) == 1 else f"{len(ready)} folders ({human(size)})"
+        if not self.yes_no(f"Compress {what}? A zip takes about the same space. The folders stay."):
+            self.note = "Cancelled. Nothing was compressed."
+            return
+        done, lines = 0, []
+        for number, folder in enumerate(ready, start=1):
+            outcome = self.zip_one(folder, f"{number} of {len(ready)}")
+            lines.append(f"{folder.name}: {outcome}")
+            if outcome.startswith("stopped"):
+                break
+            done += outcome.startswith("zipped")
+        first = (f"Done. Compressed {plural(done, 'folder')}." if done == len(ready)
+                 else f"Compressed {done} of {plural(len(ready), 'folder')}.")
+        self.result = [first, *lines, *skipped]
+        self.note = "The original folders are still here. To upload a zip, open UPLOADS and drag it in." if done else ""
+
+    def zip_one(self, folder: Path, which: str) -> str:
+        """Zip in the background while showing how far it is. Esc, twice, stops it."""
+        state = {"phase": "Zipping", "done": 0, "total": 0, "outcome": ""}
+        stop = threading.Event()
+
+        def report(phase: str, done: int, total: int) -> None:
+            state.update(phase=phase, done=done, total=total)
+
+        def work() -> None:
+            try:
+                count = compress.zip_folder(folder, report, stop.is_set)
+                state["outcome"] = f"zipped and checked. Every byte of {plural(count, 'file')} matches."
+            except compress.Stopped:
+                state["outcome"] = "stopped. The unfinished zip was removed."
+            except Exception as exc:  # whatever went wrong, say so on screen
+                state["outcome"] = f"not zipped: {exc}."
+
+        worker = threading.Thread(target=work)
+        worker.start()
+        started, phase, asked = time.time(), "", False
+        try:
+            while worker.is_alive():
+                if state["phase"] != phase:
+                    phase, started = state["phase"], time.time()
+                done, total = state["done"], state["total"]
+                share = done / total if total else 0
+                left = time_left((time.time() - started) * (1 - share) / share) if share > 0.01 else ""
+                verb = "Zipping" if phase == "Zipping" else "Checking every byte of"
+                screen(["\033[1mDRIVE TUNNEL\033[0m", self.tab_bar(), "",
+                        paint(printable(f"{verb} {folder.name} ({which})"), "blue"),
+                        f"{share:.0%}  {human(done)} of {human(total)}  {left}", "",
+                        paint("Press Esc again to stop. The unfinished zip will be removed.", "yellow") if asked
+                        else paint("Esc stop", "gray")])
+                if self.keyboard.idle(0.3):
+                    continue
+                kind, value = self.keyboard.next()
+                if value == "QUIT" or (kind == "key" and value == "ESC" and asked):
+                    stop.set()
+                    break
+                if kind == "key":
+                    asked = value == "ESC"
+        except BaseException:  # Ctrl-C: never leave half a zip behind
+            stop.set()
+            raise
+        finally:
+            worker.join()
+        return state["outcome"]
+
     def hold_uploads(self) -> bool:
         """Folders must not move while one of them is being read for an upload."""
         with self.uploads.lock:
@@ -2838,6 +2938,8 @@ class Browser:
             self.open_place()
         elif kind == "back":
             self.back()
+        elif kind == "zip":
+            self.organize_zip()
         elif kind == "rename":
             self.organize_apply()
         elif kind == "undo":
@@ -3218,6 +3320,8 @@ class Browser:
                 self.show_tab("folders")
             elif value in ("o", "O"):
                 self.organize_choose()
+            elif value in ("z", "Z"):
+                self.organize_zip()
             elif value in ("r", "R"):
                 self.organize_apply()
             elif value in ("u", "U"):

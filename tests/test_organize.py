@@ -246,6 +246,25 @@ class TopDown(unittest.TestCase):
         rows = organize.render(organize.build_plan(self.root, self.rules)).splitlines()
         self.assertEqual(sum(row.startswith("rename  ") for row in rows), 1)
 
+    def test_search_words_are_imported_and_joined(self):
+        rules = organize.lists_from_text(
+            "Event: Northstar.\nContentType: Video, PromotionalAssets.\nEventComponent, if written: Day1.\n"
+            "Useful search words, when they are already on the folder: Opening Night, Lounges, Promotional Assets.")
+        self.assertEqual(rules["components"], ["Day1", "Opening Night", "Lounges"])
+        self.folder("Northstar 2024/opening night", filename="a.mp4")
+        rows = {item["path"]: item for item in organize.build_plan(self.root, rules)["changes"]}
+        self.assertEqual(rows["Northstar 2024/opening night"]["new_name"], "Northstar_2024_Video_OpeningNight")
+
+    def test_a_city_not_in_the_list_keeps_its_place(self):
+        self.folder("Northstar_2024_Farville_RawFootage")
+        self.folder("Northstar_2024_Oldtown", filename="a.txt")
+        self.folder("Northstar_2024_talks_notes", filename="a.txt")
+        rows = self.names()
+        self.assertEqual(rows["Northstar_2024_Farville_RawFootage"]["new_name"],
+                         "Northstar_2024_Farville_Video_RawFootage")
+        self.assertEqual(rows["Northstar_2024_Oldtown"]["action"], "keep")
+        self.assertIn("LocationUnconfirmed", rows["Northstar_2024_talks_notes"]["new_name"])
+
     def plan(self, root):
         return {item["path"]: item for item in organize.build_plan(root, self.rules)["changes"]}
 
