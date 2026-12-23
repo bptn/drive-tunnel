@@ -45,6 +45,10 @@ Navigation stays simple and keyboard-first, and will be refined with use. The up
 
 Built. The Mac installer brings its own Python, and the first start asks for the connection file. Not built: signing with an Apple Developer account, which would remove the macOS warning.
 
+### AI organizer
+
+A proposal, open for review: [ai-organizer.md](ai-organizer.md).
+
 ### Upload queue
 
 Built. Items upload one at a time, the queue is saved, and it holds before 750 GB in 24 hours. Drive does not report that figure, so it counts only uploads made by this tool on this computer.
