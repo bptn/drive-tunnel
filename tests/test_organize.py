@@ -204,11 +204,15 @@ class Plan(unittest.TestCase):
         folder = self.folder("Northstar 2024 Baycity", "a.CR3")
         (folder / "a.xmp").touch()
         plan = organize.build_plan(self.root, RULES)
-        self.assertEqual((plan["counts"]["media"], plan["counts"]["files"]), (1, 1))
-        (folder / "a.CR3").unlink()
+        self.assertEqual((plan["counts"]["photos"], plan["counts"]["files"]), (1, 1))
+        self.assertIn("1 photos, 0 sound files, 1 other files.", organize.render(plan))
+        (folder / "a.CR3").rename(folder / "a.braw")
         with self.assertRaisesRegex(SystemExit, "changed after the plan"):
             organize.apply_plan(self.root, plan)
         self.assertTrue(folder.is_dir())
+        old = dict(plan, counts={"mov": 0, "mxf": 0, "mp4": 0, "files": 2})
+        with self.assertRaisesRegex(SystemExit, "Run plan again"):
+            organize.render(old)
 
     def test_red_and_avchd_card_folders_stay(self):
         self.folder("Northstar 2024 Baycity/A001_0101AB.RDM/A001_C001_0101AB.RDC", "A001_C001.R3D")
