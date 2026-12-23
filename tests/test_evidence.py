@@ -343,6 +343,13 @@ class Folders(unittest.TestCase):
         rows = self.rows(rules)
         self.assertEqual(rows["Northstar 2020/Interviews/A Cam"]["status"], "ask")
         self.assertEqual(rows["Northstar 2020/Interviews/Day 1"]["status"], "ask")
+        self.put("Harbor 2019/Interviews/A Cam", ["bcam_interview_01.mov"])
+        self.put("Harbor 2018/A Cam", ["bcam_interview_01.mov", "ccam_interview_01.mov"])
+        self.put("Harbor 2019/Interviews/Day 1", ["day2_interview_01.mov"])
+        rows = self.rows(rules)
+        self.assertEqual(rows["Harbor 2019/Interviews/A Cam"]["status"], "ask")
+        self.assertEqual(rows["Harbor 2018/A Cam"]["status"], "ask")
+        self.assertEqual(rows["Harbor 2019/Interviews/Day 1"]["status"], "ask")
 
     def test_the_subject_above_is_used_and_a_disagreement_is_asked_about(self):
         self.put("Harbor 2024/Interviews/card 1", ["PANA3319.mov"])

@@ -496,10 +496,12 @@ def placed(names: list, known: dict, folder: Path, words: Words, split: bool) ->
     others = Counter({camera: count for camera, count in there.items()
                       if camera != here and camera.isdigit() == here.isdigit()})  # A and 1 may be one camera
     other, count = next(iter(others.most_common(1)), ("", 0))
-    # Two files that both name the other camera are enough when none name this one.
-    if here and count >= 2 and count > MIXED_ODD * sum(there.values()) and (
-            count >= STRONG_FILES or count >= STRONG_SHARE * len(names) or there.get(here, 0) == 0):
-        return {}, "", f"{where} says camera {here}, but {count} of its files say camera {other}.", []
+    wrong = sum(others.values())
+    named = spoken(sorted(others)) if len(others) > 1 else other
+    # One file that is the whole folder still counts. Two files count when none support this camera.
+    if here and wrong > MIXED_ODD * sum(there.values()) and (
+            wrong >= STRONG_FILES or wrong >= STRONG_SHARE * len(names) or (wrong >= 2 and there.get(here, 0) == 0)):
+        return {}, "", f"{where} says camera {here}, but {wrong} of its files say camera {named}.", []
     for key in ("components", "contractors"):
         tally = Counter(value for facts in read for value in facts[key])
         for alike, what in ((organize.is_day, "day"), (organize.is_place, "stage")) if key == "components" else (
@@ -508,9 +510,12 @@ def placed(names: list, known: dict, folder: Path, words: Words, split: bool) ->
             said = Counter({value: count for value, count in tally.items() if alike(value)})
             others = Counter({value: count for value, count in said.items() if value not in written})
             other, count = next(iter(others.most_common(1)), ("", 0))
-            if written and count >= 2 and count > MIXED_ODD * sum(said.values()) and (
-                    count >= STRONG_FILES or count >= STRONG_SHARE * len(names) or said.get(written[0], 0) == 0):
-                return {}, "", f"The {what} above or on {where} is {written[0]}, but {count} of its files say {other}.", []
+            wrong = sum(others.values())
+            named = spoken(sorted(others)) if len(others) > 1 else other
+            supported = any(said.get(word, 0) for word in written)
+            if written and wrong > MIXED_ODD * sum(said.values()) and (
+                    wrong >= STRONG_FILES or wrong >= STRONG_SHARE * len(names) or (wrong >= 2 and not supported)):
+                return {}, "", f"The {what} above or on {where} is {written[0]}, but {wrong} of its files say {named}.", []
         for value, count in tally.items():
             if count < STRONG_SHARE * len(names) or value in known.get(key, []):
                 continue
