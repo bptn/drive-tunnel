@@ -414,6 +414,26 @@ def own_name(folder: Path, answer: dict, formats: Counter, words: Words, above: 
                           why=f"{where} says {clear[0]}, but {'its' if where[0] == chr(34) else 'these'} files say {held}.")
         odd = answer["odd"] if answer["subject"] == clear[0] else []
         return result("strong", clear[0], subjects=clear, odd=odd, spelling=fixed, why=said)
+    if len(clear) > 1:
+        pieces = pieces if pieces is not None else [answer]
+        if answer["status"] == "ask":
+            return answer
+        questions = [part for part in pieces if part["status"] == "ask"]
+        if questions:
+            return questions[0]
+        outside, outside_parts = [], []
+        for part in pieces:
+            for subject in part_subjects(part):
+                if subject not in clear:
+                    outside_parts.append(part)
+                    if subject not in outside:
+                        outside.append(subject)
+        if outside and not only_strays(clear[0], outside_parts):
+            whose = "its" if where[0] == chr(34) else "these"
+            return result("ask", subjects=list(dict.fromkeys([*clear, *outside])),
+                          why=f"{where} says {spoken(clear)}, but {whose} files say {spoken(outside)}.")
+        return result("mixed", subjects=list(dict.fromkeys([*clear, *(answer.get("subjects") or [])])),
+                      why=f"{where} says {spoken(clear)}.")
     if answer["status"] == "nothing" and len(clues) == 1:
         (subject, (_sure, word)), = clues.items()
         return result("weak", subject, subjects=[subject], why=f'The folder\'s own name says "{word}".')
@@ -532,7 +552,8 @@ def look_inside(top: Path, words: Words, above: dict | None = None) -> dict:
             if held or any(part.get("subject") or part["status"] == "ask" for part in child_parts):
                 parts += child_parts  # a folder of notes has no say in what was filmed
         # One written subject reports one answer. Two, or none, pass the file readings through.
-        stated = sum(sure for sure, _word in words.clues(organize.spelled(folder.name, words.rules)[0])[0].values()) == 1
+        sure_count = sum(sure for sure, _word in words.clues(organize.spelled(folder.name, words.rules)[0])[0].values())
+        stated = sure_count == 1
         if not parts:
             return None, formats, every, []
         answer = own_name(folder, together(parts), formats, words, known["subject above"], parts)
@@ -542,11 +563,12 @@ def look_inside(top: Path, words: Words, above: dict | None = None) -> dict:
             answer = result("nothing", why="The folders inside are named one by one.")
         # The folder above hears what is really in here, not its own subject said back to it.
         upward = own_name(folder, together(parts), formats, words, [], parts) if known["subject above"] else answer
-        reported = [upward] if stated or upward["status"] == "ask" else parts
+        reported = [upward] if stated or upward["status"] == "ask" else ([*parts, upward] if sure_count > 1 else parts)
         adds, status, question, odd = placed(every, known, folder, words, len(parts) > 1)
         if question:
-            answers[folder] = {**answer, "status": "ask", "subject": None, "why": question, "odd": odd, "adds": {}}
-            return upward, formats, every, reported
+            asked = {**answer, "status": "ask", "subject": None, "why": question, "odd": odd, "adds": {}}
+            answers[folder] = asked
+            return asked, formats, every, [asked]
         shown = dict(answer, adds=dict(adds))
         if answer["subject"]:
             shown["adds"]["subject"] = answer["subject"]
