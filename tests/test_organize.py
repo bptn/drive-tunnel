@@ -246,6 +246,41 @@ class TopDown(unittest.TestCase):
         rows = organize.render(organize.build_plan(self.root, self.rules)).splitlines()
         self.assertEqual(sum(row.startswith("rename  ") for row in rows), 1)
 
+    def plan(self, root):
+        return {item["path"]: item for item in organize.build_plan(root, self.rules)["changes"]}
+
+    def test_an_event_folder_chosen_directly_hands_down_its_event_and_year(self):
+        self.folder("Northstar 2024 Baycity/Day1 footage/stills", filename="a.jpg")
+        event = self.root / "Northstar 2024 Baycity"
+        rows = self.plan(event)
+        self.assertEqual(rows["Day1 footage"]["new_name"], "Northstar_2024_Photos_RawFootage_Day1")
+        self.assertEqual(rows["Day1 footage/stills"]["new_name"], "Northstar_2024_Photos_stills")
+        # the same names come out from further up or further down
+        self.assertEqual(self.names()["Northstar 2024 Baycity/Day1 footage"]["new_name"], rows["Day1 footage"]["new_name"])
+        self.assertEqual(self.plan(event / "Day1 footage")["stills"]["new_name"], rows["Day1 footage/stills"]["new_name"])
+
+    def test_an_event_folder_chosen_directly_can_be_renamed_and_undone(self):
+        self.folder("Northstar 2024 Baycity/Day1", filename="a.mp4")
+        event = self.root / "Northstar 2024 Baycity"
+        organize.apply_plan(event, organize.build_plan(event, self.rules))
+        self.assertTrue((event / "Northstar_2024_Video_Day1").is_dir())
+        self.assertEqual([path.name for path in event.glob("*_Drive_README.txt")], [])
+        self.assertEqual(organize.undo(event), [])
+        self.assertEqual([path.name for path in event.iterdir()], ["Day1"])
+
+    def test_a_folder_with_only_an_event_word_names_nothing_below_it(self):
+        self.folder("NORTHSTAR_EVENTS/misc", filename="a.mp4")
+        self.assertEqual(self.plan(self.root / "NORTHSTAR_EVENTS")["misc"]["action"], "needs-decision")
+
+    def test_a_drive_name_is_never_used(self):
+        self.assertEqual(organize.event_above(Path("/Volumes/Northstar 2024"), self.rules), {})
+        self.assertEqual(organize.event_above(Path("/Volumes/Northstar 2024/Harbor 2025"), self.rules)["event"], "Harbor")
+
+    def test_a_folder_inside_a_numbered_card_cannot_be_planned(self):
+        (self.root / "105_S1_2" / "plain").mkdir(parents=True)
+        with self.assertRaises(SystemExit):
+            organize.build_plan(self.root / "105_S1_2" / "plain", self.rules)
+
     def test_a_card_or_log_folder_cannot_be_planned_on_its_own(self):
         for inner in ("DCIM", "DCIM/105_S1_2", "Panasonic_PRIVATE/PANA_GRP", "TransferLogs"):
             (self.root / inner).mkdir(parents=True, exist_ok=True)

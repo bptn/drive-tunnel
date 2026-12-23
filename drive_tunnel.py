@@ -2561,10 +2561,12 @@ class Browser:
             ready = sum(item["action"] == "rename" for item in changes)
             name = Path(self.disk).name
             if ready:
-                head_line = f"Plan for {name}: {plural(ready, 'folder')} can be renamed. Nothing has changed yet."
+                head_line = f"Inside {name}: {plural(ready, 'folder')} can be renamed. Nothing has changed yet."
             else:
                 head_line = f"Nothing to rename in {name}." + (" Left as they are:" if changes else "")
             lines.append(clip(printable(head_line), width))
+            if self.plan.get("inside_event"):
+                lines.append(paint(clip(printable(f"To rename {name} itself, organize the folder it is in."), width), "gray"))
             room = max(3, height - len(lines) - 8)
             start = max(0, min(self.plan_index, len(changes) - 1))
             self.plan_index = start
@@ -2610,7 +2612,7 @@ class Browser:
         except OSError:
             inside = []
             self.note = "That folder can't be opened."
-        return [(f"Organize this folder: {here.name}", here, True),
+        return [(f"Organize the folders inside {here.name}", here, True),
                 *((f"{path.name}/", path, False) for path in inside)]
 
     def draw_places(self, lines: list, width: int, height: int) -> None:

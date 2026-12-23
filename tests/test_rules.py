@@ -1031,7 +1031,7 @@ class OrganizeScreen(Base):
         browser.organizing = True
         browser.uploads_open = False
         browser.draw([])
-        for words in ("SSD", "Organize this folder"):
+        for words in ("SSD", "Organize the folders inside"):
             row = next(number for number, line in enumerate(frames[-1], 1) if words in line)
             browser.handle("click", f"4;{row}", [])
             browser.draw([])
