@@ -10,6 +10,7 @@ The user owns the product and makes the calls. Grok drafted the first version. C
 
 - `main` has the full-screen view, the upload queue and account switching, reviewed by Codex (notes in `docs/reviews/`).
 - Branch from `main`.
+- Name suggestions are planned in [docs/ai-organizer.md](docs/ai-organizer.md) and [docs/ai-organizer-plan.md](docs/ai-organizer-plan.md). Where they disagree, follow the plan. Version 1 starts with practice folders and a scorer. Do not rename anything, and do not edit `drive_tunnel.py` for that step. The final test folders stay off this repo.
 - The folder organizer is the **ORGANIZE** tab in the full-screen view, and `organize.py` ([docs/organize.md](docs/organize.md)). It renames folders only after a yes. It moves only two things, both undoable: shared logos, music and sound effects into `Shared_MultiEvent_PromotionalAssets`, and disk speed tests into `_NotEventMedia`. Other loose files stay where they are, and it never deletes. `compress.py` makes one stored zip beside each event folder, or beside the folder or file highlighted with `C`, and compares it byte for byte before giving it its name. The word lists stay in the user's own rules file. Do not commit that file or quote its names. Delete-after-yes is still not built.
 
 ## Rules
