@@ -73,6 +73,37 @@ class Zip(unittest.TestCase):
             compress.zip_folder(self.folder)
         self.assertEqual(self.left(), ["Northstar_2024_Baycity"])
 
+    def test_a_zip_that_appears_at_the_last_moment_is_not_replaced(self):
+        real = compress.publish
+
+        def late(partial, target):
+            target.write_text("mine")
+            real(partial, target)
+
+        with mock.patch.object(compress, "publish", late), self.assertRaises(OSError):
+            compress.zip_folder(self.folder)
+        self.assertEqual(self.zip.read_text(), "mine")
+        self.assertEqual(self.left(), ["Northstar_2024_Baycity", "Northstar_2024_Baycity.zip"])
+
+    def test_a_change_after_a_file_was_checked_is_noticed(self):
+        real = compress.compare
+
+        def edit(folder, partial, step):
+            real(folder, partial, step)
+            (self.folder / "note.txt").write_text("jello")
+
+        with mock.patch.object(compress, "compare", edit), self.assertRaises(OSError):
+            compress.zip_folder(self.folder)
+        self.assertEqual(self.left(), ["Northstar_2024_Baycity"])
+
+    def test_a_shortcut_to_something_gone_still_goes_in(self):
+        (self.folder / "gone").symlink_to("/no/such/place")
+        (self.folder / "inner.zip.partial").write_text("half")
+        compress.zip_folder(self.folder)
+        with zipfile.ZipFile(self.zip) as archive:
+            self.assertEqual(archive.read("Northstar_2024_Baycity/gone"), b"/no/such/place")
+            self.assertNotIn("Northstar_2024_Baycity/inner.zip.partial", archive.namelist())
+
     def test_stopping_leaves_no_half_zip(self):
         calls = []
 
@@ -86,7 +117,7 @@ class Zip(unittest.TestCase):
 
     def test_a_full_disk_is_refused_first(self):
         with mock.patch.object(compress.shutil, "disk_usage", return_value=mock.Mock(free=compress.SPARE)):
-            self.assertIn("free", compress.problem(self.folder))
+            self.assertIn("free", compress.measure(self.folder)[0])
 
     def test_a_folder_that_cannot_be_read_is_not_left_out_quietly(self):
         locked = self.folder / "locked"

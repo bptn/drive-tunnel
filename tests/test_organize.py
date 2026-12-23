@@ -259,11 +259,13 @@ class TopDown(unittest.TestCase):
         self.folder("Northstar_2024_Farville_RawFootage")
         self.folder("Northstar_2024_Oldtown", filename="a.txt")
         self.folder("Northstar_2024_talks_notes", filename="a.txt")
+        self.folder("Northstar_2024_Lunch_Recap")
         rows = self.names()
         self.assertEqual(rows["Northstar_2024_Farville_RawFootage"]["new_name"],
                          "Northstar_2024_Farville_Video_RawFootage")
         self.assertEqual(rows["Northstar_2024_Oldtown"]["action"], "keep")
-        self.assertIn("LocationUnconfirmed", rows["Northstar_2024_talks_notes"]["new_name"])
+        for unclear in ("Northstar_2024_talks_notes", "Northstar_2024_Lunch_Recap"):
+            self.assertIn("LocationUnconfirmed", rows[unclear]["new_name"])
 
     def plan(self, root):
         return {item["path"]: item for item in organize.build_plan(root, self.rules)["changes"]}

@@ -2808,12 +2808,19 @@ class Browser:
 
     def zippable(self) -> list:
         """The event folders that would each get a zip: the chosen one, or those directly inside it."""
-        rules = load_organize_rules() if self.disk and self.plan is not None else None
+        if not self.disk or self.plan is None:
+            return []
+        try:
+            rules = load_organize_rules()
+        except SystemExit:
+            rules = None  # the screen already says the word list can't be read
         if not rules:
             return []
         disk = Path(self.disk)
-        if self.plan.get("inside_event"):
+        if disk.parent != Path("/Volumes") and organize.is_event_folder(disk.name, rules):
             return [disk]
+        if self.plan.get("inside_event"):
+            return []
         return [disk / item["path"] for item in self.plan["changes"]
                 if "/" not in item["path"] and organize.is_event_folder(item["path"], rules)]
 
@@ -2829,12 +2836,12 @@ class Browser:
         self.working("Measuring the folders\u2026")
         ready, skipped, size = [], [], 0
         for folder in folders:
-            reason = compress.problem(folder)
+            reason, bytes_in = compress.measure(folder)
             if reason:
                 skipped.append(f"{folder.name}: skipped, it {reason}.")
             else:
                 ready.append(folder)
-                size += compress.size_of(compress.contents(folder))
+                size += bytes_in
         if not ready:
             self.result = ["Nothing was compressed.", *skipped]
             return
@@ -2846,9 +2853,9 @@ class Browser:
         for number, folder in enumerate(ready, start=1):
             outcome = self.zip_one(folder, f"{number} of {len(ready)}")
             lines.append(f"{folder.name}: {outcome}")
-            if outcome.startswith("stopped"):
-                break
             done += outcome.startswith("zipped")
+            if self.zip_stopped:  # even if this one had just finished
+                break
         first = (f"Done. Compressed {plural(done, 'folder')}." if done == len(ready)
                  else f"Compressed {done} of {plural(len(ready), 'folder')}.")
         self.result = [first, *lines, *skipped]
@@ -2858,6 +2865,7 @@ class Browser:
         """Zip in the background while showing how far it is. Esc, twice, stops it."""
         state = {"phase": "Zipping", "done": 0, "total": 0, "outcome": ""}
         stop = threading.Event()
+        self.zip_stopped = False
 
         def report(phase: str, done: int, total: int) -> None:
             state.update(phase=phase, done=done, total=total)
@@ -2892,6 +2900,7 @@ class Browser:
                 kind, value = self.keyboard.next()
                 if value == "QUIT" or (kind == "key" and value == "ESC" and asked):
                     stop.set()
+                    self.zip_stopped = True
                     break
                 if kind == "key":
                     asked = value == "ESC"

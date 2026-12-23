@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import shutil
 import stat
+import time
 import zipfile
 from pathlib import Path
 
@@ -37,8 +38,17 @@ def contents(folder: Path) -> list:
         inside = here.relative_to(folder.parent).as_posix()
         found.append((f"{inside}/", here))
         for name in sorted(files + links):
-            if name not in LEFT_OUT and not name.startswith("._"):
+            if name not in LEFT_OUT and not name.startswith("._") and not name.endswith(".zip.partial"):
                 found.append((f"{inside}/{name}", here / name))
+    return found
+
+
+def snapshot(entries: list) -> list:
+    """What is there now, so that any change while zipping or checking is noticed."""
+    found = []
+    for name, path in entries:
+        info = path.lstat()
+        found.append((name, info.st_ino) if name.endswith("/") else (name, info.st_ino, info.st_size, info.st_mtime_ns))
     return found
 
 
@@ -50,21 +60,37 @@ def zip_path(folder: Path) -> Path:
     return folder.with_name(f"{folder.name}.zip")
 
 
-def problem(folder: Path) -> str:
-    """Why this folder cannot be zipped now, or ''."""
+def measure(folder: Path) -> tuple[str, int]:
+    """(why this folder cannot be zipped now, or '', and its size in bytes)."""
     target = zip_path(folder)
     if os.path.lexists(target):
-        return "already has a zip"
+        return "already has a zip", 0
     if os.path.lexists(f"{target}.partial"):
-        return "has an unfinished .zip.partial beside it; move it to the Trash first"
+        return "has an unfinished .zip.partial beside it; move it to the Trash first", 0
     try:
-        need = size_of(contents(folder)) + SPARE
+        entries = contents(folder)
+        size = size_of(entries)
         free = shutil.disk_usage(folder.parent).free
     except OSError as exc:
-        return f"can't be read ({exc.strerror or exc})"
+        return f"can't be read ({exc.strerror or exc})", 0
+    need = size + SPARE + 1024 * 1024 + sum(400 + 4 * len(name) for name, _path in entries)  # and the zip's own index
     if free < need:
-        return f"needs {need / 1e9:.1f} GB free, and the disk has {free / 1e9:.1f} GB"
-    return ""
+        return f"needs {need / 1e9:.1f} GB free, and the disk has {free / 1e9:.1f} GB", size
+    return "", size
+
+
+def publish(partial: Path, target: Path) -> None:
+    """Give the checked zip its name, and never take that name from another file."""
+    with target.open("xb") as held:  # fails if anything is there; from here the name is ours
+        mine = os.fstat(held.fileno())
+    now = target.lstat()
+    if (now.st_ino, now.st_size) != (mine.st_ino, 0):
+        raise OSError("a zip with that name appeared")
+    try:
+        os.replace(partial, target)
+    except OSError:
+        target.unlink(missing_ok=True)  # the empty file made just above
+        raise
 
 
 def write(entries: list, partial: Path, step) -> None:
@@ -72,13 +98,15 @@ def write(entries: list, partial: Path, step) -> None:
         with zipfile.ZipFile(raw, "w", zipfile.ZIP_STORED, allowZip64=True) as archive:
             for name, path in entries:
                 step(0)
-                info = zipfile.ZipInfo.from_file(path, name, strict_timestamps=False)
-                if path.is_symlink():
-                    info = zipfile.ZipInfo(name, info.date_time)
+                if path.is_symlink():  # its target may be gone or on another disk
+                    when = time.localtime(path.lstat().st_mtime)[:6]
+                    info = zipfile.ZipInfo(name, min(max(when, (1980, 1, 1, 0, 0, 0)), (2107, 12, 31, 23, 59, 59)))
                     info.create_system = 3
                     info.external_attr = (stat.S_IFLNK | 0o755) << 16
                     archive.writestr(info, os.fsencode(os.readlink(path)))
-                elif name.endswith("/"):
+                    continue
+                info = zipfile.ZipInfo.from_file(path, name, strict_timestamps=False)
+                if name.endswith("/"):
                     archive.writestr(info, b"")
                 elif not path.is_file():
                     raise OSError(f"{path.name} is not a normal file")
@@ -120,10 +148,11 @@ def compare(folder: Path, partial: Path, step) -> None:
 
 def zip_folder(folder: Path, report=lambda phase, done, total: None, stopping=lambda: False) -> int:
     """Zip one folder and check it. Returns the number of files. Raises Stopped or OSError."""
-    reason = problem(folder)
+    reason, _size = measure(folder)
     if reason:
         raise OSError(f"it {reason}")
     entries = contents(folder)
+    before = snapshot(entries)
     total, target = size_of(entries), zip_path(folder)
     partial = Path(f"{target}.partial")
 
@@ -149,10 +178,15 @@ def zip_folder(folder: Path, report=lambda phase, done, total: None, stopping=la
         except FileExistsError:
             made = False  # someone else's; leave it
             raise
-        compare(folder, partial, steps("Checking"))
-        if os.path.lexists(target):
-            raise OSError("a zip with that name appeared")
-        partial.rename(target)
+        step = steps("Checking")
+        compare(folder, partial, step)
+        if snapshot(contents(folder)) != before:
+            raise OSError("the folder's files changed while it was being zipped")
+        step(0)  # a last chance to stop
+        try:
+            publish(partial, target)
+        except FileExistsError:
+            raise OSError("a zip with that name appeared") from None
         made = False
     finally:
         if made:

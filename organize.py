@@ -246,14 +246,10 @@ def written_place(name: str, facts: dict, rules: dict) -> str | None:
     if pieces[1] != (facts["year"] or "YearUnconfirmed") or pieces[2] == "LocationUnconfirmed":
         return None
 
-    def known(word: str) -> bool:
-        found = own_facts(word, rules)
-        return bool(found["contents"] or found["kind"])
-
     place = pieces[2]
     if not place.isalpha() or other_words(place, rules) != [place]:
         return None
-    return place if len(pieces) == 3 or known(pieces[3]) else None
+    return place if len(pieces) == 3 or pieces[3] in {*rules["content_types"], *KIND_LABELS} else None
 
 
 def is_event_folder(name: str, rules: dict) -> bool:

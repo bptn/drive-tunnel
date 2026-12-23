@@ -944,6 +944,19 @@ class OrganizeScreen(Base):
         browser.handle("key", "z", [])
         self.assertIn("already has a zip", browser.result[1])
 
+    def test_only_an_event_folder_itself_gets_a_zip(self):
+        browser, disk, _frames = self.zipping()
+        event = next(path for path in disk.iterdir() if path.is_dir())
+        (event / "Day1").mkdir()
+        browser.use_disk(event)
+        self.assertEqual(browser.zippable(), [event])
+        browser.use_disk(event / "Day1")
+        self.assertEqual(browser.zippable(), [])
+        browser.use_disk(disk)
+        self.assertEqual(browser.zippable(), [event])
+        self.d.rules_path().write_text("broken")
+        self.assertEqual(browser.zippable(), [])
+
     def test_esc_twice_stops_a_zip_and_no_leaves_nothing(self):
         browser, disk, _frames = self.zipping(idle=lambda self, seconds: False)
         browser.organize_apply()
