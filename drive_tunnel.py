@@ -4306,12 +4306,9 @@ def try_again(problem: str) -> str:
     if problem == REFUSED:
         return f"{REFUSED} Press Enter, then choose your work account."
     if problem.startswith("Google refused the sign-in."):
-        return f"Google refused the sign-in. Press Enter to try again. {new_file_help()}"
+        return f"Google refused the sign-in. Press Enter to try again. "\
+               f"If it keeps happening, ask {contact()} for a new connection file, then drag it in here."
     return f"{problem.replace(' Try signing in again.', '')} Press Enter to try again."
-
-
-def new_file_help() -> str:
-    return f"If it keeps happening, ask {contact()} for a new connection file, then drag it in here."
 
 
 def sign_in_with_keys():
@@ -4326,7 +4323,8 @@ def sign_in_with_keys():
         nonlocal told
         if not told and time.monotonic() - started > 30:
             told = True  # Google shows this in the browser and never tells Drive Tunnel
-            say_wrapped(f"Did Google block it? {try_again(REFUSED)} {new_file_help()}", "yellow")
+            say_wrapped(f"Did Google block it? {try_again(REFUSED)} If it keeps happening, press Esc. "
+                        f"Then ask {contact()} for a new connection file and drag it in here.", "yellow")
         return waiting_key(keyboard)
 
     try:
