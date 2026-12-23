@@ -2559,10 +2559,10 @@ class Browser:
                 lines.append(paint(f"  and {len(self.result) - shown - 1} more", "gray"))
             lines.append("")
         if self.disk and self.plan is not None:
-            ready = sum(item["action"] == "rename" for item in changes)
+            ready = [item for item in changes if item["action"] == "rename"]
             name = Path(self.disk).name
             if ready:
-                head_line = f"Inside {name}: {plural(ready, 'folder')} can be renamed. Nothing has changed yet."
+                head_line = f"Ready inside {name}: {organize.counted(ready, 'rename', 'move')}. Nothing has changed yet."
             else:
                 head_line = f"Nothing to rename in {name}." + (" Left as they are:" if changes else "")
             lines.append(clip(printable(head_line), width))
@@ -2590,7 +2590,8 @@ class Browser:
             lines.append(printable(f"Received: {self.typed}")[:width])
         if self.disk and self.plan is not None and any(item["action"] == "rename" for item in changes):
             self.clicks[len(lines) + 1] = ("organize", ("rename",))
-            lines.append("\033[4mRename these folders\033[24m")
+            moving = any(item.get("to") for item in changes)
+            lines.append("\033[4m" + ("Rename and move these" if moving else "Rename these folders") + "\033[24m")
         if self.zippable():
             self.clicks[len(lines) + 1] = ("organize", ("zip",))
             lines.append("\033[4mCompress into zip files\033[24m")
@@ -2758,18 +2759,18 @@ class Browser:
         if not self.disk or not self.plan:
             self.note = "Drop a drive first."
             return
-        ready = sum(item["action"] == "rename" for item in self.plan["changes"])
-        if ready == 0:
+        ready = [item for item in self.plan["changes"] if item["action"] == "rename"]
+        if not ready:
             self.note = "Nothing is ready to rename."
             return
-        if not self.yes_no(f"Rename {plural(ready, 'folder')} in {Path(self.disk).name}? No files are deleted."):
-            self.note = "Cancelled. No folders were renamed."
+        if not self.yes_no(f"{organize.counted(ready, 'Rename', 'move').capitalize()} in {Path(self.disk).name}? No files are deleted."):
+            self.note = "Cancelled. Nothing was changed."
             return
         if not self.hold_uploads():
             return
         name = Path(self.disk).name
         self.result = []
-        self.working(f"Renaming {plural(ready, 'folder')} in {printable(name)}\u2026 Please wait.")
+        self.working(f"{organize.counted(ready, 'Renaming', 'moving').capitalize()} in {printable(name)}\u2026 Please wait.")
         try:
             done = organize.apply_plan(Path(self.disk), self.plan)
         except (SystemExit, OSError) as exc:
@@ -2777,7 +2778,7 @@ class Browser:
             return
         finally:
             self.release_uploads()
-        self.result = [f"Done. Renamed {plural(len(done), 'folder')} in {name}.",
+        self.result = [f"Done. {organize.counted(done, 'Renamed', 'moved').capitalize()} in {name}.",
                        *(f"{entry['old']}  ->  {entry.get('to') or entry['new']}" for entry in reversed(done))]
         self.note = "Old project links still work. To upload, open UPLOADS and drag a folder in."
         self.use_disk(self.disk, keep_note=True)

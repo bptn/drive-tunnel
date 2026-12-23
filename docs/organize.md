@@ -80,6 +80,8 @@ The plan shows these as `move`, and undo puts them back.
 - Logos, music and sound effects with no event name go into `Shared_MultiEvent_PromotionalAssets`. A hidden shortcut stays at the old place.
 - Disk speed test files go into `_NotEventMedia`. They get no shortcut.
 
+Nothing is moved onto something already there, and a folder holding a link to something outside it stays where it is.
+
 ## What this does not do yet
 
 It does not sort other loose files or folders into other folders, and it does not delete an original after its zip is checked.

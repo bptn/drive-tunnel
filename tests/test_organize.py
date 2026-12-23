@@ -672,6 +672,81 @@ class FullNames(unittest.TestCase):
         self.folder("Two/Logos", "b.png")
         self.assertNotIn("rename", [self.plan()[name]["action"] for name in ("One/Logos", "Two/Logos")])
 
+    def test_names_this_tool_writes_are_read_back(self):
+        rules = json.loads(json.dumps(dict(self.RULES, written_as={"Harbor Gala": "Gala"},
+                                           confirmed=[["Northstar 2024", "New Town"]])))
+        organize.complete(rules)
+        self.assertTrue(organize.is_event_folder("Gala_2026_Baycity", rules))
+        self.folder("Northstar 2024 Interviews")
+        self.folder("HARBOR GALA 2026 Baycity")
+        organize.apply_plan(self.root, organize.build_plan(self.root, rules))
+        self.assertTrue((self.root / "Gala_2026_Baycity_Video").is_dir() or (self.root / "Gala_2026_Baycity").is_dir())
+        self.assertFalse([i for i in organize.build_plan(self.root, rules)["changes"] if i["action"] == "rename"])
+
+    def test_only_a_speed_test_is_a_speed_test(self):
+        (self.root / "Disk Speed Testimonial.mov").write_bytes(b"x")
+        (self.root / "DiskSpeedTest.mov").write_bytes(b"x")
+        (self.root / "Disk Speed Test 2.tmp").write_bytes(b"x")
+        self.assertEqual(list(self.plan()), ["Disk Speed Test 2.tmp"])
+
+    def test_a_folder_with_a_link_leading_out_is_not_moved(self):
+        self.folder("MISC/Logos", "mark.png")
+        os.symlink("../other.png", self.root / "MISC/Logos/link.png")
+        self.assertEqual(self.plan()["MISC/Logos"]["action"], "needs-decision")
+
+    def test_a_move_never_lands_on_something_already_there(self):
+        self.folder("MISC/Logos", "mark.png")
+        (self.root / organize.SHARED_HOME).mkdir()
+        mine = self.root / organize.SHARED_HOME / "Shared_PromotionalAssets_Logos"
+        before = organize.build_plan(self.root, self.RULES)
+        os.symlink("../MISC/Logos", mine)
+        self.assertEqual(self.plan()["MISC/Logos"]["action"], "needs-decision")
+        with self.assertRaises(SystemExit):
+            organize.apply_plan(self.root, before)
+        self.assertTrue(mine.is_symlink())
+
+    def test_undo_leaves_a_folder_that_replaced_the_added_one(self):
+        self.folder("MISC/Logos", "mark.png")
+        organize.apply_plan(self.root, organize.build_plan(self.root, self.RULES))
+        home = self.root / organize.SHARED_HOME
+        home.rename(self.root / "aside")
+        home.mkdir()
+        (self.root / "aside/Shared_PromotionalAssets_Logos").rename(home / "Shared_PromotionalAssets_Logos")
+        self.assertEqual(organize.undo(self.root), [])
+        self.assertTrue(home.is_dir())
+
+    def test_a_retried_undo_still_removes_the_added_folder(self):
+        for number in (1, 2):
+            (self.root / f"DiskSpeedTest{number}").write_bytes(b"x")
+        organize.apply_plan(self.root, organize.build_plan(self.root, self.RULES))
+        for number in (1, 2):  # whichever of them made the folder
+            (self.root / f"DiskSpeedTest{number}").write_bytes(b"in the way")
+            organize.undo(self.root)
+            (self.root / f"DiskSpeedTest{number}").unlink()
+            self.assertEqual(organize.undo(self.root), [])
+            self.assertFalse((self.root / organize.NOT_MEDIA).exists())
+            if number == 1:
+                organize.apply_plan(self.root, organize.build_plan(self.root, self.RULES))
+
+    def test_shared_folders_from_an_earlier_version_are_gathered(self):
+        self.folder("Shared_Audio_Music", "song.wav")
+        self.assertEqual(self.plan()["Shared_Audio_Music"]["to"], f"{organize.SHARED_HOME}/Shared_Audio_Music")
+
+    def test_choosing_the_shared_folder_itself_moves_nothing(self):
+        self.folder(f"{organize.SHARED_HOME}/Shared_Audio_Music", "song.wav")
+        plan = organize.build_plan(self.root / organize.SHARED_HOME, self.RULES)
+        self.assertEqual([item["action"] for item in plan["changes"]], ["keep"])
+
+    def test_template_samples_do_not_name_the_parent(self):
+        path = self.folder("Northstar 2024/Stills", "still.jpg")
+        (path / "Title templates").mkdir()
+        for number in range(9):
+            (path / "Title templates" / f"{number}.mov").write_bytes(b"x")
+        self.assertEqual(self.new("Northstar 2024/Stills"), "Northstar_2024_Photos_Stills")
+
+    def test_moves_are_counted_apart_from_renames(self):
+        self.assertEqual(organize.counted([{}, {}, {"to": "x"}], "rename", "move"), "rename 2 folders and move 1 item")
+
     def test_the_two_extra_lines_are_imported(self):
         rules = organize.lists_from_text("Confirmed city: Northstar 2024, Harbor 2025 = Baycity\n"
                                          "Written as: Harbor Gala = Harbor_Gala\nContentType: Video, Photos.\n")

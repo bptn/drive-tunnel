@@ -27,8 +27,9 @@ ADOBE_PREFIXES = ("Adobe Premiere Pro", "Adobe After Effects", "Premiere Compose
 CARD_NAME = re.compile(r"^(\d{3}[_A-Z][_A-Z0-9]*|\d{6,})$")
 # What is inside a template or project package finds its files by folder name.
 TEMPLATE = re.compile(r"(?<![A-Za-z])templates?(?![A-Za-z])", re.IGNORECASE)
-SPEED_TEST = re.compile(r"^disk[ _-]?speed[ _-]?test", re.IGNORECASE)
+SPEED_TEST = re.compile(r"disk[ _-]?speed[ _-]?test([ _-]?temp)?[ _-]?\d*(\.(tmp|dat|bin))?", re.IGNORECASE)
 SHARED_HOME, NOT_MEDIA = "Shared_MultiEvent_PromotionalAssets", "_NotEventMedia"
+SHARED_KINDS = ("Shared_Audio_SoundEffects", "Shared_Audio_Music", "Shared_PromotionalAssets_Logos")
 KIND_LABELS = {"RawFootage", "Edited"}
 RAW_WORDS = ("rawfootage", "rushes", "footage", "original", "raw")
 EDITED_WORDS = ("exported", "edited", "exports", "export", "recap", "outro", "sizzle", "edit")
@@ -72,6 +73,7 @@ def load_rules(path: Path) -> dict:
     if not isinstance(confirmed, list) or not all(
             isinstance(pair, list) and len(pair) == 2 and all(isinstance(word, str) for word in pair) for pair in confirmed):
         raise SystemExit("The rules file entry confirmed must pair an event and year with a city.")
+    complete(raw)
     return raw
 
 
@@ -112,11 +114,17 @@ def lists_from_text(text: str) -> dict:
         elif line.lower().startswith("confirmed city:") and "=" in line:
             named, city = line.split(":", 1)[1].split("=", 1)
             rules["confirmed"] += [[one.strip(), city.strip()] for one in named.split(",") if one.strip() and city.strip()]
-    rules["events"] += [said for said in rules["written_as"] if said not in rules["events"]]
+    complete(rules)
     types = {word.casefold() for word in rules["content_types"]}
     rules["components"] += [
         word for word in search if label(word).casefold() not in types and word not in rules["components"]]
     return rules
+
+
+def complete(rules: dict) -> None:
+    """An event with its own spelling is an event, and a confirmed city is a city."""
+    rules["events"] += [said for said in rules["written_as"] if said not in rules["events"]]
+    rules["locations"] += [city for _named, city in rules["confirmed"] if city not in rules["locations"]]
 
 
 def comma_words(blob: str) -> list:
@@ -244,7 +252,8 @@ def confirmed_city(event: str, year: str, rules: dict) -> str | None:
 
 def own_facts(name: str, rules: dict) -> dict:
     """What this folder's own name says."""
-    events = boundary_matches(name, rules["events"])
+    spelled = {wanted: said for said, wanted in rules.get("written_as", {}).items() if wanted not in rules["events"]}
+    events = list(dict.fromkeys(spelled.get(word, word) for word in boundary_matches(name, [*rules["events"], *spelled])))
     years = sorted(set(re.findall(r"(?<!\d)(20\d{2})(?!\d)", name)))
     locations = boundary_matches(name, rules["locations"])
     components = boundary_matches(name, [word for word in rules["components"] if word not in KIND_LABELS])
@@ -269,6 +278,7 @@ def other_words(name: str, rules: dict) -> list:
     """The words the lists do not cover. They stay in the name, so nothing about a folder is lost."""
     patterns = [word_pattern(word) for key in ("events", "locations", "content_types", "components", "contractors")
                 for word in rules[key]]
+    patterns = [word_pattern(wanted) for wanted in rules.get("written_as", {}).values()] + patterns
     patterns += [rf"(?<![A-Za-z0-9]){word}(?![A-Za-z0-9])" for word in (*RAW_WORDS, *EDITED_WORDS)
                  if not word.startswith("export")]  # worth searching for, so it stays
     if "Logos" in rules["components"]:
@@ -355,6 +365,7 @@ def contents_of(path: Path, rules: dict) -> tuple:
         dirnames[:] = [
             name for name in dirnames
             if not name.startswith((".", *ADOBE_PREFIXES)) and not (current / name).is_symlink()
+            and not TEMPLATE.search(name)  # sample clips are not event media
         ]
         if current == path:
             continue
@@ -385,7 +396,7 @@ def shared_row(relative: Path) -> dict:
     else:
         new_name = SHARED_HOME
     note = "No event name on the folder. Treated as shared material."
-    if new_name == SHARED_HOME or relative.parts[0].startswith("Shared_"):
+    if new_name == SHARED_HOME:
         return ready_or_same(relative, new_name, note)
     return dict(row(relative, "rename", new_name, note), to=f"{SHARED_HOME}/{new_name}")
 
@@ -401,10 +412,28 @@ def speed_tests(root: Path) -> list:
         except OSError:  # a folder that cannot be read is left alone
             continue
         for path in inside_it:
-            if SPEED_TEST.match(path.name) and path.is_file() and not path.is_symlink():
+            if SPEED_TEST.fullmatch(path.name) and path.is_file() and not path.is_symlink():
                 found.append(dict(row(path.relative_to(root), "rename", path.name, "A disk speed test, not event media."),
                                   to=f"{NOT_MEDIA}/{path.name}"))
     return found
+
+
+def links_out(folder: Path) -> bool:
+    """A relative link to something outside this folder would break if the folder moved."""
+    base = os.path.abspath(folder)
+    for dirpath, dirnames, filenames in os.walk(base):
+        for name in (*dirnames, *filenames):
+            link = os.path.join(dirpath, name)
+            if os.path.islink(link) and not os.path.isabs(os.readlink(link)):
+                leads = os.path.normpath(os.path.join(dirpath, os.readlink(link)))
+                if leads != base and not leads.startswith(base + os.sep):
+                    return True
+    return False
+
+
+def taken(item: dict, source: Path, target: Path) -> bool:
+    """Something is already there. A plain rename may meet itself; a move may not."""
+    return os.path.lexists(target) and (bool(item.get("to")) or not target.exists() or not target.samefile(source))
 
 
 def target_of(root: Path, item: dict) -> Path:
@@ -415,6 +444,8 @@ def target_of(root: Path, item: dict) -> Path:
 def propose(path: Path, root: Path, rules: dict, inherited: dict) -> dict:
     relative = path.relative_to(root)
     facts = own_facts(path.name, rules)
+    if path.name in SHARED_KINDS and not inherited.get("shared") and not inherited.get("event"):
+        return shared_row(relative)  # named before there was one place for these
     if path.name.startswith("Shared_") or path.name == NOT_MEDIA:
         return row(relative, "keep", path.name, "Already the shared or not-event folder.")
     for key, what in (("events", "event"), ("locations", "city"), ("years", "year")):
@@ -543,6 +574,8 @@ def build_plan(root: Path, rules: dict) -> dict:
     counts = count_media(root)
     changes = []
     inherited_by = {Path("."): event_above(root, rules)}
+    if root.name.startswith("Shared_"):
+        inherited_by[Path(".")]["shared"] = True
     for path in walk_dirs(root):  # parents come before their subfolders
         inherited = inherited_by.get(path.parent.relative_to(root), {})
         changes.append(propose(path, root, rules, inherited))
@@ -557,7 +590,11 @@ def build_plan(root: Path, rules: dict) -> dict:
             continue
         source = root / item["path"]
         target = target_of(root, item)
-        if (target.exists() or target.is_symlink()) and not (target.exists() and target.samefile(source)):
+        if item.get("to") and source.is_dir() and links_out(source):
+            item["action"], item["new_name"] = "needs-decision", ""
+            item.pop("to")
+            item["note"] = "It holds a link to something outside it, and moving it would break that link."
+        elif taken(item, source, target):
             item["action"], item["new_name"] = "needs-decision", ""
             item.pop("to", None)
             item["note"] = "Something here already has the new name. Nothing was guessed."
@@ -571,6 +608,14 @@ def build_plan(root: Path, rules: dict) -> dict:
 def shown(text: str) -> str:
     """One row on screen, whatever is in a folder name."""
     return "".join(char if char.isprintable() else "?" for char in text)
+
+
+def counted(items: list, rename: str, move: str) -> str:
+    """'rename 3 folders and move 1 item', from plan rows or finished changes."""
+    moves = sum(bool(item.get("to")) for item in items)
+    said = [f"{word} {count} {what}{'' if count == 1 else 's'}"
+            for word, count, what in ((rename, len(items) - moves, "folder"), (move, moves, "item")) if count]
+    return " and ".join(said)
 
 
 def render(plan: dict) -> str:
@@ -746,7 +791,7 @@ def preflight(root: Path, renames: list) -> None:
         if not item.get("to") and source.name != new_name and source.name.casefold() == new_name.casefold():
             raise SystemExit(f"{item['path']} differs only by case from {new_name}. Nothing was changed.")
         target = target_of(root, item)
-        if target.exists() and not target.samefile(source):
+        if taken(item, source, target):
             raise SystemExit(f"{new_name} already exists. Nothing was changed.")
 
 
@@ -808,10 +853,12 @@ def apply_plan(root: Path, plan: dict) -> list:
                     entry["made"] = target.parent.name
             done.append(entry)
             save_undo(root, record, done, "")  # written down before anything moves
-            if os.path.lexists(target) and not target.samefile(source):  # made since the check
+            if taken(item, source, target):  # made since the check
                 raise SystemExit(f"{item['new_name']} already exists.")
             if entry.get("made"):
                 target.parent.mkdir()
+                entry["made_identity"] = identity(target.parent)
+                save_undo(root, record, done, "")
             if item.get("to") and settled(root, target.parent.relative_to(root).as_posix()) is None:
                 raise SystemExit(f"{target.parent.name} is not a normal folder on this disk.")
             source.rename(target)
@@ -888,6 +935,8 @@ def undo_actions(root: Path, actions: list) -> list:
             blocked.append(action)
             stuck.append(here)
             continue
+        if action.get("made"):
+            made.append(action)
         if is_folder(old_path, action["identity"]):
             continue  # never moved, or already back
         if not new_path or not is_folder(new_path, action["identity"]):  # gone, or another folder took its name
@@ -913,13 +962,16 @@ def undo_actions(root: Path, actions: list) -> list:
         note_name = action.get("readme") or ""
         if note_name == folder_note_name(action["new"]) and unchanged(old_path / note_name, action.get("sha")):
             (old_path / note_name).unlink()
-        if action.get("made"):
-            made.append(root / action["made"])
-    for folder in made:  # a folder this tool added goes only if nothing is in it
+    for action in made:  # a folder this tool added goes only if it is still that one and nothing is in it
+        folder = root / action["made"]
         try:
-            folder.rmdir()
-        except OSError:
-            pass
+            if is_folder(folder, action.get("made_identity")):
+                folder.rmdir()
+        except OSError:  # whoever is still in there clears it on the next undo
+            for left in blocked:
+                if left.get("to", "").startswith(action["made"] + "/"):
+                    left["made"], left["made_identity"] = action["made"], action["made_identity"]
+                    break
     return blocked
 
 
@@ -990,9 +1042,11 @@ def command_apply(args) -> None:
     plan = json.loads(plan_path.read_text())
     ready = [item for item in plan["changes"] if item["action"] == "rename"]
     print(render(plan))
-    confirm(f"Rename {len(ready)} folders? [y/N] ", args.yes)
+    if not ready:
+        return
+    confirm(f"{counted(ready, 'Rename', 'move').capitalize()}? [y/N] ", args.yes)
     done = apply_plan(root, plan)
-    print(f"Renamed {sum(1 for item in done if 'new' in item)} folders. Old names remain as hidden shortcuts. undo puts them back.")
+    print(f"{counted(done, 'Renamed', 'moved').capitalize()}. Old folder names remain as hidden shortcuts. undo puts them back.")
 
 
 def command_undo(args) -> None:
