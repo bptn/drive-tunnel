@@ -2580,6 +2580,8 @@ class Browser:
                     if columns(text[0]) > width:  # never cut off the name about to be approved
                         text = [f"  {verb}  {row}" for row in wrap(old, width - 10)]
                         text += [f"      ->  {row}" for row in wrap(new, width - 10)]
+                    text += [paint(clip(printable(f"          Spelling: {wrong} becomes {right}"), width), "yellow")
+                             for wrong, right in item.get("spelling", [])]
                 else:
                     text = [clip(printable(f"  skip    {item['path']}"), width)]
                 if used and used + len(text) > room:
@@ -2807,6 +2809,8 @@ class Browser:
         self.result = [] if blocked else [f"Done. The old names are back in {name}."]
         self.use_disk(self.disk, keep_note=True)
         self.note = organize.blocked_message(blocked) if blocked else ""
+        if not blocked and organize.find_undo(Path(self.disk))[1]:
+            self.note = "An earlier rename is still in place. Press U again to go back further."
 
     def zippable(self) -> list:
         """The event folders that would each get a zip: the chosen one, or those directly inside it."""

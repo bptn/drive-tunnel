@@ -371,7 +371,7 @@ class Apply(unittest.TestCase):
             self.assertIsNone(organize.find_undo(root)[1])
             self.assertFalse((root / "Northstar_2024_Baycity_Video_RawFootage").exists())
 
-    def test_apply_refuses_when_an_undo_record_is_already_there(self):
+    def test_apply_refuses_while_an_earlier_round_is_unfinished(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             folder = root / "Northstar 2024 Baycity footage"
@@ -379,8 +379,11 @@ class Apply(unittest.TestCase):
             (folder / "clip.MOV").write_bytes(b"frame")
             organize.apply_plan(root, organize.build_plan(root, RULES))
             folder = next(p for p in root.iterdir() if p.is_dir() and not p.is_symlink())
+            (root / "Harbor 2024 Baycity footage").mkdir()
+            path, record = organize.find_undo(root)
+            path.write_text(json.dumps(dict(record, unfinished=True)))
             plan = organize.build_plan(root, RULES)
-            with self.assertRaises(SystemExit):
+            with self.assertRaisesRegex(SystemExit, "did not finish"):
                 organize.apply_plan(root, plan)
             self.assertTrue(folder.is_dir())
 
@@ -746,6 +749,105 @@ class FullNames(unittest.TestCase):
 
     def test_moves_are_counted_apart_from_renames(self):
         self.assertEqual(organize.counted([{}, {}, {"to": "x"}], "rename", "move"), "rename 2 folders and move 1 item")
+
+    def test_a_slip_in_a_word_is_corrected_and_shown(self):
+        self.folder("NORTSHTAR 2024/Atendees 2pm")
+        plan = self.plan()
+        self.assertEqual(plan["NORTSHTAR 2024"]["new_name"], "Northstar_2024_Baycity")
+        item = plan["NORTSHTAR 2024/Atendees 2pm"]
+        self.assertEqual(item["new_name"], "Northstar_2024_Video_Attendees_2pm")
+        self.assertIn("Atendees becomes Attendees", item["note"])
+        self.assertIn("Atendees becomes Attendees", organize.render(organize.build_plan(self.root, self.RULES)))
+
+    def test_a_letter_out_of_place_is_a_slip(self):
+        self.assertEqual(organize.spelled("Habror", self.RULES)[0], "Harbor")  # neighbors
+        self.assertEqual(organize.spelled("Habo" + "rr", self.RULES)[0], "Harbor")  # further along
+        self.assertEqual(organize.spelled("Hrbaor", self.RULES)[0], "Harbor")
+
+    def test_a_second_round_can_be_undone_and_then_the_first(self):
+        self.folder("Northstar 2024/Atendees 2pm")
+        start = sorted(str(path) for path in self.root.rglob("*"))
+        with mock.patch.object(organize, "spelled", side_effect=lambda name, rules: (name, [])):
+            organize.apply_plan(self.root, organize.build_plan(self.root, self.RULES))
+        middle = sorted(str(path) for path in self.root.rglob("*"))
+        done = organize.apply_plan(self.root, organize.build_plan(self.root, self.RULES))
+        self.assertEqual([entry["new"] for entry in done], ["Northstar_2024_Video_Attendees_2pm"])
+        self.assertTrue((self.root / "Northstar 2024/Atendees 2pm/clip.MOV").is_file())  # through both shortcuts
+        self.assertEqual(organize.undo(self.root), [])
+        self.assertEqual(sorted(str(path) for path in self.root.rglob("*")), middle)
+        self.assertEqual(organize.undo(self.root), [])
+        self.assertEqual(sorted(str(path) for path in self.root.rglob("*")), start)
+
+    def second_round(self):
+        """Two finished rounds on one drive. Returns the folder the second one renamed."""
+        self.folder("Northstar 2024/Footage")
+        organize.apply_plan(self.root, organize.build_plan(self.root, self.RULES))
+        self.folder("Harbor 2024 talks")
+        organize.apply_plan(self.root, organize.build_plan(self.root, self.RULES))
+        return next(p for p in self.root.iterdir() if p.name.startswith("Harbor_"))
+
+    def test_a_later_round_never_replaces_an_earlier_shortcut(self):
+        folder = self.folder("Northstar 2024 Baycity")
+        plan = organize.build_plan(self.root, self.RULES)
+        organize.apply_plan(self.root, plan)
+        new = self.root / plan["changes"][0]["new_name"]
+        again = organize.build_plan(self.root, self.RULES)
+        again["changes"] = [dict(organize.row(Path(new.name), "rename", folder.name, ""), identity=organize.identity(new))]
+        with self.assertRaises(SystemExit):
+            organize.apply_plan(self.root, again)
+        self.assertTrue(folder.is_symlink() and new.is_dir())
+
+    def test_the_newest_round_comes_first_even_when_its_folder_was_moved(self):
+        newest = self.second_round()
+        (self.root / "elsewhere").mkdir()
+        newest.rename(self.root / "elsewhere" / newest.name)
+        self.assertEqual(len(organize.undo(self.root)), 1)
+        self.assertTrue((self.root / "Northstar 2024").is_symlink())  # the first round was not touched
+        with self.assertRaisesRegex(SystemExit, "did not finish"):
+            organize.apply_plan(self.root, organize.build_plan(self.root, self.RULES))
+
+    def test_an_interrupted_undo_is_not_taken_for_finished(self):
+        self.second_round()
+        with mock.patch.object(organize, "undo_actions", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                organize.undo(self.root)
+        self.assertFalse(organize.finished(self.root, organize.find_undo(self.root)[1]))
+
+    def test_a_record_from_before_rounds_were_marked_is_checked(self):
+        self.folder("Northstar 2024/Footage")
+        self.folder("MISC/Logos", "mark.png")
+        organize.apply_plan(self.root, organize.build_plan(self.root, self.RULES))
+        record = organize.find_undo(self.root)[1]
+        del record["unfinished"]
+        self.assertTrue(organize.finished(self.root, record))
+        (self.root / "MISC/Logos").unlink()
+        (self.root / record["actions"][0]["to"] if record["actions"][0].get("to") else
+         self.root / next(a["to"] for a in record["actions"] if a.get("to"))).rename(self.root / "MISC/Logos")
+        self.assertFalse(organize.finished(self.root, record))
+
+    def test_a_name_already_on_the_lists_is_never_corrected(self):
+        rules = dict(self.RULES, events=["Harbor Gala", "HarbourGala"], written_as={})
+        for name in ("HarborGala_2024", "Harbor Gala 2024", "HarbourGala_2024"):
+            self.assertEqual(organize.spelled(name, rules), (name, []))
+
+    def test_a_corrected_shared_folder_goes_to_its_own_place(self):
+        self.folder("Mussic", "song.wav")
+        item = self.plan()["Mussic"]
+        self.assertEqual((item["to"], item["spelling"]),
+                         (f"{organize.SHARED_HOME}/Shared_Audio_Music", [["Mussic", "Music"]]))
+
+    def test_a_misspelled_event_folder_chosen_directly_still_names_what_is_inside(self):
+        self.folder("Nortshtar 2024/Footage")
+        plan = organize.build_plan(self.root / "Nortshtar 2024", self.RULES)
+        self.assertEqual(plan["changes"][0]["new_name"], "Northstar_2024_Video_RawFootage")
+
+    def test_other_words_and_names_are_not_corrected(self):
+        for name in ("Speakers", "Audit", "Marlowe", "Interviewed", "Harper", "clip"):
+            self.assertEqual(organize.spelled(name, self.RULES), (name, []))
+
+    def test_the_owner_can_add_a_spelling_or_refuse_one(self):
+        rules = organize.lists_from_text("Spelling: Brol = BRoll, Atendees = Atendees\nContentType: Video, Photos.\n")
+        self.assertEqual(organize.spelled("Brol Atendees", rules)[0], "BRoll Atendees")
 
     def test_the_two_extra_lines_are_imported(self):
         rules = organize.lists_from_text("Confirmed city: Northstar 2024, Harbor 2025 = Baycity\n"
