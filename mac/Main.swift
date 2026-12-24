@@ -296,7 +296,7 @@ struct MainView: View {
                 }
             }
             if engine.putBackPath != nil {
-                BottomKey(key: "\u{2318}Z", label: "Put back") {
+                BottomKey(key: "Z", label: "Put back") {
                     if engine.busy.text.isEmpty { engine.act("put_back") }
                 }
             }
@@ -319,7 +319,7 @@ struct MainView: View {
             BottomKey(key: "N", label: "New folder") {
                 if !engine.stack.isEmpty { engine.driveNaming = true }
             }
-            BottomKey(key: "\u{2318}F", label: "Find") {
+            BottomKey(key: "F", label: "Find") {
                 engine.focusFilterTick += 1
             }
             BottomKey(key: "/", label: "Search & commands") { engine.showCommands = true }
@@ -461,6 +461,16 @@ struct MainView: View {
                         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
                         return nil
                     }
+                case "z":
+                    if engine.putBackPath != nil, engine.busy.text.isEmpty {
+                        engine.act("put_back")
+                        return nil
+                    }
+                case "f":
+                    if !engine.trail.isEmpty {
+                        engine.focusFilterTick += 1
+                        return nil
+                    }
                 default:
                     break
                 }
@@ -476,6 +486,9 @@ struct MainView: View {
                     }
                 } else if key == "n", !engine.stack.isEmpty {
                     engine.driveNaming = true
+                    return nil
+                } else if key == "f", !engine.stack.isEmpty {
+                    engine.focusFilterTick += 1
                     return nil
                 } else if isEnter,
                           let id = engine.drivePicked,

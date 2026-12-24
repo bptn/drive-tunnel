@@ -309,7 +309,7 @@ struct OrganizeView: View {
                         engine.act("compress")
                     }
                 }
-                inspectorAction("Put back last sort", "arrow.uturn.backward", "\u{2318}Z", disabled: !isSorted || !engine.busy.text.isEmpty) {
+                inspectorAction("Put back last sort", "arrow.uturn.backward", "Z", disabled: !isSorted || !engine.busy.text.isEmpty) {
                     engine.act("put_back")
                 }
                 inspectorAction("Show in Finder", "macwindow", "O", disabled: currentPath.isEmpty) {
