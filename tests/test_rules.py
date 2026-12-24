@@ -1025,15 +1025,27 @@ class Themes(Base):
         self.ready_for_taps()
         row = next(n for n, line in enumerate(plain(), 1) if "O add files" in line)
         at, keyboard = f"{plain()[row - 1].index('O add files') + 1};{row}", d.Keyboard(0)
-        for data in (f"\033[<0;{at}M\033[<0;{at}m", f"\033[<0;{at}M"):  # released at once, or a moment later
-            keyboard.tapped = 0
-            with mock.patch.object(d.os, "read", return_value=data.encode()), \
-                    mock.patch.object(d.select, "select", return_value=([0], [], [])) as ready:
-                ready.side_effect = [([], [], [])] * 3
+        press, release = f"\033[<0;{at}M".encode(), f"\033[<0;{at}m".encode()
+        # (what each read brings, whether nothing else is on its way)
+        for reads, idle in (([press + release], True), ([press, release], True), ([press], True),
+                            ([press + release + b"\x1b"], False), ([press, release, b"\x1b"], False), ([press, b"1"], False)):
+            left = list(reads)
+            keyboard.pending, keyboard.tapped = [], float("-inf")
+            with mock.patch.object(d.os, "read", side_effect=lambda *_: left.pop(0)), \
+                    mock.patch.object(d.select, "select", side_effect=lambda *_: ([0] if left else [], [], [])):
                 self.assertEqual(keyboard.next(), ("key", "o"))
-                ready.side_effect, ready.return_value = None, ([0], [], [])
-                self.assertTrue(keyboard.idle(0.1))
-            keyboard.pending = []
+                self.assertEqual(keyboard.idle(0.1), idle, reads)
+                if not idle:  # and what is on its way is still read
+                    self.assertIn(keyboard.next(), (("key", "ESC"), ("key", "1")))
+
+    def test_setup_offers_enter_only_when_it_opens_something(self):
+        browser, plain = self.roomy()
+        browser.setup, browser.stack = True, [{"id": "s", "name": "Films"}]
+        for rows, offered in (([], False), ([{"id": "f", "name": "a.mov", "mimeType": "video/mp4"}], False),
+                              ([{"id": "g", "name": "Raw", "mimeType": self.d.FOLDER_MIME}], True)):
+            browser.draw(rows)
+            self.assertEqual("Enter open" in "\n".join(plain()), offered)
+            self.assertIn("Space use this folder", "\n".join(plain()))
 
     def test_a_clicked_letter_is_never_typed_and_never_a_yes(self):
         d = self.d

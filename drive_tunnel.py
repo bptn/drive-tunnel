@@ -2128,10 +2128,14 @@ class Keyboard:
         return bool(self.pending) or bool(select.select([self.fd], [], [], seconds)[0])
 
     def idle(self, seconds: float) -> bool:
-        """True when nothing more is on its way. A clicked key is never the start of pasted text."""
+        """True when nothing more is on its way. The mouse button coming up after a clicked key is nothing."""
         if self.by_tap:
-            return True  # what follows is the mouse button coming up
-        return not self.pending and not select.select([self.fd], [], [], seconds)[0]
+            if not self.pending and select.select([self.fd], [], [], seconds)[0]:
+                self.read()
+            if self.pending and self.pending[0][0] == "none":
+                self.pending.pop(0)
+                self.by_tap = False
+        return not self.pending and not select.select([self.fd], [], [], 0 if self.by_tap else seconds)[0]
 
     def discard_keys(self) -> None:
         """Forget keys typed before now. Dropped files are kept."""
@@ -2143,27 +2147,32 @@ class Keyboard:
         except (ImportError, OSError, termios.error):
             pass
 
+    def read(self) -> None:
+        """Turn what has been typed or clicked into events."""
+        data = os.read(self.fd, 65536)
+        if not data:
+            self.pending = [("key", "QUIT")]
+            return
+        data = self.tail + data
+        # A drop without paste markers can arrive in pieces. A piece may name a
+        # parent folder, so wait until it goes quiet before looking at it.
+        if len(data) > 1 and data.lstrip()[:1] in (b"/", b"~", b"'", b'"'):
+            while select.select([self.fd], [], [], 0.4)[0]:
+                more = os.read(self.fd, 65536)
+                if not more:
+                    break
+                data += more
+        # Give the rest of an escape sequence a moment to arrive.
+        while data.rfind(b"\x1b") >= len(data) - 5 and b"\x1b" in data and select.select([self.fd], [], [], 0.05)[0]:
+            data += os.read(self.fd, 65536)
+        self.pending, self.tail = split_input(data)
+        self.frame = getattr(LOCAL, "size", None)  # the window size of the frame these clicks were made on
+        self.pending = [("press", value) if kind == "click" else (kind, value) for kind, value in self.pending]
+
     def next(self) -> tuple[str, str]:
         self.by_tap = False
         while not self.pending:
-            data = os.read(self.fd, 65536)
-            if not data:
-                return "key", "QUIT"
-            data = self.tail + data
-            # A drop without paste markers can arrive in pieces. A piece may name a
-            # parent folder, so wait until it goes quiet before looking at it.
-            if len(data) > 1 and data.lstrip()[:1] in (b"/", b"~", b"'", b'"'):
-                while select.select([self.fd], [], [], 0.4)[0]:
-                    more = os.read(self.fd, 65536)
-                    if not more:
-                        break
-                    data += more
-            # Give the rest of an escape sequence a moment to arrive.
-            while data.rfind(b"\x1b") >= len(data) - 5 and b"\x1b" in data and select.select([self.fd], [], [], 0.05)[0]:
-                data += os.read(self.fd, 65536)
-            self.pending, self.tail = split_input(data)
-            self.frame = getattr(LOCAL, "size", None)  # the window size of the frame these clicks were made on
-            self.pending = [("press", value) if kind == "click" else (kind, value) for kind, value in self.pending]
+            self.read()
         kind, value = self.pending.pop(0)
         if kind != "press":
             return kind, value
@@ -4798,9 +4807,11 @@ class Browser:
                            *wrap("Where in Google Drive should your files go? You can change this any time.", min(79, width - 1)),
                            paint("Team projects usually belong in a Shared drive.", "textMuted")]
             use = [("Space", "use this folder")] if self.stack else []
+            on_folder = bool(rows) and rows[min(self.index, len(rows) - 1)].get("mimeType") == FOLDER_MIME
+            opens = [("Enter", "open")] if on_folder else []  # with nothing to open, Enter does what Space does
             back = [("\u2190", "back")] if self.stack else []
             chosen = ["", "\033[4mUse this folder\033[24m"] if self.stack else []
-            below = [*chosen, "", *legend([("\u2191\u2193", "move"), *use, ("Enter", "open"), *back, ("Q", "quit")], width)]
+            below = [*chosen, "", *legend([("\u2191\u2193", "move"), *use, *opens, *back, ("Q", "quit")], width)]
             self.draw_drive_rows(head, rows, below, {}, width, height, use=1 if self.stack else 0)
             return
         below = ["", paint_counts(f"Uploads: {uploads.summary()}"[:width])]
