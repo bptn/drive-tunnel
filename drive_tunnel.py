@@ -38,7 +38,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "2.0.0"
+VERSION = "2.0.2"
 
 
 def typed_command(link: str = "/usr/local/bin/drive-tunnel") -> str:
@@ -138,8 +138,8 @@ def auto_theme() -> str:
         return "midnight"
     if style.returncode == 0 and style.stdout.strip() == "Light":
         return "daylight"
-    missing = "AppleInterfaceStyle" in style.stderr and "does not exist" in style.stderr
-    if style.returncode == 1 and (missing or not style.stderr.strip()):
+    if style.returncode == 1 and (
+            not style.stderr.strip() or "does not exist" in style.stderr or "Could not find key" in style.stderr):  # by macOS version
         return "daylight"  # macOS leaves AppleInterfaceStyle unset in Light mode
     return "midnight"
 
@@ -149,6 +149,11 @@ def paint(text: str, color: str) -> str:
     if not color or not text or os.environ.get("NO_COLOR"):
         return text
     return f"\033[{COLORS[color]}m{text}\033[39m"
+
+
+def badge(text: str, color: str) -> str:
+    """A word on a patch of its color."""
+    return f" {text} " if os.environ.get("NO_COLOR") else f"\033[7;{COLORS[color]}m {text} \033[0m"
 
 
 def tone(text: str, color: str, stream=None) -> str:
@@ -2124,6 +2129,7 @@ class Keyboard:
         self.fd = fd
         self.pending: list = []
         self.tail = b""
+        self.frame = None
 
     def wait(self, seconds: float) -> bool:
         """True when there is something to read."""
@@ -2161,7 +2167,18 @@ class Keyboard:
             while data.rfind(b"\x1b") >= len(data) - 5 and b"\x1b" in data and select.select([self.fd], [], [], 0.05)[0]:
                 data += os.read(self.fd, 65536)
             self.pending, self.tail = split_input(data)
-        return self.pending.pop(0)
+            self.frame = getattr(LOCAL, "size", None)  # the window size of the frame these clicks were made on
+            self.pending = [("press", value) if kind == "click" else (kind, value) for kind, value in self.pending]
+        kind, value = self.pending.pop(0)
+        if kind != "press":
+            return kind, value
+        size, (side, edge) = shutil.get_terminal_size(), margins()
+        if self.frame not in (None, size):
+            return "key", "RESIZED"  # that frame is gone: draw it again, and act on nothing
+        column, row = (int(part) for part in value.split(";"))
+        if side < column <= size.columns - side and edge < row <= size.lines - edge:
+            return "click", f"{column - side};{row - edge}"  # screens count from inside their margins
+        return "none", ""
 
     def next_action(self) -> tuple[str, str]:
         """The next thing the person did, passing over mouse releases."""
@@ -2251,8 +2268,29 @@ def whole_line(text: str, width: int) -> list:
     return [" " * indent + first, *(" " * (indent + 2) + row for row in more)]
 
 
+def margins() -> tuple:
+    """(columns at each side, rows above and below) that the full-screen view keeps free. Small windows need every cell."""
+    size = shutil.get_terminal_size()
+    themed = getattr(LOCAL, "browser", None) and not os.environ.get("NO_COLOR")
+    return (2, 1) if themed and size.columns >= 80 and size.lines >= 26 else (0, 0)
+
+
+def view_size() -> os.terminal_size:
+    """The room a screen has, inside its margins. `screen` adds them, and `Keyboard` takes them off a click."""
+    size, (side, edge) = shutil.get_terminal_size(), margins()
+    return os.terminal_size((size.columns - 2 * side, size.lines - 2 * edge))
+
+
 class Chrome(str):
     """A header or footer row."""
+
+
+class Keys(Chrome):
+    """The keys at the bottom. Each one is drawn as a key cap."""
+
+
+class Rule(Chrome):
+    """A line between the header or the keys and the rest."""
 
 
 class Selected(str):
@@ -2289,58 +2327,104 @@ def theme_colors(theme: str, truecolor: bool) -> dict:
         return f"5;{nearest + 16}", luminance(XTERM_COLORS[nearest])
 
     colors = {}
-    for base in ("canvas", "chrome", "selected"):
-        ground, behind = shown(shades[base])
+    def mix(first: str, second: str, share: float) -> tuple:
+        return tuple(round(a + (b - a) * share) for a, b in zip(shades[first], shades[second]))
+
+    # A button or a badge sits on a little of its own color.
+    grounds = {**{base: shades[base] for base in ("canvas", "chrome", "selected")},
+               **{f"on-{role}": mix("canvas", role, 0.2) for role in COLORS}}
+    for base, color in grounds.items():
+        ground, behind = shown(color)
         for role in ("text", *COLORS):
             for step in range(21):  # a color too faint to read moves toward the text color, only as far as it must
                 ink, light = shown(tuple(round(a + (b - a) * step / 20) for a, b in zip(shades[role], shades["text"])))
                 if contrast(light, behind) >= 4.5:
                     break
             colors[base, role] = f"\033[38;{ink};48;{ground}m"
+    chrome, canvas = shown(shades["chrome"])[0], shown(shades["canvas"])[0]
+    lines = {"rule": f"\033[38;{shown(mix('chrome', 'blue', 0.4))[0]};48;{chrome}m",
+             "bar": f"\033[38;{shown(shades['selected'])[0]};48;{canvas}m"}
+    colors.update(lines)
     return colors
 
 
-def themed_row(line: str, colors: dict) -> str:
-    base = "selected" if isinstance(line, Selected) else "chrome" if isinstance(line, Chrome) or line == ANSWERS else "canvas"
-    background, ink = base, "text"
-    normal = colors[base, "text"]
-    if base == "selected" and line.startswith(" "):  # an edge, for whoever can't tell the background apart
-        line = f"\033[34m\u258c\033[39m{line[1:]}"
+def themed_row(line: str, colors: dict, width: int, side: int = 0) -> str:
+    base = "selected" if isinstance(line, Selected) else "chrome" if isinstance(line, Chrome) else "canvas"
+    if isinstance(line, Rule):
+        return "\033[0m" + colors["rule"] + "\u2500" * width
+    usual = "blue" if base == "selected" else "text"
+    background, ink = base, usual
+    if line == ANSWERS:  # two buttons, exactly as wide as what a click answers
+        line = "\033[7;32mY  Yes\033[0m       \033[7;31mN  No\033[0m"
+    elif base == "selected" and not side and line.startswith(" "):
+        line = f"\u258c{line[1:]}"
+    elif isinstance(line, Keys):  # the spaces around a key become part of its cap, and the first key stands out
+        caps = [(" " * gap + re.sub(r" ? ? \033\[1m(.+?)\033\[22m ", " " * gap + "\033[1m\033[7m \\1 \033[0m ", " " + line.rstrip()))[2 * gap:]
+                for gap in (2, 1)]
+        line = min(caps, key=lambda one: columns(SGR.sub("", one)) > width - 2 * side).replace("\033[7m", "\033[7;34m", 1)
+    elif base == "chrome":
+        line = line.replace("[Theme]", " Theme ", 1)
 
     def style(match: re.Match) -> str:
         nonlocal background, ink
-        attributes, recolor = [], False
-        for code in match[1].split(";"):
+        codes, attributes, recolor = match[1].split(";"), [], False
+        for code in codes:
             if code in ("", "0"):
                 attributes.append("0")
-                background, ink, recolor = base, "text", True
-            elif code == "7":
+                background, ink, recolor = base, usual, True
+            elif code == "7":  # with a color it is a button or a badge
                 background, recolor = "selected", True
-                ink = "blue" if base == "selected" else ink
             elif code == "39":
-                ink, recolor = "text", True
+                ink, recolor = usual, True
             elif code == "2" or code in INK_ROLES:
                 ink, recolor = "gray" if code == "2" else INK_ROLES[code], True
+                if "7" in codes:
+                    background = f"on-{ink}"
             else:
                 attributes.append(code)
         sgr = "\033[" + ";".join(attributes) + "m" if attributes else ""
         return sgr + (colors[background, ink] if recolor else "")
 
-    # Clear the trailing cells in the row's own background, including on a blank row.
-    return "\033[0m" + normal + SGR.sub(style, line) + normal + "\033[K"
+    # Real spaces to the edge: not every terminal clears the rest of a row in the row's own color.
+    # Cleared first as well, since a name can take fewer columns than counted and leave old text behind.
+    normal, outside = colors[base, usual], colors["canvas" if base == "selected" else base, "text"]
+    room = " " * max(0, width - 2 * side - columns(SGR.sub("", line)))
+    edge = " " * side
+    if base == "selected" and side:  # the bar beside the row, for whoever can't tell the background apart
+        edge = " " * (side - 1) + normal + "\u258c"
+    return ("\033[0m" + outside + "\033[K" + edge + normal + SGR.sub(style, line) + "\033[0m" + normal + room
+            + (outside + " " * side if side else ""))
 
 
 def screen(lines: list) -> None:
     # Clicks are matched by row, so a frame must never scroll. Wrapping is switched off in the view.
     size = shutil.get_terminal_size()
-    lines = lines[:size.lines]
+    side, edge = margins()
+    lines = lines[:size.lines - 2 * edge]
     browser = getattr(LOCAL, "browser", None)
+    LOCAL.size = size if browser else None
     if browser and not os.environ.get("NO_COLOR"):
         truecolor = os.environ.get("COLORTERM", "").lower() in ("truecolor", "24bit")
         colors = theme_colors(browser.shown_theme(), truecolor)
-        frame = "\033[H" + "\n".join(themed_row(line, colors) for line in lines)
-        if len(lines) < size.lines:
-            frame += f"\033[{len(lines) + 1};1H\033[0m" + colors["canvas", "text"] + "\033[J"
+        if edge:  # the keys go to the bottom of the window, under a line. Nothing there is clicked.
+            split = len(lines)
+            while split and isinstance(lines[split - 1], Keys):
+                split -= 1
+            body, keys = lines[:split], lines[split:]
+            room = size.lines - 2 * edge - len(lines)
+            if keys and room:
+                keys, room = [Rule(), *keys], room - 1
+            lines = [Chrome() if body and isinstance(body[0], Chrome) else "", *body, *[""] * room, *keys, Chrome() if keys else ""]
+            if isinstance(lines[2], Chrome) and not isinstance(lines[2], Rule) and not lines[3]:
+                lines[3] = Rule()  # under a header of two rows
+        lines = [*lines, *[""] * (size.lines - len(lines))]
+        rows = [themed_row(line, colors, size.columns, side) for line in lines]
+        for at, line in enumerate(lines):  # half a row more above and below a selected row that has the room
+            if edge and isinstance(line, Selected) and not lines[at - 1] and not lines[at + 1]:
+                for near, half in ((at - 1, "\u2584"), (at + 1, "\u2580")):
+                    rows[near] = ("\033[0m" + colors["canvas", "text"] + "\033[K" + " " * (side - 1) + colors["bar"]
+                                  + half * (size.columns - 2 * side + 1) + colors["canvas", "text"] + " " * side)
+        frame = "\033[H" + "\n".join(rows)
     else:
         if browser:  # NO_COLOR keeps bold, underlining and selection, in the terminal's own colors.
             def uncolored(match: re.Match) -> str:
@@ -3150,7 +3234,7 @@ CLICK_WAIT = 0.4  # seconds before a click on a new question counts
 def question(title: str, told: list, width: int) -> tuple:
     """(lines, the rows that answer): what is going on first, then the question, then Y and N on the last row."""
     head = [f"\033[1m{row}\033[0m" for row in wrap(title, width)]
-    height = shutil.get_terminal_size().lines
+    height = view_size().lines
     if len(head) > max(1, height - 2):
         head = head[:max(1, height - 3)] + ([paint("\u2026", "gray")] if height > 3 else [])
     room = height - len(head) - 3  # the answers are always on screen
@@ -3220,6 +3304,8 @@ class Browser:
         self.sorted_before = False  # True shows how the folder is now
         self.sorted_page = 1
         self.tab_spans: list = []
+        self.tabs_row = 2  # 1 when the window is wide enough for the title, tabs and account together
+        self.picking = False  # the theme picker is open, so no tab is
         self.typed = ""  # a dropped path that is arriving in pieces
         self.index = 0
         self.search = ""
@@ -3233,9 +3319,17 @@ class Browser:
 
     def header_lines(self) -> list:
         """The title, theme, account and tabs, including on a question."""
-        width, _height = shutil.get_terminal_size()
+        width, _height = view_size()
         width = max(0, width - 1)
-        title = clip("DRIVE TUNNEL", width)
+        title, shade = clip("DRIVE TUNNEL", width), "1;34" if self.shown_theme().startswith("cyber") else "1"  # neon, on the neon themes
+        self.tabs_row, tabs = 2, self.tab_bar()
+        if margins()[0]:  # one row for all of it, when it fits
+            tabs = self.tab_bar(title + "   ", f"\033[{shade}m{title}\033[0m   ")
+            who = printable(self.account) if self.uploads_open else "Not signed in"
+            if self.tab_spans[-1][1] + 2 + len("[Theme]") + 2 + columns(who) <= width:
+                self.tabs_row, title = 1, SGR.sub("", tabs)
+            else:
+                tabs = self.tab_bar()
         button = "[Theme]" if width > len(title) + len("[Theme]") else ""
         email = self.account if self.uploads_open and self.account and "@" in self.account else ""
         who = printable(email or ("Not signed in" if not self.uploads_open else self.account))
@@ -3243,7 +3337,7 @@ class Browser:
         room = width - len(title) - space - len(button)
         who = clip(who, max(0, room - bool(button)))
         if button and who:
-            button += " "
+            button += "  " if self.tabs_row == 1 else " "
         room = width - len(title) - space - len(button) - columns(who)
         where = f"ask {contact()} for it" if sealed.bundle() else RELEASES.removeprefix("https://")
         news = f"  Version {self.update} is out: {where}" if self.update else ""
@@ -3251,12 +3345,15 @@ class Browser:
             news = f"  Version {self.update} is out"
             news = news if columns(news) <= room else ""
         gap = " " * (room + space - columns(news))
-        start = len(title) + columns(news) + len(gap) + 1
+        start = columns(title) + columns(news) + len(gap) + 1
         self.theme_span = (start, start + len(button.rstrip()) - 1) if button else ()
         self.account_span = (start + len(button), width) if email and who else ()
-        theme = underline(button, button.rstrip()) if button else ""
+        theme = f"\033[7;34m{button.rstrip()}\033[0m{button[len(button.rstrip()):]}" if button else ""
         account = paint(underline(who, who), "blue") if email else f"\033[1m{who}\033[0m"
-        return [Chrome(f"\033[1m{title}\033[0m{paint(news, 'yellow')}{gap}{theme}{account}"), Chrome(self.tab_bar())]
+        right = f"{paint(news, 'yellow')}{gap}{theme}{account}"
+        if self.tabs_row == 1:
+            return [Chrome(tabs + right), Rule()]
+        return [Chrome(f"\033[{shade}m{title}\033[0m{right}"), Chrome(tabs)]
 
     def shown_theme(self) -> str:
         theme = self.theme_preview or self.theme
@@ -3276,13 +3373,16 @@ class Browser:
         """Preview with the arrows. Only choosing a row writes the setting."""
         index, problem = THEME_NAMES.index(self.theme), ""
         instructions = "Click an option or press 1-5. Changes apply immediately and stay saved on this Mac."
+        self.picking = True
         try:
             while True:
-                width, height = shutil.get_terminal_size()
+                width, height = view_size()
                 width = max(1, width - 1)
                 roomy = height >= 16 and width >= 72
                 space = [""] if roomy else []
-                lines = [*self.header_lines(), *space, f"\033[1m{clip('Choose a theme', width)}\033[0m", *space]
+                title, hint = clip("Choose a theme", width), "Opened via [Theme] or /themes"
+                hint = paint(hint.rjust(width - columns(title)), "gray") if roomy else ""
+                lines = [*self.header_lines(), *space, f"\033[1m{title}\033[0m{hint}", *space]
                 room = max(1, height - len(lines) - bool(problem and height > 4))
                 start = max(0, min(index - room + 1, len(THEMES) - room))
                 choices = {}
@@ -3291,16 +3391,21 @@ class Browser:
                     label = f"{number + 1}  {name}"
                     label = clip(label, max(1, width - len(active)))
                     if roomy:  # names, descriptions and the mark in columns
-                        label = f" {label:<25}{description:<40}{active.strip()}".rstrip()
+                        number_ = str(number + 1)
+                        shown = f" {number_ if index == number else paint(number_, 'gray')}  \033[1m{name:<23}\033[22m{paint(description, 'gray')}"
+                        pill = badge("Active", "green") if active else ""
+                        label = shown + (" " * (width - 9 - columns(SGR.sub("", shown))) + pill if pill else "")
                     else:
                         extra = clip(f"  {description}", max(0, width - len(label) - len(active)))
                         label = clip(label + extra.rstrip() + active, width)
                     if len(lines) < height:
                         choices[len(lines) + 1] = number
                     lines.append(Selected(f"\033[7m{label}\033[0m") if index == number else label)
-                lines += space + ([*painted(problem, width)] if problem else [paint(row, "gray") for row in wrap(instructions, width)])
+                    if roomy and height >= 23:
+                        lines.append("")
+                lines += (space if lines[-1] else []) + ([*painted(problem, width)] if problem else [paint(row, "gray") for row in wrap(instructions, width)])
                 if roomy:
-                    lines += ["", *legend([("1-5", "choose"), ("\u2191\u2193", "preview"), ("Enter", "apply"), ("Esc", "back")], width)]
+                    lines += ["", *legend([("1-5", "Select theme"), ("\u2191\u2193", "Preview"), ("Enter", "Apply"), ("Esc", "Back")], width)]
                 screen(lines)
                 kind, value = self.keyboard.next_action()
                 if kind == "click":
@@ -3321,7 +3426,7 @@ class Browser:
                         return
                     problem = self.note
         finally:
-            self.theme_preview = ""
+            self.theme_preview, self.picking = "", False
             self.keyboard.discard_keys()
 
     def on_theme_button(self, column: int, row: int) -> bool:
@@ -3337,9 +3442,10 @@ class Browser:
 
     def with_header(self, lines: list, answers: int) -> tuple:
         """Keep the title bar above a question, and move the answer row down with it."""
-        head = self.header_lines()
+        head, height = self.header_lines(), view_size().lines
+        if margins()[1] and lines[0] and len(head) + len(lines) + 1 < height:
+            lines, answers = ["", *lines], answers + 1
         lines, answers = head + lines, answers + len(head)
-        height = shutil.get_terminal_size().lines
         if len(lines) >= height:
             keep = max(len(head) + 2, height - 1)
             lines = head + lines[len(head):][-(keep - len(head)):]  # the question and its answers are last
@@ -3384,7 +3490,7 @@ class Browser:
         return [item for item in self.cache[key] if self.search.lower() in item["name"].lower()]
 
     def draw(self, rows: list) -> None:
-        width, height = shutil.get_terminal_size()
+        width, height = view_size()
         self.clicks = {}
         head = self.header_lines()
         if self.organizing:
@@ -3408,7 +3514,7 @@ class Browser:
         self.following = True
         self.typed = ""
 
-    def tab_bar(self) -> str:
+    def tab_bar(self, visible: str = "Tabs:  ", rendered: str = "") -> str:
         """The screens by name, with the one you are on highlighted. Clicks use visible columns."""
         with self.uploads.lock:
             count = len(self.uploads.listed())
@@ -3422,11 +3528,11 @@ class Browser:
             ("folders", "GOOGLE DRIVE", not self.ready and not self.organizing),
             ("queue", queue_name, self.ready),
         ]
-        visible = "Tabs:  "
-        width = shutil.get_terminal_size().columns - 1
-        rendered = clip(visible, width)
+        width = view_size().columns - 1
+        rendered = rendered or paint(clip(visible, width), "gray")
         self.tab_spans = []
         for key, name, here in specs:
+            here = here and not self.picking
             gap = "  " if self.tab_spans else ""
             label = clip(f" {name} ", max(0, width - len(visible) - len(gap)))
             if not label:
@@ -3499,7 +3605,7 @@ class Browser:
         if self.stack:
             lines += ["Files will upload to:", f"  {self.drive_label(self.location())}"]
             prompt = clip("  DRAG FILES OR FOLDERS HERE, OR PRESS O TO BROWSE  ", width)
-            lines += [f"\033[1;7m{prompt}\033[0m"]
+            lines += [f"\033[1;7;36m{prompt}\033[0m"]
             if not self.welcome:
                 lines.append(paint("You'll confirm before anything uploads.", "gray"))
         else:
@@ -3706,7 +3812,7 @@ class Browser:
         self.listed = (list(self.trail), rows)
         if self.trail:
             self.measure_folders([path for label, path, _plan_it in rows if label.endswith("/")])
-        lines.append(clip(printable(" / ".join(path.name for path in self.trail)), width)
+        lines.append(paint(f"\033[1m{clip(printable(' / '.join(path.name for path in self.trail)), width)}\033[22m", "blue")
                      if self.trail else "\033[1mWhich folder do you want to sort?\033[0m")
         lines += self.bar_lines(width, height)
         below = []
@@ -3740,7 +3846,9 @@ class Browser:
             text = clip(printable(label), max(1, width - 4))
             if self.trail and not plan_it:
                 text = clip(text, name_width)
-                text += " " * (name_width - columns(text)) + f"  {self.size_label(path, label.endswith('/')):>9}"
+                text += " " * (name_width - columns(text)) + "  " + paint(f"{self.size_label(path, label.endswith('/')):>9}", "gray")
+            elif plan_it:
+                text = paint(text, "ai")
             self.clicks[len(lines) + 1] = ("organize", ("place", index))
             if index == self.cursor:
                 lines.append(Selected(f" \033[7m {text} \033[0m"))
@@ -3912,7 +4020,7 @@ class Browser:
     def read_list(self, text: list) -> None:
         top, rows, fitted, seen = 0, [], 0, False
         while True:
-            columns_, height = shutil.get_terminal_size()
+            columns_, height = view_size()
             page = max(1, height - 10)
             if columns_ != fitted:  # a long list takes a moment, so only when the window changes
                 rows, fitted = [row for line in text for row in whole_line(printable(line), columns_ - 1)], columns_
@@ -4353,11 +4461,11 @@ class Browser:
 
     def fitted(self, title: str, more: tuple, whole: bool) -> tuple:
         """(lines, the row that answers, whether what a yes agrees to is on screen)."""
-        width = max(20, min(80, shutil.get_terminal_size().columns) - 1)
+        width = max(20, min(80, view_size().columns) - 1)
         told = [row for text in more for row in (wrap(printable(text), width) or [""])]
         lines, answers = self.with_header(*question(printable(title), told, width))
         asked = [f"\033[1m{row}\033[0m" for row in wrap(printable(title), width)]
-        fits = shutil.get_terminal_size().columns > width  # rows never wrap, so a narrower window would cut them off
+        fits = view_size().columns > width  # rows never wrap, so a narrower window would cut them off
         return lines, answers, fits and all(row in lines for row in asked + (told if whole else []))
 
     def choose(self, title: str, more: tuple = (), whole: bool = False) -> tuple:
@@ -4367,7 +4475,7 @@ class Browser:
         while True:
             lines, answers, fits = self.fitted(title, more, whole)
             if not fits:
-                width = max(20, min(80, shutil.get_terminal_size().columns) - 1)
+                width = max(20, min(80, view_size().columns) - 1)
                 lines = [*wrap("Make this window larger to read the question first.", width), ANSWERS]
                 lines, answers = self.with_header(lines, len(lines))
             screen(lines)
@@ -4377,7 +4485,7 @@ class Browser:
             while (kind == "click" and time.monotonic() - asked < CLICK_WAIT
                    and not self.on_theme_button(*(int(part) for part in value.split(";")))):
                 event = kind, value = self.keyboard.next_action()
-            if not self.theme_click(kind, value):
+            if not self.theme_click(kind, value) and value != "RESIZED":
                 break
         if kind == "click":
             answer = clicked(answers, value)
@@ -4675,6 +4783,7 @@ class Browser:
 
     def draw_drive_rows(self, head: list, rows: list, below: list, asking_rows: dict, width: int, height: int, use: int = 0) -> None:
         self.drive_rows = rows
+        head = head + [""] if margins()[1] and len(head) == 2 else head
         bar = [f"New folder: {self.new_folder}_"] if self.new_folder is not None else self.bar_lines(width, height) or [""]
         hint = not self.stack and not self.search and not self.setup
         above = 1 + len(bar) + hint + (not self.stack and any(item.get("id") != MY_DRIVE["id"] for item in rows))
@@ -4690,16 +4799,16 @@ class Browser:
             label = printable(item["name"]) + ("/" if folder else "")
             if not folder and item.get("size"):
                 label += f"  ({human(int(item['size']))})"
-            badge = ""
+            mark = ""
             if not self.stack and item.get("id") == MY_DRIVE["id"]:
-                badge = paint("  Personal", "teal")
+                mark = "  " + badge("Personal", "teal")
             elif not self.stack:
                 if not shared_started:
                     lines.append(paint("Shared drives", "gray"))
                     shared_started = True
-                badge = paint("  Team", "blue")
-            label = clip(label, max(1, width - 4 - (10 if badge else 0)))
-            shown = f"{label}{badge}"
+                mark = "  " + badge("Team", "blue")
+            label = clip(label, max(1, width - 4 - (12 if mark else 0)))
+            shown = f"{label}{mark}"
             self.clicks[len(lines) + 1] = ("drive", number)
             if number == self.index:
                 lines.append(Selected(f" \033[7m {shown} \033[0m"))
@@ -4798,8 +4907,8 @@ class Browser:
     def failed_actions(self, item: dict) -> None:
         """Enter on a failed upload: retry it, or copy the error, without learning a terminal shortcut."""
         detail = printable(item.get("detail") or "The upload failed.")
-        width = max(20, shutil.get_terminal_size().columns - 1)
-        told, room = wrap(detail, width), max(1, shutil.get_terminal_size().lines - 8)  # the choices stay on screen
+        width = max(20, view_size().columns - 1)
+        told, room = wrap(detail, width), max(1, view_size().lines - 8)  # the choices stay on screen
         if len(told) > room:
             told = [*told[:room - 1], paint("\u2026", "gray")]
         lines = [*self.header_lines(), "", *told, "",
@@ -4834,12 +4943,12 @@ class Browser:
         if differs:
             choices.append(("replace", "Replace the version in Drive with yours."))
         choices.append(("", "Decide later."))
-        width = max(20, shutil.get_terminal_size().columns - 1)
+        width = max(20, view_size().columns - 1)
         told = wrap(printable(item["detail"].replace(" Press R to choose.", "").replace(" Press r to choose.", "")), width)
         told += wrap(printable(f"If you keep both, yours will be saved as {copy}."), width)
         scope = wrap(f"Your choice also applies to {len(others)} more with the same problem.", width) if others else []
         head = [f"\033[1m{row}\033[0m" for row in wrap("What would you like to do?", width)]
-        room = max(1, shutil.get_terminal_size().lines - 1 - len(choices))  # every choice stays on screen
+        room = max(1, view_size().lines - 1 - len(choices))  # every choice stays on screen
         extra = wrap("Click an option or press its number.", width)
         if len(scope) + len(head) + len(extra) + 2 > room:
             extra = []
@@ -4890,26 +4999,29 @@ class Browser:
             question = f'Are you sure you want to replace "{name}" in Drive with yours?'
         else:
             question = f"Are you sure you want to replace {len(targets)} files in Drive with yours?"
-        width = max(24, shutil.get_terminal_size().columns - 1)
-        lines = wrap(question, width)
-        height = shutil.get_terminal_size().lines
-        head = self.header_lines() if height >= 8 else []  # the two answers must stay on screen
-        fits = len(lines) <= height - len(head) - 3 and shutil.get_terminal_size().columns > width
-        if not fits:
-            lines = wrap("Make this window larger to read the question first.", width)[:max(1, height - len(head) - 3)]
-        # The answers have a row to themselves: how wide a terminal draws a file name is not
-        # certain, and it must never move "Yes" under a click meant for something else.
-        lines = [*head, *lines, ""]
-        if len(lines) + 1 == came_from:  # "Replace" was clicked on that row: a double click must not land on Yes
-            lines.append("")
-        answers = len(lines) + 1
-        lines.append(ANSWERS)
-
-        def clicked_key(column: int, at: int) -> str:
-            return clicked(answers, f"{column};{at}")
-
         while True:
+            size = shutil.get_terminal_size()  # laid out again after every key, in case the window has changed
+            width = max(24, view_size().columns - 1)
+            lines = wrap(question, width)
+            height = view_size().lines
+            head = self.header_lines() if height >= 8 else []  # the two answers must stay on screen
+            fits = len(lines) <= height - len(head) - 3 and view_size().columns > width
+            if not fits:
+                lines = wrap("Make this window larger to read the question first.", width)[:max(1, height - len(head) - 3)]
+            # The answers have a row to themselves: how wide a terminal draws a file name is not
+            # certain, and it must never move "Yes" under a click meant for something else.
+            lines = [*head, *lines, ""]
+            if len(lines) + 1 == came_from:  # "Replace" was clicked on that row: a double click must not land on Yes
+                lines.append("")
+            answers = len(lines) + 1
+            lines.append(ANSWERS)
+
+            def clicked_key(column: int, at: int) -> str:
+                return clicked(answers, f"{column};{at}")
+
             kind, value, by_click = self.answer(lines, clicked_key)
+            if size != shutil.get_terminal_size():
+                continue  # what was answered is no longer what is on screen
             if value == "QUIT":
                 self.keyboard_closed = True
                 return False
@@ -5054,7 +5166,7 @@ class Browser:
 
     def show_help(self) -> None:
         while True:
-            width = max(1, shutil.get_terminal_size().columns - 1)
+            width = max(1, view_size().columns - 1)
             lines = [*self.header_lines(), "", "Keys stay the same on every tab.", "",
                      "ORGANIZE   S sort   U upload   C compress   O Finder   Z put back   B before",
                      "GOOGLE DRIVE   Enter open   U upload here   N new folder",
@@ -5115,7 +5227,7 @@ class Browser:
             lines = [*self.header_lines(), "",
                      f"Account · {self.account}", "",
                      *painted(Toned(leaving_warning(unfinished, bool(sharing())), "yellow"),
-                              shutil.get_terminal_size().columns - 1),
+                              view_size().columns - 1),
                      "",
                      "\033[4m1  Switch Google account\033[24m",
                      "\033[4m2  Sign out\033[24m",
@@ -5204,7 +5316,7 @@ class Browser:
     def confirm(self, paths: list) -> bool:
         """Show what will be sent, then ask. More drops add to the list."""
         while True:
-            window = shutil.get_terminal_size()
+            window = view_size()
             width = max(20, window.columns - 1)
             sizes = [tree_size(path) for path in paths]
             into = wrap(printable(self.location()), width - 6)
@@ -5293,8 +5405,9 @@ class Browser:
         if row == 1 and self.account_span and self.account_span[0] <= column <= self.account_span[1]:
             self.account_menu()
             return
-        if row == 2:  # the tab bar
-            self.tab_bar()
+        if not self.tab_spans:
+            self.header_lines()
+        if row == self.tabs_row:  # as they were drawn, whatever has changed since
             for start, end, key in self.tab_spans:
                 if start <= column <= end:
                     self.show_tab(key)
@@ -5590,7 +5703,7 @@ class Browser:
                 problem = scrub(str(exc))
                 if isinstance(exc, FileNotFoundError) and exc.filename:  # deleted, or its drive was unplugged
                     problem = f"Can't find {printable(Path(str(exc.filename)).name)}. Reconnect its drive, then drag it in again."
-                message = painted(Toned(problem, "red"), shutil.get_terminal_size().columns - 1)
+                message = painted(Toned(problem, "red"), view_size().columns - 1)
                 screen([*message, "", paint("Press any key to try again, ← to go back, or Q to quit.", "red")])
                 _kind, value = self.keyboard.next_action()
                 if value in ("q", "Q", "QUIT"):
@@ -5621,7 +5734,7 @@ def legend(keys: list, width: int) -> list:
             used = 0
         lines[-1] += f"\033[1m{key}\033[22m " + paint(action, "gray") + "   "
         used += length
-    return [Chrome(line) for line in lines]
+    return [Keys(line) for line in lines]
 
 
 def upload_dropped(
@@ -5651,7 +5764,7 @@ def upload_dropped(
 
 def say_wrapped(text: str, color: str = "") -> int:
     """For the plain window before the full-screen view. A terminal would cut a word in two. Returns the rows used."""
-    rows = wrap(text, max(20, min(79, shutil.get_terminal_size().columns - 1)))
+    rows = wrap(text, max(20, min(79, view_size().columns - 1)))
     for row in rows:
         eprint(tone(row, color) if color else row)
     return len(rows)
@@ -5668,7 +5781,7 @@ class Latest:
 
     def ask(self) -> str:
         text = input("> ")
-        self.rows += 1 + max(0, columns(text) + 1) // max(1, shutil.get_terminal_size().columns)
+        self.rows += 1 + max(0, columns(text) + 1) // max(1, view_size().columns)
         self.clear()
         return text.strip()
 

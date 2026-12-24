@@ -663,6 +663,7 @@ class Themes(Base):
                     (0, "Dark\n", "", "midnight"),
                     (0, "Light\n", "", "daylight"),
                     (1, "", "The domain/default pair of (AppleInterfaceStyle) does not exist", "daylight"),
+                    (1, "", "Error: Could not find key 'AppleInterfaceStyle' in domain 'kCFPreferencesAnyApplication'.", "daylight"),
                     (1, "", "Permission denied", "midnight"),
                     (0, "Broken\n", "", "midnight"),
                 ]:
@@ -713,12 +714,12 @@ class Themes(Base):
             browser.theme_menu()
             self.assertEqual([theme for theme, _lines in frames], ["midnight", "midnight", "daylight"])
             plain = [d.SGR.sub("", row) for row in frames[-1][1]]
-            self.assertEqual(plain[3], "Choose a theme")
-            self.assertEqual([row.split()[0] for row in plain[5:10]], list("12345"))
+            self.assertTrue(plain[3].startswith("Choose a theme"))
+            self.assertEqual([row.split()[0] for row in plain[5:14:2]], list("12345"))
             self.assertIn("Active", plain[5])
-            self.assertIn("Crisp light mode", plain[7])
+            self.assertIn("Crisp light mode", plain[9])
             self.assertTrue(all(len(row) < 80 for row in plain))
-            self.assertEqual(" ".join(plain[11:13]), "Click an option or press 1-5. Changes apply immediately and stay saved on this Mac.")
+            self.assertEqual(" ".join(plain[15:17]), "Click an option or press 1-5. Changes apply immediately and stay saved on this Mac.")
             self.assertFalse(d.CONFIG_PATH.exists())
             self.assertEqual(browser.shown_theme(), "midnight")
             browser.keyboard.next_action.side_effect = [("key", "5")]
@@ -742,7 +743,7 @@ class Themes(Base):
                 self.assertLess(d.columns(tabs), width)
                 self.assertGreater(browser.account_span[0], button + 6)
                 browser.keyboard.next_action.side_effect = [
-                    ("key", "DOWN"), ("key", "DOWN"), ("click", f"2;{8 if height == 24 else 4 + min(2, height - 4)}"),
+                    ("key", "DOWN"), ("key", "DOWN"), ("click", f"2;{10 if height == 24 else 4 + min(2, height - 4)}"),
                 ]
                 self.assertTrue(browser.handle("click", f"{button};1", []))
                 self.assertEqual(browser.theme, "daylight")
@@ -760,7 +761,7 @@ class Themes(Base):
         ]
         self.assertFalse(browser.yes_no("Upload these?"))
         self.assertEqual(browser.theme, "cyber-light")
-        self.assertEqual(frames[0], frames[-1])
+        self.assertEqual(*([d.SGR.sub("", row) for row in frame] for frame in (frames[0], frames[-1])))
         self.assertIn("Choose a theme", "\n".join(frames[1]))
         self.assertEqual(frames[-1][-1], d.ANSWERS)
 
@@ -809,10 +810,12 @@ class Themes(Base):
                 output.assert_called_once()
                 frame = output.call_args.args[0]
                 colors = d.theme_colors("midnight", True)
-                for base, text in (("chrome", " account"), ("canvas", " next"), ("selected", "")):
-                    self.assertIn("\033[0m" + colors[base, "text"] + text, frame)
-                self.assertIn("\n\033[0m" + colors["canvas", "text"] * 2 + "\033[K\n", frame)
-                self.assertTrue(frame.endswith("\033[5;1H\033[0m" + colors["canvas", "text"] + "\033[J"))
+                for base, ink, text in (("chrome", "text", " account"), ("canvas", "text", " next"), ("selected", "blue", "")):
+                    self.assertIn("\033[0m" + colors[base, ink] + text, frame)
+                painted = frame.split("\n")
+                self.assertEqual(len(painted), 24)  # every row of the window, to its edge, in the theme
+                self.assertTrue(all(len(d.re.sub(r"\033\[[0-9;]*[A-Za-z]", "", row)) == 80 for row in painted))
+                self.assertTrue(painted[-1].endswith(colors["canvas", "text"] + " " * 80))
                 self.assertIn("\033[38;2;238;242;247;48;2;13;16;23m", frame)
                 browser.apply_theme("daylight")
                 d.screen(rows)
@@ -829,9 +832,171 @@ class Themes(Base):
 
     def test_the_selected_row_has_an_edge_and_keeps_its_columns(self):
         d = self.d
-        row = d.themed_row(d.Selected(" \033[7m clip.mov \033[0m"), d.theme_colors("daylight", True))
-        self.assertEqual(d.SGR.sub("", row), "\u258c clip.mov \033[K")
+        row = d.themed_row(d.Selected(" \033[7m clip.mov \033[0m"), d.theme_colors("daylight", True), 20)
+        self.assertEqual(d.SGR.sub("", row), "\033[K" + "\u258c clip.mov ".ljust(20))
         self.assertIn(d.theme_colors("daylight", True)["selected", "blue"] + " clip.mov", row)
+
+    def test_keys_and_answers_are_drawn_as_buttons(self):
+        d, colors = self.d, self.d.theme_colors("cyber-light", True)
+        keys = d.themed_row(d.legend([("S", "sort"), ("Esc", "back")], 60)[0], colors, 60)
+        self.assertIn(colors["on-blue", "blue"] + " S ", keys)  # the first key stands out
+        self.assertIn(colors["selected", "text"] + " Esc ", keys)
+        self.assertEqual(d.SGR.sub("", keys).rstrip(), "\033[K S  sort   Esc  back")
+        answers = d.themed_row(d.ANSWERS, colors, 60)
+        self.assertEqual(d.SGR.sub("", answers).rstrip(), "\033[K" + d.ANSWERS)  # a click counts by column
+        self.assertIn(colors["on-green", "green"] + "Y  Yes", answers)
+        self.assertIn(colors["on-red", "red"] + "N  No", answers)
+        self.assertIn(colors["on-blue", "blue"] + " ORGANIZE ", d.themed_row(d.Chrome("\033[1;7;34m ORGANIZE \033[0m"), colors, 60))
+
+    def roomy(self, width=120, height=36):
+        """A signed-in view in a window with margins, and what reaches the terminal."""
+        d, browser, out = self.d, self.browser(), []
+        browser.uploads_open, browser.theme = True, "cyber-dark"
+        d.LOCAL.browser = browser
+        self.addCleanup(setattr, d.LOCAL, "browser", None)
+        for patch in (mock.patch.dict(os.environ, {"COLORTERM": "truecolor"}),
+                      mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((width, height))),
+                      mock.patch.object(d, "eprint", lambda text, **_more: out.append(text))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        os.environ.pop("NO_COLOR", None)
+        d.LOCAL.frame = None
+        plain = lambda: [d.re.sub(r"\033\[[0-9;]*[A-Za-z]", "", row) for row in out[-1].split("\n")]
+        return browser, plain
+
+    def click_on(self, browser, plain, words):
+        """What a click on these words, where they are in the window, does through the real keyboard code."""
+        return browser.handle(*self.where(plain, words), getattr(browser, "drive_rows", []))
+
+    def test_a_roomy_window_follows_the_design(self):
+        browser, plain = self.roomy()
+        browser.draw([{"id": "s", "name": "Films", "mimeType": self.d.FOLDER_MIME}])
+        rows = plain()
+        self.assertEqual((len(rows), {len(row) for row in rows}), (36, {120}))
+        self.assertEqual(rows[0].strip(), "")
+        self.assertRegex(rows[1], r"^  DRIVE TUNNEL    ORGANIZE    GOOGLE DRIVE    UPLOADS \(0\) +Theme   a@x.test   $")
+        self.assertEqual(rows[2], "\u2500" * 120)
+        self.assertEqual((rows[-3], rows[-1].strip()), ("\u2500" * 120, ""))
+        self.assertRegex(rows[-2], r"^   Enter  open   /  search   Q  quit")
+
+    def test_clicks_land_on_the_words_inside_the_margins(self):
+        browser, plain = self.roomy()
+        drives = [{"id": n, "name": n, "mimeType": self.d.FOLDER_MIME} for n in ("Films", "Marketing")]
+        browser.draw(drives)
+        self.click_on(browser, plain, "Marketing")
+        self.assertEqual((browser.index, browser.stack), (1, []))
+        with mock.patch.object(browser, "account_menu") as account, mock.patch.object(browser, "theme_menu") as theme:
+            self.click_on(browser, plain, "a@x.test")
+            self.click_on(browser, plain, " Theme ")
+            self.assertEqual((account.call_count, theme.call_count), (1, 1))
+        self.click_on(browser, plain, "UPLOADS")
+        self.assertTrue(browser.ready)
+        browser.draw([])
+        self.click_on(browser, plain, "ORGANIZE")
+        self.assertTrue(browser.organizing)
+
+    def test_answers_and_themes_can_be_clicked_inside_the_margins(self):
+        d = self.d
+        for words, there in (("Y  Yes", True), ("N  No", False)):
+            browser, plain = self.roomy()
+            browser.keyboard.next_action.side_effect = lambda: self.where(plain, words)
+            with mock.patch.object(d, "CLICK_WAIT", 0):
+                self.assertEqual(browser.yes_no("Upload these?", ("In: Films",), True), there)
+        browser, plain = self.roomy()
+        browser.keyboard.next_action.side_effect = lambda: self.where(plain, "Daylight")
+        browser.theme_menu()
+        self.assertEqual(browser.theme, "daylight")
+
+    def where(self, plain, words):
+        row = next(n for n, line in enumerate(plain(), 1) if words in line)
+        return self.press(plain()[row - 1].index(words) + 1, row)
+
+    def press(self, column, row):
+        """A mouse click on this cell of the window, as the keyboard code reports it."""
+        with mock.patch.object(self.d.os, "read", return_value=f"\033[<0;{column};{row}M".encode()), \
+                mock.patch.object(self.d.select, "select", return_value=([], [], [])):
+            return self.d.Keyboard(0).next()
+
+    def test_a_click_after_resizing_answers_nothing(self):
+        d = self.d
+        browser, plain = self.roomy(80, 26)
+        def resized():
+            row = next(n for n, line in enumerate(plain(), 1) if "Y  Yes" in line)
+            d.shutil.get_terminal_size.return_value = os.terminal_size((79, 26))
+            return self.press(4, row - 1)  # the question, one row above the visible Yes
+        for words, there in (("Y  Yes", True), ("N  No", False)):  # it stays open, and a fresh click answers it
+            d.shutil.get_terminal_size.return_value = os.terminal_size((80, 26))
+            turns = iter((resized, lambda: self.where(plain, words)))
+            browser.keyboard.next_action.side_effect = lambda: next(turns)()
+            with mock.patch.object(d, "CLICK_WAIT", 0):
+                self.assertEqual(browser.yes_no("Upload these?", ("In: Films",), True), there)
+            self.assertIsNone(next(turns, None))
+        d.shutil.get_terminal_size.return_value = os.terminal_size((80, 26))
+        browser.draw([])
+        d.shutil.get_terminal_size.return_value = os.terminal_size((79, 26))
+        self.assertTrue(all(self.press(column, row) == ("key", "RESIZED") for column in (1, 4, 15) for row in range(1, 27)))
+        browser.draw([])  # drawn again for this size, so clicks count
+        self.assertEqual(self.press(4, 5), ("click", "4;5"))
+
+    def test_a_second_click_read_before_a_resize_is_dropped(self):
+        d = self.d
+        browser, _plain = self.roomy(120, 36)
+        browser.draw([])
+        keyboard = d.Keyboard(0)
+        with mock.patch.object(d.os, "read", return_value=b"\033[<0;9;9M\033[<0;9;9M"), \
+                mock.patch.object(d.select, "select", return_value=([], [], [])):
+            self.assertEqual(keyboard.next(), ("click", "7;8"))
+            d.shutil.get_terminal_size.return_value = os.terminal_size((79, 26))
+            browser.draw([])
+            self.assertEqual(keyboard.next(), ("key", "RESIZED"))
+
+    def test_replacing_is_asked_again_after_a_resize(self):
+        d = self.d
+        browser, plain = self.roomy(81, 25)
+        browser.keyboard.pending, browser.keyboard.next = [], mock.Mock(return_value=("key", "x"))
+        name = "a long name " * 12 + "end.mov"
+        def grown():
+            d.shutil.get_terminal_size.return_value = os.terminal_size((81, 26))
+            return "key", "y"
+        turns = iter((grown, lambda: ("key", "n")))
+        browser.keyboard.next_action.side_effect = lambda: next(turns)()
+        self.assertFalse(browser.sure_to_replace([{"targets": [f"{name}|f|id"]}]))
+        shown = " ".join(" ".join(plain()).split())
+        self.assertIn(" ".join(name.split()), shown)  # all of it, inside the new margins
+        turns = iter((lambda: ("key", "y"),))
+        self.assertTrue(browser.sure_to_replace([{"targets": [f"{name}|f|id"]}]))
+
+    def test_the_margins_cannot_be_clicked(self):
+        browser, plain = self.roomy()
+        browser.setup, browser.stack = True, [{"id": "t", "name": "Team"}]
+        browser.draw([])
+        row = next(n for n, line in enumerate(plain(), 1) if "Use this folder" in line)
+        for column in (1, 2):
+            self.assertEqual(self.press(column, row), ("none", ""))
+        self.assertEqual(self.press(3, row)[0], "click")
+        for column, row in ((30, 1), (30, 36), (119, 9), (120, 9)):
+            self.assertEqual(self.press(column, row), ("none", ""))
+        self.assertEqual(self.press(118, 35), ("click", "116;34"))
+
+    def test_tabs_are_clicked_where_they_were_drawn(self):
+        browser, plain = self.roomy(93, 36)
+        browser.draw([])
+        self.assertIn("UPLOADS", plain()[1])
+        browser.uploads.items = [self.queued(self.big, status="failed", id=str(n)) for n in range(1000)]
+        self.click_on(browser, plain, "UPLOADS")  # they would not fit on that row any more
+        self.assertTrue(browser.ready)
+        browser.draw([])
+        self.assertIn("UPLOADS", plain()[2])
+
+    def test_a_long_email_or_a_small_window_keeps_the_tabs_on_their_own_row(self):
+        for width, height, account, first in ((120, 36, "a" * 60 + "@x.test", 1), (79, 36, "a@x.test", 0), (120, 25, "a@x.test", 0)):
+            browser, plain = self.roomy(width, height)
+            browser.account = account
+            browser.draw([])
+            self.assertNotIn("ORGANIZE", plain()[first])
+            self.assertIn("ORGANIZE", plain()[first + 1])
+            self.click_on(browser, plain, "ORGANIZE")
+            self.assertTrue(browser.organizing)
 
     def test_faint_colors_move_no_further_than_they_must(self):
         d = self.d
@@ -843,7 +1008,7 @@ class Themes(Base):
         d = self.d
         for theme in d.THEME_NAMES[1:]:
             for truecolor in (True, False):
-                for (base, role), code in d.theme_colors(theme, truecolor).items():
+                for (base, role), code in [one for one in d.theme_colors(theme, truecolor).items() if len(one[0]) == 2]:
                     with self.subTest(theme=theme, truecolor=truecolor, base=base, role=role):
                         parts = list(map(int, code[2:-1].split(";")))
                         if truecolor:
@@ -3643,7 +3808,7 @@ class OrganizeScreen(Base):
         browser.draw([])
         browser.measuring.join()
         browser.draw([])
-        rows = {line.strip(): line for line in frames[-1].splitlines()}
+        rows = {self.d.SGR.sub("", line).strip(): line for line in frames[-1].splitlines()}
         self.assertTrue(any("Northstar" in row and "3.0 KB" in row for row in rows))
         self.assertTrue(any("loose clip.mov" in row and "2.0 KB" in row for row in rows))
         self.assertTrue(any("$100 footage/" in row and "0 B" in row for row in rows))
