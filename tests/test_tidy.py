@@ -85,6 +85,77 @@ class Preview(unittest.TestCase):
         with self.assertRaises(tidy.Trouble):
             plan(card, ask=self.fail)
 
+    def test_a_card_among_hundreds_of_hidden_files_is_still_a_card(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "backup"
+            (root / "DCIM" / "100CANON").mkdir(parents=True)
+            (root / "DCIM" / "100CANON" / "A.MOV").write_text("x")
+            for number in range(401):
+                (root / f".m{number}").write_text("")
+            with self.assertRaises(tidy.Trouble):
+                tidy.refuse_one_piece(root)
+
+    def test_a_linked_card_folder_still_counts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root, elsewhere = Path(folder) / "backup", Path(folder) / "elsewhere"
+            (root / "DCIM").mkdir(parents=True)
+            elsewhere.mkdir()
+            (root / "PRIVATE").symlink_to(elsewhere)
+            (root / ".broken").symlink_to(root / "nowhere")
+            with self.assertRaises(tidy.Trouble):
+                tidy.refuse_one_piece(root)
+
+    def test_a_card_folder_that_cannot_be_checked_still_counts(self):
+        def entry(name, answer):
+            one = mock.Mock(is_dir=mock.Mock(side_effect=answer))
+            one.name = name
+            return one
+
+        for answer, whole in (([PermissionError("locked")], True), ([OSError("gone")], False)):
+            with tempfile.TemporaryDirectory() as folder, mock.patch.object(tidy.os, "scandir") as listing:
+                listing.return_value.__enter__.side_effect = lambda answer=answer: iter(
+                    [entry("DCIM", [True]), entry("PRIVATE", list(answer)), entry(".shortcut", [PermissionError("locked")])])
+                root = Path(folder) / "backup"
+                with mock.patch.object(tidy.os.path, "ismount", return_value=True):
+                    if whole:
+                        self.assertRaises(tidy.Trouble, tidy.refuse_one_piece, root)
+                    else:
+                        tidy.refuse_one_piece(root)
+
+    def test_a_large_camera_card_is_refused_without_stating_every_child(self):
+        card = self.root.parent / "100CANON"
+        card.mkdir()
+        for n in range(405):
+            (card / f"IMG_{n:04d}.JPG").write_text("x")
+        real_lstat = Path.lstat
+        child_lstats = []
+
+        def tracked_lstat(path):
+            if path.parent == card:
+                child_lstats.append(path)
+            return real_lstat(path)
+
+        with mock.patch.object(Path, "lstat", tracked_lstat):
+            with self.assertRaisesRegex(tidy.Trouble, "camera card"):
+                tidy.refuse_one_piece(card)
+        self.assertEqual(child_lstats, [])
+
+        # A large plain folder is allowed and also does not stat every child.
+        dump = self.root.parent / "Photos"
+        dump.mkdir()
+        for n in range(405):
+            (dump / f"IMG_{n:04d}.JPG").write_text("x")
+        dump_lstats = []
+
+        def tracked_dump_lstat(path):
+            if path.parent == dump:
+                dump_lstats.append(path)
+            return real_lstat(path)
+
+        with mock.patch.object(Path, "lstat", tracked_dump_lstat):
+            tidy.refuse_one_piece(dump)
+        self.assertEqual(dump_lstats, [])
+
     def test_vague_folders_are_opened_and_clear_ones_kept(self):
         self.make("New Folder/IMG_1.jpg", "New Folder/IMG_2.jpg", "Cottage/IMG_1.jpg", "Cottage/IMG_2.jpg")
         self.assertEqual(sorted(self.groups()), [("", ["Cottage"]), ("New Folder", ["IMG_1.jpg", "IMG_2.jpg"])])

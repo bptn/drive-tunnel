@@ -785,9 +785,18 @@ def new_name(top: Path, items: list, leads: list = ()) -> str:
 def refuse_one_piece(root: Path) -> None:
     """The chosen folder can itself be a card or a website. Sorting its insides would break it."""
     def why_whole(folder: Path) -> str:
-        names = os.listdir(folder)
-        folders = [name for name in names if (folder / name).is_dir()]
-        return whole_because(folder, folders, [name for name in names if name not in folders])
+        # The listing says what each name is, so a huge folder is quick. A link to a folder counts as one: a card can hold it.
+        def is_folder(entry: os.DirEntry) -> bool:
+            try:
+                return entry.is_dir()
+            except PermissionError:
+                return is_card_folder(entry.name)  # a link that can't be followed may be part of a card, which stays whole
+            except OSError:
+                return False
+
+        with os.scandir(folder) as found:
+            kinds = {entry.name: is_folder(entry) for entry in found}
+        return whole_because(folder, [name for name in kinds if kinds[name]], [name for name in kinds if not kinds[name]])
 
     why = why_whole(root)
     if why == "edit project" and event_year(root.name):

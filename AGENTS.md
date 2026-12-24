@@ -33,15 +33,16 @@ Everything is in `drive_tunnel.py`.
 - `sync_tree` creates folders first (`make_folders`, several at once, a level at a time so none is made twice), then uploads files in parallel. `STOP` ends the workers.
 - `Uploads` is the queue: one worker thread, saved to `queue.json`. While it runs, `SINK` sends messages and progress to the screen instead of printing.
 - `SharedList` keeps the list and the daily count the same on an account's computers. Each writes only its own file in My Drive, found by `appProperties`. `Uploads.items` is this computer's queue; `Uploads.listed()` adds the others for the screen, and nothing from them may enter `items`. It does nothing before the person says yes (`sharing()`), and it is an estimate: two computers can still start uploads at the same moment. `SharedList.busy` is held while the account changes, so one account's list is never written to another.
-- `sign_in`, `keep_sign_in` and `sign_out` handle accounts, from the command line and from `S` in the view. `Uploads.frozen` holds the queue while the account changes.
+- `sign_in`, `keep_sign_in` and `sign_out` handle accounts, from the command line and from Account in the view (`/account`, or a click on the email). The choices are `1` switch, `2` sign out, `3` one list on every Mac, `4` unlock code. `Uploads.frozen` holds the queue while the account changes.
 - The view reports mouse clicks. `Browser.clicks` maps screen rows to actions, so lines must not wrap.
 - `Browser` is the full-screen view. `run_picker` is the older `dest` picker, which leads into it.
+- `screen` applies the full-screen palette. `PALETTES` holds the color roles, and `Browser` previews choices before saving `theme` in the local config. Auto checks the macOS appearance once at startup and falls back to Midnight.
 - A folder dropped into the view arrives as a folder. `sync` uploads only its contents.
 
 - `sealed.py` locks the Google connection and the Ergo key into a private installer, and an unlock code opens them (`unlock`, `enter_code`). `installer/master.py` makes the codes and the locked file on the owner's Mac, and `build.sh --sealed` puts it in. `renew` runs at every start and opens a newer locked file with the code in the keychain. Never print a code or a key, and never commit `sealed.json` or the codes list.
 - `filetypes.py` is the one list of video, photo, sound and helper file types. `organize.py` and `evidence.py` both use it.
 - The first start has three steps: `first_time` (connection file), `sign_in_step`, then `Browser.setup` (upload folder). Each is skipped once its result is saved, so quitting partway continues at the same step. Enter alone never skips the first one.
-- Someone who skips a step can finish it by opening FOLDERS or UPLOADS: `Browser.finish_setup` leaves the view, runs `set_up`, and comes back.
+- Someone who skips a step can finish it by opening GOOGLE DRIVE or UPLOADS: `Browser.finish_setup` leaves the view, runs `set_up`, and comes back.
 - `Latest` keeps only the newest message on screen during steps 1 and 2.
 - `Browser.ask_to_share` runs after the first upload finishes, never during setup.
 - `installer/build.sh` makes the Mac installer ([docs/install.md](docs/install.md)). The app only opens Terminal on `Drive Tunnel.command`, with its own Python. `DRIVE_TUNNEL_APP` marks that copy, and only that copy looks for a newer release (`newer_version`). A new `.py` file must be added to the `cp` line there. `installer/drive-tunnel` starts it from Terminal, through a link in `/usr/local/bin`. `installer/scripts` opens the app after a first install only, and refuses to replace a running copy. The help contact comes from `installer/contact.txt`, which git ignores. Never commit it, and never attach a `-private` installer to a release.
@@ -49,11 +50,13 @@ Everything is in `drive_tunnel.py`.
 ## Behavior to know about
 
 - A file already on Drive is skipped only after its MD5 matches. If it cannot be compared (no checksum, or `--no-verify`), a same-size file is skipped and the screen says it was not checked. Different contents are a `Clash`, even at the same size.
-- Replacing from the view takes `R` on the queue row, `2` on the choice screen, then `Y` on a second screen. No other key confirms. Keys are shown as capitals and work in either case. The answers have a row of their own, so a file name can never move what a click confirms.
+- Replacing from the view takes `Enter` on the queue row, `2` on the choice screen, then `Y` on a second screen. No other key confirms. Keys are shown as capitals and work in either case. The answers have a row of their own, so a file name can never move what a click confirms.
 - A same-named file with different contents is never touched without asking (`Clash`): copy, replace or leave. After a failed check, replace is not offered.
-- Search starts with `/`; a `/` followed at once by more text is a dropped path.
-- Every yes/no question goes through `question()`: what is going on first, then the question, then `Y  Yes       N  No` on the last row, on screen at any window height. Do not put answers at the top or give them other words.
-- On ORGANIZE, `U` uploads and `Z` puts back. `Browser.sending` holds the file or folder while the person picks a place on FOLDERS. Nothing is queued, and the upload folder is not saved, before the `Y`.
+- `/` opens the bar on every tab. Plain text filters the list. Commands include `/account`, `/clear`, `/pause-all`, `/resume-all`, `/rules`, `/themes`, `/undo` and `/help`. A `/` followed at once by more text is still a dropped path. `Q` quits, except while that bar is open.
+- Every yes/no question goes through `question()` and keeps the title bar: what is going on first, then the question, then `Y  Yes       N  No` on the last row, on screen at any window height. Do not put answers at the top or give them other words.
+- The tabs are ORGANIZE, GOOGLE DRIVE and UPLOADS. `S` sorts: naming rules when that file has renames, otherwise Drive Tunnel AI. `A` goes straight to the AI preview. The rename plan asks at the bottom like the AI preview, and a `Y` counts only after the plan was on screen (`plan_shown`). Opening a folder or another tab ends a filter (`close_bar`). On ORGANIZE, `U` uploads and `Z` puts back. `Browser.sending` holds the file or folder while the person picks a place on GOOGLE DRIVE. Nothing is queued, and the upload folder is not saved, before the `Y`. Esc cancels that picker. Sizes are base 1000. Version in `drive_tunnel.py` is 2.0.0. Delete-after-upload is still not built.
+- The title, `[Theme]` and account email share the first row. The tabs stay on row 2. Clicking `[Theme]` during a question opens the picker and returns to the question. The theme stays on the computer when the account changes or signs out.
+- `choose` takes a yes only when the whole question is on screen. A new Google Drive folder is created only after a yes. `/undo` does what `Z` does: it puts back the last thing done to the highlighted folder, AI sorting or new names.
 - `U`, `Q`, `Tab`, search and drag-and-drop share one keyboard handler, so test them together.
 
 ## Testing

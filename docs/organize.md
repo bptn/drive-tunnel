@@ -12,10 +12,10 @@ The word lists (which events, cities, and contractors exist) come from a rules f
 
 Open Drive Tunnel. Click the **ORGANIZE** tab.
 
-1. Drag in your naming steps file once. It is saved on this computer and is not uploaded. Without it, folders can be compressed but not renamed.
-2. Pick a folder: move with the arrow keys, open with Enter or Right, go back with Left or Esc, and choose **Organize the folders inside** it. To organize just one folder, highlight it and press `S`: the plan covers its own name and every folder inside it, and nothing beside it. Or press `O` for a Finder window, or drag a folder onto the window. Tab moves between ORGANIZE, FOLDERS and UPLOADS.
+1. Drag in your naming rules file once. It is saved on this computer and is not uploaded. Without it, `S` sorts with Drive Tunnel AI.
+2. Pick a folder: move with the arrow keys, open with Enter or Right, go back with Left or Esc, and choose **Sort the folders inside** it. To sort just one folder, highlight it and press `S`. With a naming rules file, `S` shows that plan when it has renames, and Drive Tunnel AI otherwise. Or press `O` for a Finder window, or drag a folder onto the window. Tab moves between ORGANIZE, GOOGLE DRIVE and UPLOADS.
 3. Read the plan. `skip` means that folder is left alone.
-4. Click **Rename these folders**, then click **Yes**.
+4. Press `Y`, or click **Yes**. `N` goes back without changing anything.
 
 Old names stay as hidden shortcuts. Click **Put the old names back**, then **Yes**, to undo. The undo record is kept on the computer that did the renaming, not on the disk, so undo on that computer. A drive can be organized again later; undo then goes back one round at a time, newest first. Undo only moves a folder that is the same one the organizer renamed. To upload, see [Upload from this tab](#upload-from-this-tab).
 
@@ -24,7 +24,7 @@ If this computer has no Google sign-in, Drive Tunnel opens on Organize. Uploads 
 ## Upload from this tab
 
 1. Highlight a file or folder and press `U`. After sorting, `U` uploads the sorted folder.
-2. Drive Tunnel opens your Drive folders, starting at the one you used last. Open the one you want and press `U` again. `Tab` cancels.
+2. Drive Tunnel opens your Google Drive folders, starting at the one you used last. The screen says where the upload will go. Open the one you want and press `U` again. `Esc` cancels. `N` makes a new folder there.
 3. Read what will be sent, then press `Y` for Yes or `N` for No.
 
 ## Compress
@@ -104,7 +104,7 @@ Renaming does not sort other loose files or folders into other folders. Sorting 
 
 ## Sort any folder with AI
 
-This works on any folder, not only event footage, and does not need the naming steps file. On the ORGANIZE tab, highlight a folder and press `A`.
+This works on any folder, not only event footage, and does not need the naming rules file. On the ORGANIZE tab, highlight a folder and press `S`. If you added a naming rules file and it would rename something here, you see that plan first. `A` goes straight to the AI.
 
 1. **Python goes first.** Camera cards, websites, code and edit projects stay whole. Look-alike names become one line. Installers, screenshots and names that say nothing are settled without asking.
 2. **Private-looking names stay on the Mac.** Names such as payroll, passports, medical files, keys and lists of people are not sent, and those files do not move. A folder that moves as one piece stays too if a name inside it looks private. An app or a photo library counts as one item, so names inside those are not checked. It goes by a word list, so it can miss some.
@@ -120,6 +120,6 @@ Moving never replaces or deletes a file. If a name is still taken, or a folder w
 
 If an edit project uses footage that moves, it may ask you to find it again. The screen says so when there is a project in the folder.
 
-**First time on each Mac:** it asks whether to turn this on, then for the Ergo key. Copy the key, press `Y`, and it goes into the Mac's keychain. If Amazon refuses the key later, press `A` and it asks for a new one.
+**First time on each Mac:** it asks whether to turn this on, then for the Ergo key. Copy the key, press `Y`, and it goes into the Mac's keychain. If Amazon refuses the key later, press `S` and it asks for a new one.
 
 `python3 tidy.py FOLDER --list` shows what would be sent, from the command line. `--made-up` is for testing with made-up folders.
