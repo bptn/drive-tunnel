@@ -105,6 +105,23 @@ class Preview(unittest.TestCase):
             with self.assertRaises(tidy.Trouble):
                 tidy.refuse_one_piece(root)
 
+    def test_a_card_folder_that_cannot_be_checked_still_counts(self):
+        def entry(name, answer):
+            one = mock.Mock(is_dir=mock.Mock(side_effect=answer))
+            one.name = name
+            return one
+
+        for answer, whole in (([PermissionError("locked")], True), ([OSError("gone")], False)):
+            with tempfile.TemporaryDirectory() as folder, mock.patch.object(tidy.os, "scandir") as listing:
+                listing.return_value.__enter__.side_effect = lambda answer=answer: iter(
+                    [entry("DCIM", [True]), entry("PRIVATE", list(answer))])
+                root = Path(folder) / "backup"
+                with mock.patch.object(tidy.os.path, "ismount", return_value=True):
+                    if whole:
+                        self.assertRaises(tidy.Trouble, tidy.refuse_one_piece, root)
+                    else:
+                        tidy.refuse_one_piece(root)
+
     def test_a_large_camera_card_is_refused_without_stating_every_child(self):
         card = self.root.parent / "100CANON"
         card.mkdir()

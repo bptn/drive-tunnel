@@ -4179,6 +4179,9 @@ class Browser:
         self.disk, self.only = disk, ()
         self.organize_undo()
         self.disk, self.plan, self.only, self.sizes = None, None, (), {}  # back to the list, not to a new plan
+        while trail and not trail[-1].is_dir():  # it was open under the name that is gone
+            trail.pop()
+            self.cursor = 0
         self.trail = trail
 
     def sorted_undo(self, root: Path) -> None:
@@ -4301,6 +4304,7 @@ class Browser:
         for path in texts:
             self.import_rules_file(path)
         if folders:
+            self.close_bar()
             self.sorted = {}
             self.use_disk(folders[0])
         elif not texts:
@@ -4353,7 +4357,8 @@ class Browser:
         told = [row for text in more for row in (wrap(printable(text), width) or [""])]
         lines, answers = self.with_header(*question(printable(title), told, width))
         asked = [f"\033[1m{row}\033[0m" for row in wrap(printable(title), width)]
-        return lines, answers, all(row in lines for row in asked + (told if whole else []))
+        fits = shutil.get_terminal_size().columns > width  # rows never wrap, so a narrower window would cut them off
+        return lines, answers, fits and all(row in lines for row in asked + (told if whole else []))
 
     def choose(self, title: str, more: tuple = (), whole: bool = False) -> tuple:
         """("y" or "n", the event), or "" when the event answers nothing.
@@ -4887,12 +4892,12 @@ class Browser:
             question = f"Are you sure you want to replace {len(targets)} files in Drive with yours?"
         width = max(24, shutil.get_terminal_size().columns - 1)
         lines = wrap(question, width)
-        room = max(1, shutil.get_terminal_size().lines - 5)  # the two answers must stay on screen
+        room = max(1, shutil.get_terminal_size().lines - 7)  # the two answers must stay on screen
         if len(lines) > room:
             lines = [*lines[: room - 1], clip(lines[room - 1], width - 1) + "…"]
         # The answers have a row to themselves: how wide a terminal draws a file name is not
         # certain, and it must never move "Yes" under a click meant for something else.
-        lines.append("")
+        lines = [*self.header_lines(), *lines, ""]
         if len(lines) + 1 == came_from:  # "Replace" was clicked on that row: a double click must not land on Yes
             lines.append("")
         answers = len(lines) + 1
@@ -5069,7 +5074,7 @@ class Browser:
             self.note = "Cancelled. No folder was created."
             return
         try:
-            create_folder(self.auth, self.stack[-1]["id"], name)
+            create_folder(self.auth, self.stack[-1]["id"], name, quiet=True)
         except (SystemExit, OSError) as exc:
             self.note = Toned(f"The folder wasn't created. {exc}", "red")
             return
@@ -5127,8 +5132,9 @@ class Browser:
                 lines[:2] = self.header_lines()
             value = value.lower() if len(value) == 1 else value
             if kind == "click":
-                _column, row = (int(part) for part in value.split(";"))
-                value = options.get(row, "")
+                column, row = (int(part) for part in value.split(";"))
+                label = lines[row - 1].split("\033[24m")[0] if row in options else ""  # the words, not the space after them
+                value = options[row] if 1 <= column <= columns(SGR.sub("", label)) else ""
             if value not in ("1", "2", "3", "4") or not (kind == "click" or kind == "key" and self.keyboard.idle(0.1)):
                 return
             if value == "4":

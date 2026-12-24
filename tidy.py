@@ -789,6 +789,8 @@ def refuse_one_piece(root: Path) -> None:
         def is_folder(entry: os.DirEntry) -> bool:
             try:
                 return entry.is_dir()
+            except PermissionError:
+                return True  # a link that can't be followed may be part of a card, so the card stays whole
             except OSError:
                 return False
 

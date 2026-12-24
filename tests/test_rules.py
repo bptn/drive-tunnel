@@ -525,10 +525,10 @@ class Replacing(Base):
         os.environ["COLUMNS"] = "100"
         self.addCleanup(os.environ.pop, "COLUMNS", None)
         click = lambda column, row: ("click", f"{column};{row}")
-        # row 1 is the question, then "Y  Yes       N  No" is row 3
-        self.assertEqual(self.answer(("key", "2"), click(3, 1), click(3, 4), ("key", "n"), ("key", "3")), "failed")
-        self.assertEqual(self.answer(("key", "2"), click(45, 3), click(10, 3), click(15, 3), ("key", "3")), "failed")
-        self.assertEqual(self.answer(("key", "2"), click(3, 3)), "waiting")
+        # the header is two rows, row 3 is the question, then "Y  Yes       N  No" is row 5
+        self.assertEqual(self.answer(("key", "2"), click(3, 3), click(3, 6), ("key", "n"), ("key", "3")), "failed")
+        self.assertEqual(self.answer(("key", "2"), click(45, 5), click(10, 5), click(15, 5), ("key", "3")), "failed")
+        self.assertEqual(self.answer(("key", "2"), click(3, 5)), "waiting")
 
     def test_only_y_confirms(self):
         self.assertEqual(self.answer(("key", "2"), ("key", "\n"), ("key", " "), ("key", "y")), "waiting")
@@ -912,7 +912,7 @@ class Layout(Base):
         browser = d.Browser(None, "a", Keys(), d.Uploads(None))
         browser.sure_to_replace([{"targets": [d.approval(Path("/x/two\nlines.bin"), "f", "id")]}])
         self.assertFalse(any("\n" in line for line in frames[-1]))
-        self.assertIn("two?lines.bin", frames[-1][0])
+        self.assertIn("two?lines.bin", frames[-1][2])
 
     def test_a_copy_of_a_file_edited_meanwhile_is_not_called_done(self):
         d = self.d
@@ -1132,7 +1132,7 @@ class Searching(Base):
         browser.auth = object()
         browser.yes_no = lambda title, more=(), **_extra: "Q1 Footage q" in title
         created = []
-        with mock.patch.object(d, "create_folder", side_effect=lambda auth, parent, name: created.append(name) or "id"):
+        with mock.patch.object(d, "create_folder", side_effect=lambda auth, parent, name, quiet: created.append(name) or "id"):
             self.assertTrue(browser.handle("key", "n", []))
             self.assertEqual(browser.new_folder, "")
             for key in "Q1 Footage q":
@@ -2856,6 +2856,50 @@ class OrganizeScreen(Base):
             z("Northstar_2025")
             self.assertFalse(undo.called)
         self.assertIn("nothing to put back", browser.note)
+
+    def test_undo_from_inside_leaves_a_folder_that_exists_open(self):
+        disk, browser, z = self.renamed_twice()
+        new = next(path for path in disk.iterdir() if path.name.startswith("Northstar_2025"))
+        (new / "one" / "two").mkdir(parents=True)
+        browser.trail = [disk, new, new / "one"]
+        browser.draw([])
+        browser.cursor = 1
+        browser.handle("key", "z", [])
+        self.assertTrue((disk / "Northstar 2025 Baycity footage" / "one" / "two").is_dir())
+        self.assertEqual(browser.trail, [disk])
+
+    def test_blank_space_beside_sign_out_does_nothing(self):
+        browser, frames = self.browser(), []
+        self.d.screen = lambda lines: frames.append(lines)
+        browser.uploads_open, browser.keyboard = True, mock.Mock()
+        row = lambda: next(n for n, line in enumerate(frames[-1], 1) if "2  Sign out" in line)
+        with mock.patch.object(self.d, "sign_out", side_effect=AssertionError("signed out")):
+            for column in (12, 40):
+                browser.keyboard.next_action.side_effect = lambda: ("click", f"{column};{row()}")
+                browser.account_menu()
+            browser.keyboard.next_action.side_effect = lambda: ("click", f"11;{row()}")
+            with self.assertRaisesRegex(AssertionError, "signed out"):
+                browser.account_menu()
+
+    def test_a_dropped_folder_ends_the_search(self):
+        disk = self.event()
+        browser = self.browser()
+        browser.keyboard = mock.Mock()
+        browser.trail, browser.bar, browser.search, browser.searching = [self.tmp], "/zzz", "zzz", True
+        browser.handle("drop", str(disk), [])
+        self.assertEqual((browser.bar, browser.search, browser.searching), ("", "", False))
+
+    def test_a_window_narrower_than_the_question_takes_no_yes(self):
+        browser, _root, _added, _frames = self.sending("y", "y")
+        for width, answer in ((18, ""), (24, "y")):
+            with mock.patch.object(self.d.shutil, "get_terminal_size", return_value=os.terminal_size((width, 24))):
+                self.assertEqual(browser.choose("Create the folder A long name here?", ("In: My Drive",), True)[0], answer)
+
+    def test_the_replace_question_has_the_header(self):
+        browser, _root, _added, frames = self.sending("n")
+        self.assertFalse(browser.sure_to_replace([{"targets": ["clip.mov|f|id"]}]))
+        self.assertIn("[Theme]", frames[-1].split("\n")[0])
+        self.assertTrue(frames[-1].endswith(self.d.ANSWERS))
 
     def test_a_line_break_in_a_drive_name_moves_no_row(self):
         browser, _root, _added, frames = self.sending()
