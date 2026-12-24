@@ -38,7 +38,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 
 
 def typed_command(link: str = "/usr/local/bin/drive-tunnel") -> str:
@@ -3513,6 +3513,7 @@ class Browser:
         moves, stays = arrange.plan_moves(root, finished)
         self.sorted = {"root": root, "result": finished, "moves": moves, "seen": tidy.sections(finished, stays), "done": 0}
         self.sorted_top, self.sorted_before = 0, False
+        self.keyboard.discard_keys()  # a Y pressed before the preview was on screen accepts nothing
 
     def draw_sorted(self, lines: list, width: int, height: int) -> None:
         now, seen = self.sorted, self.sorted["seen"]
@@ -3522,7 +3523,9 @@ class Browser:
         if now["done"]:
             lines.append(paint(clip(f"Done. Moved {plural(now['done'], 'item')} in {name}. Press U to put them back.", width), "green"))
         elif moves:
-            lines.append(clip(f"A clearer layout for {name}: {plural(moves, 'item')} would move. Nothing has moved yet.", width))
+            lines.append(clip(f"A clearer layout for {name}. Nothing has moved yet.", width))
+            self.clicks[len(lines) + 1] = ("organize", ("accept",))
+            lines.append(paint(clip(f"Press Y to accept and move {plural(moves, 'item')}. You can put them back.", width), "green"))
         else:
             lines.append(clip(f"{name} is fine as it is. Nothing needs to move.", width))
         lines.append(f"\033[1m{'BEFORE' if self.sorted_before else 'AFTER'}\033[0m")
@@ -3530,13 +3533,12 @@ class Browser:
         if now.get("fitted", ("", 0))[:2] != (side, width):
             now["fitted"] = (side, width, [row for line in seen[side] for row in whole_line(line, width)])
         body = list(now["fitted"][2])
-        for title, color in (("questions", "yellow"), ("notes", "gray")):
-            if seen[title]:
-                body += ["", f"\033[1m{title.capitalize()}\033[0m"]
-                body += [paint(row, color) for line in seen[title] for row in wrap(f"  {printable(line)}", width)]
+        if seen["notes"]:
+            body += ["", "\033[1mNotes\033[0m"]
+            body += [paint(row, "gray") for line in seen["notes"] for row in wrap(f"  {printable(line)}", width)]
         body += ["", paint(f"Cost of asking Ergo: {seen['cost']}.", "gray")]
         below = [""]
-        action = ("U", "put them back") if now["done"] else ("M", "move these") if moves else None
+        action = ("U", "put them back") if now["done"] else ("Y", "accept") if moves else None
         if self.note:
             below += painted(self.note, width)
         below += legend([*([action] if action else []), ("\u2191\u2193", "scroll"), ("Space", "next page"),
@@ -3551,7 +3553,7 @@ class Browser:
             self.sorted_top += {"UP": -1, "DOWN": 1, " ": self.sorted_page}[value]
         elif value == "b":
             self.sorted_before, self.sorted_top = not self.sorted_before, 0
-        elif value == "m":
+        elif value == "y":  # the preview is the question, so nothing else is asked
             self.sorted_move()
         elif value == "u":
             self.sorted_undo(self.sorted["root"])
@@ -3563,12 +3565,6 @@ class Browser:
         root, moves = now["root"], now["moves"]
         if now["done"] or not moves:
             self.note = "There is nothing to move."
-            return
-        warning = ("There are edit projects here. If footage they use moves, they may ask you to find it again.",) \
-            if tidy.edit_projects(now["result"]) else ()
-        if not self.yes_no(f"Move {plural(len(moves), 'item')} in {root.name}?",
-                           ("No files are deleted or replaced. You can put them back.", *warning)):
-            self.note = "Cancelled. Nothing was moved."
             return
         if not self.hold_uploads([root]):
             return
@@ -4005,6 +4001,8 @@ class Browser:
             self.back()
         elif kind == "zip":
             self.organize_zip()
+        elif kind == "accept":
+            self.sorted_move()
         elif kind == "rename":
             self.organize_apply()
         elif kind == "undo":

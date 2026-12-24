@@ -104,7 +104,7 @@ This works on any folder, not only event footage, and does not need the naming s
 2. **Private-looking names stay on the Mac.** Names such as payroll, passports, medical files, keys and lists of people are not sent, and those files do not move. A folder that moves as one piece stays too if a name inside it looks private. An app, a photo library or a camera card counts as one item, so names inside those are not checked. It goes by a word list, so it can miss some.
 3. **Ergo gets the list that is left,** only after a yes. It holds file and folder names, never what is inside a file. Press `L` to read it first. If the same folder was asked about before, nothing is sent and it is free.
 4. **You see the before and after.** `B` switches between them. Nothing has moved yet.
-5. **`M` moves the files,** after another yes. `U` puts them all back, then or later.
+5. **`Y` accepts and moves the files.** Nothing else is asked. What Ergo is unsure about goes into `To Sort`. `U` puts everything back, then or later.
 
 Moving never replaces or deletes a file. If a name is taken, or a folder would go into a camera card, that item stays where it is and the screen says so. Folders left empty are removed, along with the Finder's `.DS_Store` note in them, and come back with `U`. If anything goes wrong part way, everything goes back. If a file changed after the preview, or something was added to a folder that would move, nothing moves.
 

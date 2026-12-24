@@ -1953,17 +1953,20 @@ class OrganizeScreen(Base):
             self.assertEqual(config.get("ergo", False), keys[0] == "y")
             shutil.rmtree(root.parent)
 
-    def test_sorting_with_ai_moves_only_after_a_second_yes_and_goes_back(self):
-        browser, root, sent, frames, _config = self.sorting("y", "y", "n", "y", "y")
+    def test_sorting_with_ai_moves_only_after_it_is_accepted_and_goes_back(self):
+        browser, root, sent, frames, _config = self.sorting("y", "y", "y", answer="Papers: 1-9\n? Whose is this?")
         before = sorted(path.name for path in root.iterdir() if not path.name.startswith("._"))
         browser.handle("key", "a", [])
         self.assertEqual(len(sent), 1)
         self.assertNotIn("payroll", sent[0])
         browser.draw([])
-        self.assertIn("2 items would move. Nothing has moved yet", frames[-1])
-        browser.handle("key", "m", [])
+        self.assertIn("Nothing has moved yet", frames[-1])
+        self.assertIn("Press Y to accept and move 2 items", frames[-1])
+        self.assertNotIn("Whose is this", frames[-1])
+        for key in ("m", "n", "\n"):
+            browser.handle("key", key, [])
         self.assertEqual(sorted(path.name for path in root.iterdir() if not path.name.startswith("._")), before)
-        browser.handle("key", "M", [])
+        browser.handle("key", "Y", [])  # nothing else is asked
         self.assertEqual(sorted(path.name for path in root.iterdir() if not path.name.startswith("._")), ["Papers", "payroll 2025.xlsx"])
         browser.draw([])
         self.assertIn("Done. Moved 2 items", frames[-1])
@@ -1973,11 +1976,23 @@ class OrganizeScreen(Base):
         browser.handle("key", "u", [])
         self.assertEqual(sorted(path.name for path in root.iterdir() if not path.name.startswith("._")), before)
 
+    def test_a_yes_typed_before_the_preview_is_seen_is_forgotten(self):
+        browser, root, _sent, _frames, _config = self.sorting("y", "y")
+        thrown = []
+        browser.keyboard.discard_keys = lambda: thrown.append(bool(browser.sorted))
+        browser.handle("key", "a", [])
+        self.assertIs(thrown[-1], True)  # once the preview is there, and before any key can reach it
+        self.assertTrue((root / "alpha plan.pdf").exists())
+        browser.draw([])
+        row = next(row for row, what in browser.clicks.items() if what == ("organize", ("accept",)))
+        browser.handle("click", f"5;{row}", [])
+        self.assertTrue((root / "Papers/alpha plan.pdf").exists())
+
     def test_files_do_not_move_while_they_are_being_uploaded(self):
         browser, root, _sent, _frames, _config = self.sorting("y", "y", "y")
         browser.handle("key", "a", [])
         browser.uploads.current = {"path": str(root)}
-        browser.handle("key", "m", [])
+        browser.handle("key", "y", [])
         self.assertIn("An upload is running", browser.note)
         self.assertTrue((root / "alpha plan.pdf").exists())
 
@@ -2048,11 +2063,11 @@ class OrganizeScreen(Base):
         self.assertEqual((browser.trail, browser.highlighted_folder()), ([root.parent, root], root.resolve()))
 
     def test_sorting_can_be_put_back_after_the_folder_is_dropped_in_again(self):
-        browser, root, _sent, frames, _config = self.sorting("y", "y", "y", "y")
+        browser, root, _sent, frames, _config = self.sorting("y", "y", "y")
         self.rules()
         before = sorted(path.name for path in root.iterdir() if not path.name.startswith("._"))
         browser.handle("key", "a", [])
-        browser.handle("key", "m", [])
+        browser.handle("key", "y", [])
         self.assertTrue((root / "Papers").is_dir())
         browser.handle("key", "ESC", [])
         browser.handle("drop", str(root), [])

@@ -42,6 +42,10 @@ class Preview(unittest.TestCase):
         self.make("Northstar 2024 recap.mov", "Northstar 2025 recap.mov", "Day 1 talk.mov", "Day 2 talk.mov")
         self.assertEqual(len(self.groups()), 4)
 
+    def test_a_cameras_count_is_not_a_year(self):
+        self.make("IMG_2041.HEIC", "IMG_2042.HEIC", "IMG_1999.HEIC", "C2024.MP4", "C0001.MP4", "BBQ 2024.pdf", "BBQ 2025.pdf")
+        self.assertEqual(sorted(len(names) for _, names in self.groups()), [1, 1, 2, 3])
+
     def test_photos_and_video_from_one_camera_stay_apart(self):
         self.make("IMG_1.JPG", "IMG_2.MOV")
         self.assertEqual(len(self.groups()), 2)
@@ -200,18 +204,8 @@ class Preview(unittest.TestCase):
 
     def test_left_out_or_doubled_items_go_to_to_sort(self):
         items = [{"names": [name], "folder": False, "count": 1, "why": ""} for name in "abcd"]
-        places, questions, unsure = tidy.read_answer("One: 1, 2\nTwo: 2\nThree: 4, 99\n? What is item 4?", items)
+        places, unsure = tidy.read_answer("One: 1, 2\nTwo: 2\nThree: 4, 99\n? Is this one of: 4", items)
         self.assertEqual((places, unsure), (["One", "To Sort", "To Sort", "Three"], 2))
-        self.assertEqual(questions, ["What is d?"])
-
-    def test_questions_say_names_not_numbers(self):
-        items = [{"names": ["menu.pdf"]}, {"names": ["clip.mov"]}]
-        for asked, shown in (("1: Whose is this?", "menu.pdf: Whose is this?"), ("2 Which event is clip.mov from?",
-                             "Which event is clip.mov from?"), ("Whose is file 1?", "Whose is menu.pdf?"),
-                             ("Is item 9 yours?", "Is item 9 yours?"),
-                             ("Whose is file 1 (menu.pdf)?", "Whose is menu.pdf?"),
-                             ("2025 or 2024?", "2025 or 2024?")):
-            self.assertEqual(tidy.with_names(asked, items), shown)
 
     def test_a_folder_name_cannot_climb_out(self):
         self.assertEqual(tidy.clean_folder("../../etc/./x\x1b[31m"), "etc/x[31m")
