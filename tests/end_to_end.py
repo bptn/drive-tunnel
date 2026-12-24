@@ -475,12 +475,12 @@ def answer(*keys):
     out = session([b"\t", b"u", paste(local), b"y", b"", b"", *keys, b"", b"", b"q"])
     return local, out
 local, out = answer()
-colors = d.theme_colors("midnight", False)
+theme = d.themes.THEMES["midnight"]
 def shows_state(out, role, text):
-    return any(colors[base, role] + text in out for base in ("canvas", "selected"))
-assert files["clash"]["data"] == b"someone else" and shows_state(out, "yellow", "Needs attention"); print("CLASH nothing replaced, needs attention OK")
+    return any(d.themes.style("|", role, bg, theme, False).split("|")[0] + text in out for bg in ("bg", "surfaceHover", "attentionBg"))
+assert files["clash"]["data"] == b"someone else" and shows_state(out, "attention", "Needs attention"); print("CLASH nothing replaced, needs attention OK")
 local, out = answer(b"r", b"1")
-assert files["clash"]["data"] == b"someone else" and any(f["name"] == "taken (2).bin" and f["data"] == local.read_bytes() for f in files.values()) and shows_state(out, "green", "done"); print("CLASH copy OK")
+assert files["clash"]["data"] == b"someone else" and any(f["name"] == "taken (2).bin" and f["data"] == local.read_bytes() for f in files.values()) and shows_state(out, "verified", "done"); print("CLASH copy OK")
 assert 'saved in Drive as "taken (2).bin"' in out; print("CLASH copy name shown OK")
 local, out = answer(b"r", b"2", b"2", b"2", b"n", b"3")
 assert files["clash"]["data"] == b"someone else"; print("CLASH 2 alone never replaces OK")
@@ -515,7 +515,7 @@ assert "both.bin" in names(b_id)
 sign_in_on("Mini"); d.forget_work(); d.remember_destination(json.loads((tmp / "Laptop/config.json").read_text())["destination"])
 # forget_work turns the shared list off. 3 answers yes to turn it on. Wait for the other Mac, then /clear.
 out = session([b"\t\t", b"/", b"a", b"\r", b"3", b"y", b"", b"", b"", b"/", b"c", b"\r", b"", b"", b"q"])
-assert "both.bin  (4.3 KB)  done on Laptop" in d.SGR.sub("", out) and shows_state(out, "green", "done on Laptop") and "UPLOADS (1)" in out
+assert "both.bin  (4.3 KB)  done on Laptop" in d.SGR.sub("", out) and shows_state(out, "verified", "done on Laptop") and "UPLOADS (1)" in out
 print("SHARED list on a second computer OK")
 sign_in_on("Laptop"); out = session([b"\t\t", b"", b"", b"", b"q"])
 assert out.rstrip().rfind("No uploads yet") > out.rfind("both.bin"); print("SHARED clearing reaches the first computer OK")

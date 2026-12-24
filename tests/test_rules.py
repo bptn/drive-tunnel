@@ -607,42 +607,51 @@ class Review(Base):
 
 class Colors(Base):
     def test_only_the_state_is_colored_and_no_color_turns_it_off(self):
-        os.environ.pop("NO_COLOR", None)
-        uploads = self.d.Uploads(None)
-        item = self.queued(self.big, status="done")
-        row = uploads.rows_for(item, 80)[0]
-        self.assertTrue(row.startswith("big.bin  (1 B)  \033[32mdone"), repr(row))
-        os.environ["NO_COLOR"] = "1"
-        self.addCleanup(os.environ.pop, "NO_COLOR", None)
-        self.assertNotIn("\033", uploads.rows_for(item, 80)[0] + self.d.paint_counts("1 done, 2 failed"))
+        with mock.patch.dict(os.environ, {"COLORTERM": "truecolor"}):
+            os.environ.pop("NO_COLOR", None)
+            uploads = self.d.Uploads(None)
+            item = self.queued(self.big, status="done")
+            row = uploads.rows_for(item, 80)[0]
+            theme = self.d.themes.THEMES["midnight"]
+            done_sgr = self.d.themes.sgr(theme.verified, theme.bg, True)
+            self.assertTrue(row.startswith(f"big.bin  (1 B)  {done_sgr}done"), repr(row))
+            self.assertNotIn("\033[32m", row)
+            os.environ["NO_COLOR"] = "1"
+            self.assertNotIn("\033", uploads.rows_for(item, 80)[0] + self.d.paint_counts("1 done, 2 failed"))
 
     def test_current_upload_row_keeps_progress_and_colors_only_state(self):
         d = self.d
-        os.environ.pop("NO_COLOR", None)
-        uploads = d.Uploads(None)
-        progress = "42%  ·  4.2 GB of 10.0 GB  ·  50.0 MB/s  ·  2m left"
-        uploads.progress = progress
+        with mock.patch.dict(os.environ, {"COLORTERM": "truecolor"}):
+            os.environ.pop("NO_COLOR", None)
+            uploads = d.Uploads(None)
+            progress = "42%  ·  4.2 GB of 10.0 GB  ·  50.0 MB/s  ·  2m left"
+            uploads.progress = progress
+            theme = d.themes.THEMES["midnight"]
+            primary_sgr = d.themes.sgr(theme.primary, theme.bg, True)
 
-        short_item = self.queued(self.file("clip.mov", b"1"), status="uploading")
-        uploads.current = short_item
-        row = uploads.rows_for(short_item, 90)[0]
-        self.assertTrue(row.startswith("clip.mov  \033[34m42%"), repr(row))
-        self.assertNotIn("(1 B)", row)
+            short_item = self.queued(self.file("clip.mov", b"1"), status="uploading")
+            uploads.current = short_item
+            rows = uploads.rows_for(short_item, 90)
+            self.assertEqual(len(rows), 2)
+            row = rows[0]
+            self.assertTrue(row.startswith(f"clip.mov  {primary_sgr}42%"), repr(row))
+            self.assertNotIn("(1 B)", row)
+            self.assertIn("\u2588", rows[1])  # gradient progress bar
 
-        long_item = self.queued(self.file("a very long event name for raw footage.mov", b"1"), status="uploading")
-        uploads.current = long_item
-        narrow = uploads.rows_for(long_item, 72)[0]
-        plain = d.re.sub(r"\033\[[0-9;]*m", "", narrow)
-        self.assertLessEqual(d.columns(plain), 72, repr(plain))
-        self.assertIn("50.0 MB/s", plain)
-        self.assertIn("2m left", plain)
-        self.assertNotIn("(1 B)", plain)
-        self.assertIn("…  \033[34m42%", narrow)
+            long_item = self.queued(self.file("a very long event name for raw footage.mov", b"1"), status="uploading")
+            uploads.current = long_item
+            narrow = uploads.rows_for(long_item, 72)[0]
+            plain = d.re.sub(r"\033\[[0-9;]*m", "", narrow)
+            self.assertLessEqual(d.columns(plain), 72, repr(plain))
+            self.assertIn("50.0 MB/s", plain)
+            self.assertIn("2m left", plain)
+            self.assertNotIn("(1 B)", plain)
+            self.assertIn(f"…  {primary_sgr}42%", narrow)
 
-        spaced_item = self.queued(self.file("My  Clip.mov", b"1"), status="uploading")
-        uploads.current = spaced_item
-        spaced = uploads.rows_for(spaced_item, 90)[0]
-        self.assertTrue(spaced.startswith("My  Clip.mov  \033[34m42%"), repr(spaced))
+            spaced_item = self.queued(self.file("My  Clip.mov", b"1"), status="uploading")
+            uploads.current = spaced_item
+            spaced = uploads.rows_for(spaced_item, 90)[0]
+            self.assertTrue(spaced.startswith(f"My  Clip.mov  {primary_sgr}42%"), repr(spaced))
 
 
 class Themes(Base):
@@ -715,11 +724,12 @@ class Themes(Base):
             self.assertEqual([theme for theme, _lines in frames], ["midnight", "midnight", "daylight"])
             plain = [d.SGR.sub("", row) for row in frames[-1][1]]
             self.assertTrue(plain[3].startswith("Choose a theme"))
-            self.assertEqual([row.split()[0] for row in plain[5:14:2]], list("12345"))
+            self.assertEqual([row.split()[0] for row in plain[5:10]], list("12345"))
             self.assertIn("Active", plain[5])
-            self.assertIn("Crisp light mode", plain[9])
+            self.assertIn("Crisp light mode", plain[7])
             self.assertTrue(all(len(row) < 80 for row in plain))
-            self.assertEqual(" ".join(plain[15:17]), "Click an option or press 1-5. Changes apply immediately and stay saved on this Mac.")
+            self.assertTrue(any("It stays saved on this Mac." in row for row in plain))
+            self.assertIn("3 of 17", plain[3])
             self.assertFalse(d.CONFIG_PATH.exists())
             self.assertEqual(browser.shown_theme(), "midnight")
             browser.keyboard.next_action.side_effect = [("key", "5")]
@@ -743,7 +753,7 @@ class Themes(Base):
                 self.assertLess(d.columns(tabs), width)
                 self.assertGreater(browser.account_span[0], button + 6)
                 browser.keyboard.next_action.side_effect = [
-                    ("key", "DOWN"), ("key", "DOWN"), ("click", f"2;{10 if height == 24 else 4 + min(2, height - 4)}"),
+                    ("key", "DOWN"), ("key", "DOWN"), ("click", f"2;{8 if height == 24 else 4 + min(2, height - 4)}"),
                 ]
                 self.assertTrue(browser.handle("click", f"{button};1", []))
                 self.assertEqual(browser.theme, "daylight")
@@ -786,7 +796,7 @@ class Themes(Base):
         with mock.patch.object(d, "screen") as screen:
             browser.run_command("/help")
         self.assertIn("/themes", " ".join(screen.call_args.args[0]))
-        self.assertIn("|".join(d.THEME_NAMES), " ".join(screen.call_args.args[0]))
+        self.assertTrue(all(name in " ".join(screen.call_args.args[0]).split() for name in d.THEME_NAMES))
 
     def test_save_failure_leaves_previous_theme_and_says_what_happened(self):
         d, browser, frames = self.d, self.browser(), []
@@ -801,7 +811,7 @@ class Themes(Base):
     def test_screen_restores_the_background_after_resets_and_repaints(self):
         d, browser = self.d, self.browser()
         d.LOCAL.browser = browser
-        rows = [d.Chrome("title\033[0m account"), "word\033[0m next", "", d.Selected("\033[7mselected\033[0m")]
+        rows = [d.Chrome("title\033[0m account"), "word\033[0m next", "", d.Selected("  selected")]
         with mock.patch.dict(os.environ, {"COLORTERM": "24bit"}), mock.patch.object(d, "eprint") as output:
             os.environ.pop("NO_COLOR", None)
             with mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((80, 24))):
@@ -809,44 +819,65 @@ class Themes(Base):
                 d.screen(rows)
                 output.assert_called_once()
                 frame = output.call_args.args[0]
-                colors = d.theme_colors("midnight", True)
-                for base, ink, text in (("chrome", "text", " account"), ("canvas", "text", " next"), ("selected", "blue", "")):
-                    self.assertIn("\033[0m" + colors[base, ink] + text, frame)
+                midnight = d.themes.THEMES["midnight"]
+                for bg_hex, text in ((midnight.surface, " account"), (midnight.bg, " next"), (midnight.surfaceHover, "")):
+                    self.assertIn("\033[0m" + d.themes.sgr(midnight.textPrimary, bg_hex, True) + text, frame)
                 painted = frame.split("\n")
                 self.assertEqual(len(painted), 24)  # every row of the window, to its edge, in the theme
                 self.assertTrue(all(len(d.re.sub(r"\033\[[0-9;]*[A-Za-z]", "", row)) == 80 for row in painted))
-                self.assertTrue(painted[-1].endswith(colors["canvas", "text"] + " " * 80))
+                self.assertTrue(painted[-1].endswith(d.themes.sgr(midnight.textPrimary, midnight.bg, True) + " " * 80))
                 self.assertIn("\033[38;2;238;242;247;48;2;13;16;23m", frame)
                 browser.apply_theme("daylight")
                 d.screen(rows)
                 self.assertEqual(output.call_count, 2)
+                self.assertIn("\033[38;2;17;24;39;48;2;255;255;255m", output.call_args.args[0])
                 os.environ["COLORTERM"] = "other"
                 d.screen(rows)
                 self.assertIn("\033[38;5;234;48;5;231m", output.call_args.args[0])
                 os.environ["NO_COLOR"] = "1"
-                d.screen([d.paint("Team", "blue"), rows[-1]])
+                d.screen([d.paint("Team", "primary"), rows[-1]])
                 frame = output.call_args.args[0]
                 self.assertNotIn("[38;", frame)
+                self.assertNotIn("[48;", frame)
                 self.assertNotIn("\033[34m", frame)
-                self.assertIn("\033[7mselected", frame)
+                self.assertIn("\033[7m  selected", frame)
 
-    def test_the_selected_row_has_an_edge_and_keeps_its_columns(self):
+    def test_selected_row_fills_surface_hover_and_only_neon_themes_draw_left_bar(self):
         d = self.d
-        row = d.themed_row(d.Selected(" \033[7m clip.mov \033[0m"), d.theme_colors("daylight", True), 20)
-        self.assertEqual(d.SGR.sub("", row), "\033[K" + "\u258c clip.mov ".ljust(20))
-        self.assertIn(d.theme_colors("daylight", True)["selected", "blue"] + " clip.mov", row)
+        daylight = d.themes.THEMES["daylight"]
+        row = d.themed_row(d.Selected("  clip.mov "), daylight, True, 20)
+        self.assertEqual(d.SGR.sub("", row), "\033[K" + "  clip.mov ".ljust(20))
+        self.assertIn(d.themes.sgr(daylight.textPrimary, daylight.surfaceHover, True), row)
+        self.assertNotIn("\u258c", row)
+        cyber = d.themes.THEMES["cyber-dark"]
+        neon_row = d.themed_row(d.Selected("  clip.mov "), cyber, True, 20)
+        self.assertIn(d.themes.sgr(cyber.primary, cyber.surfaceHover, True) + "\u258c", neon_row)
+        self.assertEqual(len(d.re.sub(r"\033\[[0-9;]*[A-Za-z]", "", neon_row)), 20)
 
     def test_keys_and_answers_are_drawn_as_buttons(self):
-        d, colors = self.d, self.d.theme_colors("cyber-light", True)
-        keys = d.themed_row(d.legend([("S", "sort"), ("Esc", "back")], 60)[0], colors, 60)
-        self.assertIn(colors["on-blue", "blue"] + " S ", keys)  # the first key stands out
-        self.assertIn(colors["selected", "text"] + " Esc ", keys)
-        self.assertEqual(d.SGR.sub("", keys).rstrip(), "\033[K S  sort   Esc  back")
-        answers = d.themed_row(d.ANSWERS, colors, 60)
-        self.assertEqual(d.SGR.sub("", answers).rstrip(), "\033[K" + d.ANSWERS)  # a click counts by column
-        self.assertIn(colors["on-green", "green"] + "Y  Yes", answers)
-        self.assertIn(colors["on-red", "red"] + "N  No", answers)
-        self.assertIn(colors["on-blue", "blue"] + " ORGANIZE ", d.themed_row(d.Chrome("\033[1;7;34m ORGANIZE \033[0m"), colors, 60))
+        d = self.d
+        cyber_light = d.themes.THEMES["cyber-light"]
+        with mock.patch.dict(os.environ, {"COLORTERM": "truecolor"}):
+            os.environ.pop("NO_COLOR", None)
+            browser = self.browser()
+            browser.apply_theme("cyber-light")
+            d.LOCAL.browser = browser
+            self.addCleanup(setattr, d.LOCAL, "browser", None)
+            keys = d.themed_row(d.legend([("S", "sort"), ("Esc", "back")], 60)[0], cyber_light, True, 60)
+            self.assertIn(d.themes.sgr(cyber_light.textPrimary, cyber_light.chipBg, True, bold=True) + " S ", keys)
+            self.assertIn(d.themes.sgr(cyber_light.textPrimary, cyber_light.chipBg, True, bold=True) + " Esc ", keys)
+            self.assertEqual(d.SGR.sub("", keys).rstrip(), "\033[K S sort   Esc back")
+            def drawn(role, ground):  # the theme's color, darkened only as far as it takes to read it
+                ink = d.themes.readable(getattr(cyber_light, role), getattr(cyber_light, ground), cyber_light.textPrimary, True)
+                return d.themes.sgr_rgb(ink, d.themes.hex_to_rgb(getattr(cyber_light, ground)), True, bold=True)
+
+            answers = d.themed_row(d.ANSWERS, cyber_light, True, 60)
+            self.assertEqual(d.SGR.sub("", answers).rstrip(), "\033[K" + d.ANSWERS)  # a click counts by column
+            self.assertIn(drawn("verified", "chipBg") + "Y  Yes", answers)
+            self.assertIn(drawn("error", "chipBg") + "N  No", answers)
+            active_tab = d.paint(" ORGANIZE ", "primary", bg="primaryBg", bold=True)
+            self.assertIn(drawn("primary", "primaryBg") + " ORGANIZE ",
+                          d.themed_row(d.Chrome(active_tab), cyber_light, True, 60))
 
     def roomy(self, width=120, height=36):
         """A signed-in view in a window with margins, and what reaches the terminal."""
@@ -874,10 +905,10 @@ class Themes(Base):
         rows = plain()
         self.assertEqual((len(rows), {len(row) for row in rows}), (36, {120}))
         self.assertEqual(rows[0].strip(), "")
-        self.assertRegex(rows[1], r"^  DRIVE TUNNEL    ORGANIZE    GOOGLE DRIVE    UPLOADS \(0\) +Theme   a@x.test   $")
+        self.assertRegex(rows[1], r"^  DRIVE TUNNEL    ORGANIZE    GOOGLE DRIVE    UPLOADS \(0\) +\[Theme\]  a@x.test   $")
         self.assertEqual(rows[2], "\u2500" * 120)
         self.assertEqual((rows[-3], rows[-1].strip()), ("\u2500" * 120, ""))
-        self.assertRegex(rows[-2], r"^   Enter  open   /  search   Q  quit")
+        self.assertRegex(rows[-2], r"^   Enter open   / search   Q quit")
 
     def test_clicks_land_on_the_words_inside_the_margins(self):
         browser, plain = self.roomy()
@@ -887,7 +918,7 @@ class Themes(Base):
         self.assertEqual((browser.index, browser.stack), (1, []))
         with mock.patch.object(browser, "account_menu") as account, mock.patch.object(browser, "theme_menu") as theme:
             self.click_on(browser, plain, "a@x.test")
-            self.click_on(browser, plain, " Theme ")
+            self.click_on(browser, plain, "[Theme]")
             self.assertEqual((account.call_count, theme.call_count), (1, 1))
         self.click_on(browser, plain, "UPLOADS")
         self.assertTrue(browser.ready)
@@ -998,24 +1029,13 @@ class Themes(Base):
             self.click_on(browser, plain, "ORGANIZE")
             self.assertTrue(browser.organizing)
 
-    def test_faint_colors_move_no_further_than_they_must(self):
+    def test_exact_spec_hex_values_are_emitted_without_contrast_modification(self):
         d = self.d
-        self.assertIn("38;2;91;156;246;", d.theme_colors("midnight", True)["canvas", "blue"])  # as designed
-        changed = [int(n) for n in d.theme_colors("cyber-light", True)["canvas", "blue"][2:-1].split(";")[2:5]]
-        self.assertLess(max(abs(a - b) for a, b in zip(changed, (0x00, 0x8C, 0xB0))), 26)
-
-    def test_rendered_text_contrasts_on_each_background(self):
-        d = self.d
-        for theme in d.THEME_NAMES[1:]:
-            for truecolor in (True, False):
-                for (base, role), code in [one for one in d.theme_colors(theme, truecolor).items() if len(one[0]) == 2]:
-                    with self.subTest(theme=theme, truecolor=truecolor, base=base, role=role):
-                        parts = list(map(int, code[2:-1].split(";")))
-                        if truecolor:
-                            first, second = parts[2:5], parts[7:10]
-                        else:
-                            first, second = (d.XTERM_COLORS[parts[n] - 16] for n in (2, 5))
-                        self.assertGreaterEqual(d.contrast(d.luminance(first), d.luminance(second)), 4.5)
+        midnight = d.themes.THEMES["midnight"]
+        cyber_light = d.themes.THEMES["cyber-light"]
+        self.assertEqual(d.themes.sgr(midnight.primary, midnight.bg, True), "\033[38;2;91;156;246;48;2;13;16;23m")
+        self.assertEqual(d.themes.sgr(midnight.textMuted, midnight.bg, True), "\033[38;2;94;107;130;48;2;13;16;23m")
+        self.assertEqual(d.themes.sgr(cyber_light.primary, cyber_light.bg, True), "\033[38;2;0;140;179;48;2;246;248;255m")
 
     def test_view_resets_before_normal_output_on_quit_interrupt_and_error(self):
         d = self.d
@@ -1042,7 +1062,11 @@ class Themes(Base):
                 self.assertTrue(output.call_args.args[0].startswith("\033[0m"))
                 self.assertIn("\033[?1049l", output.call_args.args[0])
                 self.assertIsNone(d.LOCAL.browser)
-                self.assertEqual(d.tone("done", "green", mock.Mock()), "\033[32mdone\033[39m")
+                midnight = d.themes.THEMES["midnight"]
+                self.assertEqual(
+                    d.tone("done", "verified", mock.Mock()),
+                    f"{d.themes.sgr(midnight.verified, midnight.bg, True)}done\033[0m",
+                )
 
 
 class LongNames(Base):
@@ -1313,17 +1337,21 @@ class FolderScreen(Base):
         d = self.d
         d.load_config, frames = lambda: {}, []
         d.screen = lambda lines: frames.extend(lines)
-        os.environ.pop("NO_COLOR", None)
-        uploads = d.Uploads(None)
-        uploads.items = [
-            self.queued(self.big, status="done"),
-            self.queued(self.file("other.bin", b"1"), status="failed", ask="differs"),
-        ]
-        browser = d.Browser(None, "a", None, uploads)
-        browser.draw_folders([], [], 100, 40)
-        self.assertTrue(any("\033[32m" in line and "big.bin" in line for line in frames))
-        self.assertTrue(any("\033[33m" in line and "other.bin" in line for line in frames))
-        self.assertTrue(any("\033[4mEnter to fix\033[24m" in line for line in frames))
+        with mock.patch.dict(os.environ, {"COLORTERM": "truecolor"}):
+            os.environ.pop("NO_COLOR", None)
+            uploads = d.Uploads(None)
+            uploads.items = [
+                self.queued(self.big, status="done"),
+                self.queued(self.file("other.bin", b"1"), status="failed", ask="differs"),
+            ]
+            browser = d.Browser(None, "a", None, uploads)
+            browser.draw_folders([], [], 100, 40)
+            midnight = d.themes.THEMES["midnight"]
+            done_sgr = d.themes.sgr(midnight.verified, midnight.bg, True)
+            attn_sgr = d.themes.sgr(midnight.attention, midnight.bg, True)
+            self.assertTrue(any(done_sgr in line and "big.bin" in line for line in frames))
+            self.assertTrue(any(attn_sgr in line and "other.bin" in line for line in frames))
+            self.assertTrue(any("\033[4mEnter to fix\033[24m" in line for line in frames))
 
 
 class NewComputer(Base):
@@ -1592,7 +1620,7 @@ class ChoosingTheUploadFolder(Base):
 
     def test_setup_fits_in_80_columns(self):
         d, browser = self.d, self.browser()
-        browser.note = d.Toned("\u2713 Signed in as a@x.test", "green")
+        browser.note = d.Toned("\u2713 Signed in as a@x.test", "verified")
         with mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((80, 24))):
             browser.draw([])
             browser.stack = [{"id": "t", "name": "Team"}]
@@ -2229,10 +2257,14 @@ class Tabs(Base):
     def test_the_screen_you_are_on_is_highlighted(self):
         d = self.d
         d.load_config = lambda: {}
-        browser = d.Browser(None, "a", None, d.Uploads(None))
-        self.assertIn("\033[1;7;34m GOOGLE DRIVE ", browser.tab_bar())
-        browser.ready = True
-        self.assertIn("\033[1;7;34m UPLOADS (0) ", browser.tab_bar())
+        with mock.patch.dict(os.environ, {"COLORTERM": "truecolor"}):
+            os.environ.pop("NO_COLOR", None)
+            browser = d.Browser(None, "a", None, d.Uploads(None))
+            midnight = d.themes.THEMES["midnight"]
+            active_sgr = d.themes.sgr(midnight.primary, midnight.primaryBg, True, bold=True)
+            self.assertIn(f"{active_sgr} GOOGLE DRIVE ", browser.tab_bar())
+            browser.ready = True
+            self.assertIn(f"{active_sgr} UPLOADS (0) ", browser.tab_bar())
 
 
 class Mouse(Base):
@@ -2332,7 +2364,7 @@ class Wording(Base):
         uploads = d.Uploads(None)
         for width in (40, 70, 200):
             rows = uploads.rows_for(item, width)
-            self.assertTrue(rows[-1].replace("\033[39m", "").endswith("\033[4mEnter to fix\033[24m"), rows)
+            self.assertTrue(rows[-1].replace("\033[0m", "").endswith("\033[4mEnter to fix\033[24m"), rows)
         self.assertIn('"Event Films" already has a file with this name.', uploads.line(item))
 
 
@@ -2396,7 +2428,12 @@ class ShortWindows(Base):
         uploads.items = [self.queued(self.big, status="failed", ask="differs", detail="x " * 200),
                          self.queued(self.file("b.bin", b"1"), status="failed", ask="differs", detail="x", id="2")]
         keys.next_action.return_value = ("key", "n")
-        for height in range(8, 30):
+        for height in range(4, 30):
+            with mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((80, height))):
+                self.assertFalse(d.Browser(None, "a", keys, uploads).sure_to_replace([{"targets": ["b.bin|f|1"]}], height))
+            self.assertLessEqual(len(frames[-1]), height)
+            self.assertEqual(frames[-1][-1], d.ANSWERS)
+        for height in range(5, 30):
             with mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((26, height))):
                 d.Browser(None, "a", keys, uploads).ask(uploads.items[0])
             self.assertLess(len(frames[-1]), height)
@@ -3076,7 +3113,7 @@ class OrganizeScreen(Base):
     def test_the_replace_question_has_the_header(self):
         browser, _root, _added, frames = self.sending("n")
         self.assertFalse(browser.sure_to_replace([{"targets": ["clip.mov|f|id"]}]))
-        self.assertIn("[Theme]", frames[-1].split("\n")[0])
+        self.assertIn("[Theme]", self.d.SGR.sub("", frames[-1].split("\n")[0]))
         self.assertTrue(frames[-1].endswith(self.d.ANSWERS))
 
     def test_a_line_break_in_a_drive_name_moves_no_row(self):
