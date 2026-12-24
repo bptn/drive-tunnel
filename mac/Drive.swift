@@ -5,6 +5,7 @@ struct DriveView: View {
     @Environment(\.theme) private var theme
     @State private var newName = ""
     @State private var filter = ""
+    @FocusState private var namingFocused: Bool
 
     private var shown: [DriveRow] {
         engine.driveRows.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) }
@@ -202,6 +203,8 @@ struct DriveView: View {
                         .textFieldStyle(.plain)
                         .font(.system(size: 13))
                         .foregroundStyle(theme.color("textPrimary"))
+                        .focused($namingFocused)
+                        .onAppear { namingFocused = true }
                         .onSubmit(create)
                     Button("Cancel") { engine.driveNaming = false }
                         .buttonStyle(QuietButton(small: true))

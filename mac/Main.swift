@@ -95,21 +95,23 @@ struct MainView: View {
             // Zone 1: 1.5 pt horizontal accentLine energy hairline along top edge.
             theme.accent.frame(height: 1.5)
 
-            ZStack {
-                // Centered three navigation tabs with breathing room beside macOS traffic lights.
+            HStack(spacing: 0) {
+                // Leave clean breathing room next to the macOS traffic lights.
+                Color.clear.frame(width: 80, height: 1)
+
+                Spacer(minLength: 12)
+
+                // Three navigation tabs — centered when room allows, never overlaps right cluster at 980 pt.
                 HStack(spacing: 6) {
                     tab(.organize, "Local Drive", "1")
                     tab(.drive, "Google Drive", "2")
                     tab(.uploads, uploadsTabLabel, "3")
                 }
 
+                Spacer(minLength: 12)
+
+                // Right cluster laid out toward right edge (W - 18).
                 HStack(spacing: 0) {
-                    // Leave clean breathing room next to the macOS traffic lights.
-                    Color.clear.frame(width: 80, height: 1)
-
-                    Spacer(minLength: 16)
-
-                    // Right cluster laid out toward right edge (W - 18).
                     if !engine.state.update.isEmpty {
                         IconButton(
                             name: "Version \(engine.state.update) is out",
@@ -278,13 +280,25 @@ struct MainView: View {
             BottomKey(key: "N", label: "No") { engine.closePreview() }
             BottomKey(key: "Esc", label: "Back") { engine.closePreview() }
         } else if engine.tab == .organize {
-            BottomKey(key: "S", label: "Sort", accent: true) { engine.act("sort") }
-            BottomKey(key: "U", label: "Upload") {
-                if let path = engine.target?.path ?? engine.trail.last { engine.send(path) }
+            BottomKey(key: "S", label: "Sort", accent: true) {
+                if engine.target?.folder != false, engine.busy.text.isEmpty, !engine.trail.isEmpty {
+                    engine.act("sort")
+                }
             }
-            BottomKey(key: "C", label: "Compress") { engine.act("compress") }
+            BottomKey(key: "U", label: "Upload") {
+                if let path = engine.target?.path ?? engine.trail.last, engine.busy.text.isEmpty {
+                    engine.send(path)
+                }
+            }
+            BottomKey(key: "C", label: "Compress") {
+                if engine.busy.text.isEmpty, !engine.trail.isEmpty {
+                    engine.act("compress")
+                }
+            }
             if engine.putBackPath != nil {
-                BottomKey(key: "\u{2318}Z", label: "Put back") { engine.act("put_back") }
+                BottomKey(key: "\u{2318}Z", label: "Put back") {
+                    if engine.busy.text.isEmpty { engine.act("put_back") }
+                }
             }
             BottomKey(key: "O", label: "Finder") {
                 if let path = engine.picked ?? engine.trail.last {
@@ -400,17 +414,24 @@ struct MainView: View {
     private func installKeyShortcuts() {
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            // Never intercept while a modal, question, or text field is active.
-            guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+            // Never intercept repeats, modifiers (including Shift), modal panels, questions, or text fields.
+            guard !event.isARepeat,
+                  event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+                  NSApp.modalWindow == nil,
+                  !(NSApp.keyWindow is NSPanel),
                   engine.question == nil, engine.fatal.isEmpty, !engine.showThemes, !engine.showCommands,
                   !(NSApp.keyWindow?.firstResponder is NSTextView),
                   !(NSApp.keyWindow?.firstResponder is NSTextField)
             else { return event }
 
             let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+            let isEnter = event.keyCode == 36 || event.keyCode == 76
 
-            // "/" opens Search & Commands on every tab.
+            // "/" opens Search & Commands on every list tab (never over an AI preview or rename plan).
             if key == "/" {
+                if engine.tab == .organize, (engine.preview != nil || engine.plan != nil) {
+                    return event
+                }
                 engine.showCommands = true
                 return nil
             }
@@ -444,7 +465,7 @@ struct MainView: View {
                     break
                 }
             case .drive:
-                guard engine.signedIn else { return event }
+                guard engine.signedIn, !engine.driveNaming else { return event }
                 if key == "u" {
                     if let path = engine.sending {
                         engine.upload([path], to: engine.stack)
@@ -456,7 +477,7 @@ struct MainView: View {
                 } else if key == "n", !engine.stack.isEmpty {
                     engine.driveNaming = true
                     return nil
-                } else if event.keyCode == 36,
+                } else if isEnter,
                           let id = engine.drivePicked,
                           let row = engine.driveRows.first(where: { $0.id == id && $0.folder }) {
                     engine.openDrive(engine.stack + [Place(id: row.id, name: row.name)])
@@ -475,7 +496,7 @@ struct MainView: View {
                 } else if key == "x", let item = selected, item.computer.isEmpty {
                     engine.say("remove", ["id": item.id])
                     return nil
-                } else if event.keyCode == 36, let item = selected, item.computer.isEmpty,
+                } else if isEnter, let item = selected, item.computer.isEmpty,
                           item.ask || item.status == "failed" {
                     engine.say("fix", ["id": item.id])
                     return nil
@@ -587,7 +608,7 @@ struct ThemeSheet: View {
                     // COLLECTOR section (gated behind collectorThemesEnabled, off by default)
                     if !collectorRows.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            SectionTitle("COLLECTOR  \u{00B7}  FUTURE RELEASE")
+                            SectionTitle("COLLECTOR")
                             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 12) {
                                 ForEach(collectorRows) { row in
                                     if let look = engine.themes[row.id] { swatch(row, look) }
@@ -616,6 +637,7 @@ struct ThemeSheet: View {
                 Button("") { engine.closeThemeSwitcher(apply: true) }.keyboardShortcut(.defaultAction).opacity(0)
             }
             .onAppear {
+                if let arrowMonitor { NSEvent.removeMonitor(arrowMonitor) }
                 arrowMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
                     switch event.keyCode {
                     case 123: moveSelection(by: -1); return nil // left
