@@ -143,6 +143,12 @@ def is_vague(name: str) -> bool:
 
 
 # Cards are matched by the exact capitals a camera writes: a person's own "Private" folder is not a card.
+def is_card_folder(name: str) -> bool:
+    """A folder a camera made, also if it got its event's name here: Northstar_2025_Baycity_Photos_Raw_DCIM."""
+    return name in organize.CARD_ROOTS or bool(organize.CARD_NAME.fullmatch(name)) or (
+        name.endswith("_DCIM") and bool(EVENT.fullmatch(name)))
+
+
 def whole_because(folder: Path, folders: list, files: list) -> str:
     """Why this folder must move as one piece, or nothing."""
     files = [name for name in files if not name.startswith("._")]  # the Mac's own notes on an exFAT drive
@@ -152,10 +158,10 @@ def whole_because(folder: Path, folders: list, files: list) -> str:
     # A name of only digits can be a card, a date or a job number. It is a card only when footage is right inside.
     footage = any(kind_of(name) in ("photo", "video", "sound") for name in files)
     numbered = folder.name.isdigit() and (not footage or re.fullmatch(r"(19|20)\d{6}", folder.name))
-    if folder.name in organize.CARD_ROOTS or (organize.CARD_NAME.fullmatch(folder.name) and not numbered):
+    if is_card_folder(folder.name) and not numbered:
         return "camera card"
     if folders and all(name.startswith(".") for name in files) and all(
-            name in organize.CARD_ROOTS or (organize.CARD_NAME.fullmatch(name) and not name.isdigit()) for name in folders):
+            is_card_folder(name) and not name.isdigit() for name in folders):
         return "camera card"
     if lower & WEB_OR_CODE:
         return "website or code"
@@ -558,7 +564,7 @@ def full_name(head: str, below: list, kinds: set) -> str:
     if kind == "Video" and (lower & RAW or kinds == {"card"}):
         kind, drop = "Video_RawFootage", drop | RAW | {"footage"}
     elif kind == "Photos" and (lower & RAW or kinds == {"photo card"}):
-        kind, drop = "Photos_Raw", drop | RAW
+        kind, drop = "Photos_Raw", drop | RAW | (SAME_AS["Video"] | {"footage"} if "photo card" in kinds else set())
     elif kind == "Video" and lower & (EDITED | CUTS):
         kind, drop = "Video_Edited", drop | EDITED
     name = "_".join([head, *([kind] if kind else []), *(word for word in words if word.casefold() not in drop)])
@@ -926,6 +932,7 @@ def edit_projects(result: dict) -> bool:
 def sections(result: dict, stays: list = (), moves: list = ()) -> dict:
     """Lines for a screen: how things are now, how they would be, and what to know. `stays` is (path, why)."""
     renames = [one for one in moves if one.get("rename")]
+    inner = {one["from"].rpartition("/")[0]: one["to"].rpartition("/")[2] for one in moves if one["from"].endswith("/DCIM")}
     staying = {path for path, _why in stays}
     before: dict = {}
     after: dict = {}
@@ -941,7 +948,10 @@ def sections(result: dict, stays: list = (), moves: list = ()) -> dict:
                     + (f", {item['links']} shortcuts inside" if item.get("links") else "") + ")")
             now = f"{item['where']}/{item['names'][0]}".strip("/")
             before.setdefault(now, []).append(text)
-            after.setdefault(arrange.after(renames, target(item["folder_to"], item) if names else now), []).append(text)
+            then = arrange.after(renames, target(item["folder_to"], item) if names else now)
+            after.setdefault(then, []).append(text)
+            if item["why"] == "camera card" and then in inner:
+                after[then].append(f"DCIM in it becomes {one_line(inner[then])}")
             continue
         before.setdefault(item["where"], []).append(contents(item))
         for some, folder in ((names, item["folder_to"]), (still, item["where"])):
@@ -949,7 +959,7 @@ def sections(result: dict, stays: list = (), moves: list = ()) -> dict:
                 after.setdefault(arrange.after(renames, folder), []).append(contents({**item, "names": some}))
     notes = []
     named = ([f"{one_line(result['name'])} becomes {one_line(result['new_name'])}"] if result.get("new_name") else []) + [
-        f"{one_line(one['at'])} becomes {one_line(one['to'])}" for one in renames]
+        f"{one_line(one['at'])} becomes {one_line(one['to'])}" for one in renames if not one.get("card")]
     if named:
         notes.append("Folders that get a new name: " + "; ".join(named[:6]) + (f"; and {len(named) - 6} more" if len(named) > 6 else ""))
     private = [name for item in result["items"] if item["private"] for name in item["names"]]

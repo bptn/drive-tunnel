@@ -244,6 +244,35 @@ class Moving(unittest.TestCase):
         self.assertEqual(arrange.undo(self.root), [])
         self.assertEqual((self.tree(), self.files()), (before, files))
 
+    def test_dcim_in_a_website_keeps_its_name(self):
+        self.make("site/index.html", "site/DCIM/logo.jpg", "site/css/a.css")
+        result = tidy.prepare(self.root)
+        for item in result["items"]:
+            item.update(by="ergo", folder_to=self.EVENT, lands=f"{self.EVENT}/{self.EVENT}_Site")
+        moves, _stays = arrange.plan_moves(self.root, result)
+        self.assertEqual([one["to"] for one in moves], [f"{self.EVENT}/{self.EVENT}_Site"])
+
+    def test_a_card_that_changes_while_another_moves_stops_it(self):
+        self.make(*(f"Card {n}/{part}/100CAM/C1.MP4" for n in (1, 2) for part in ("DCIM", "PRIVATE")))
+        before = self.tree()
+        result, moves, _stays = self.sort(self.root, ("", f"{self.EVENT}/Raw Footage"))
+        late = self.root / "Card 2/PRIVATE/late.xml"
+        with self.assertRaisesRegex(SystemExit, "changed since the preview"):
+            arrange.apply(self.root, moves, result["root_mark"], lambda done, _all: late.write_text("late") if done == 1 else None)
+        late.unlink()
+        self.assertEqual(self.tree(), before)
+
+    def test_every_new_dcim_name_is_shown_and_the_next_sort_leaves_it_alone(self):
+        self.make(*(f"Card {n}/DCIM/{part}" for n in range(1, 9) for part in ("100CAM/C1.MP4", "MSC/M1.CTG")))
+        result, moves, stays = self.sort(self.root, ("", f"{self.EVENT}/Raw Footage"))
+        shown = "\n".join(tidy.sections(result, stays, moves)["after"])
+        for n in range(1, 9):
+            self.assertIn(f"DCIM in it becomes {self.EVENT}_Video_RawFootage_Card_{n}_DCIM", shown)
+        arrange.apply(self.root, moves, result["root_mark"])
+        self.assertEqual(tidy.prepare(self.root)["rest"], [])
+        with self.assertRaises(tidy.Trouble):
+            tidy.prepare(next(self.root.rglob("*_Card_1_DCIM")))
+
     def test_a_chosen_folder_keeps_its_name_when_that_is_safer(self):
         self.make(*(f"SSD/Northstar 2025 Baycity/{file}" for file in self.EVENT_FILES), f"SSD/{self.EVENT}/other.txt")
         top = self.root / "SSD/Northstar 2025 Baycity"

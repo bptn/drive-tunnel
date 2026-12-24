@@ -309,6 +309,7 @@ class Preview(unittest.TestCase):
         top = "Northstar_2025_Baycity"
         for below, name in (([], "Card_1"), (["Photos"], "Card_1"), (["Day 1"], "Day1_Card_1"), (["Raw Photos"], "Card_1")):
             self.assertEqual(tidy.full_name(top, [*below, "Card 1"], {"photo card"}), f"{top}_Photos_Raw_{name}")
+        self.assertEqual(tidy.full_name(top, ["Video", "Raw Footage", "Card 1"], {"photo card"}), f"{top}_Photos_Raw_Card_1")
         for below in (["Raw Photos"], ["Photos", "Raw"], [f"{top}_Photos_Raw"]):
             self.assertEqual(tidy.full_name(top, below, {"photo", "photo card"}), f"{top}_Photos_Raw")
 
