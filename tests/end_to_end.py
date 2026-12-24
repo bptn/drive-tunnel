@@ -475,12 +475,12 @@ def answer(*keys):
     out = session([b"\t", b"u", paste(local), b"y", b"", b"", *keys, b"", b"", b"q"])
     return local, out
 local, out = answer()
-colors = d.theme_colors("midnight", False)
+theme = d.themes.THEMES["midnight"]
 def shows_state(out, role, text):
-    return any(colors[base, role] + text in out for base in ("canvas", "selected"))
-assert files["clash"]["data"] == b"someone else" and shows_state(out, "yellow", "Needs attention"); print("CLASH nothing replaced, needs attention OK")
+    return any(d.themes.sgr(getattr(theme, role), bg, False) + text in out for bg in (theme.bg, theme.surfaceHover, theme.attentionBg))
+assert files["clash"]["data"] == b"someone else" and shows_state(out, "attention", "Needs attention"); print("CLASH nothing replaced, needs attention OK")
 local, out = answer(b"r", b"1")
-assert files["clash"]["data"] == b"someone else" and any(f["name"] == "taken (2).bin" and f["data"] == local.read_bytes() for f in files.values()) and shows_state(out, "green", "done"); print("CLASH copy OK")
+assert files["clash"]["data"] == b"someone else" and any(f["name"] == "taken (2).bin" and f["data"] == local.read_bytes() for f in files.values()) and shows_state(out, "verified", "done"); print("CLASH copy OK")
 assert 'saved in Drive as "taken (2).bin"' in out; print("CLASH copy name shown OK")
 local, out = answer(b"r", b"2", b"2", b"2", b"n", b"3")
 assert files["clash"]["data"] == b"someone else"; print("CLASH 2 alone never replaces OK")

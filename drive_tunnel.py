@@ -38,7 +38,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "2.0.2"
+VERSION = "2.1.0"
 
 
 def typed_command(link: str = "/usr/local/bin/drive-tunnel") -> str:
@@ -81,6 +81,7 @@ import arrange  # noqa: E402  moving files into the layout a preview showed, and
 import compress  # noqa: E402  one checked zip per event folder
 import organize  # noqa: E402  the folder planner, used by the Organize screen
 import sealed  # noqa: E402  the company's connection and key, locked inside a private installer
+import themes  # noqa: E402  semantic theme registry and truecolor terminal rendering
 import tidy  # noqa: E402  a clearer layout for any folder: Python first, then Amazon Ergo
 
 
@@ -99,61 +100,43 @@ SINK = None  # the queue, while the full-screen view is open
 SENT: dict = {"pending": 0, "saved": 0.0}
 
 
-# The terminal's own sixteen colors, so they read on light and dark backgrounds.
-COLORS = {"red": "31", "green": "32", "yellow": "33", "blue": "34", "ai": "35", "teal": "36", "gray": "90"}
-COUNT_COLORS = {"uploading": "blue", "done": "green", "failed": "red", "paused": "yellow",
-                "waiting": "gray", "to review": "yellow"}
+COUNT_COLORS = {"uploading": "primary", "done": "verified", "failed": "error", "paused": "attention",
+                "waiting": "textMuted", "to review": "attention"}
 
-THEMES = (
-    ("auto", "Auto (Match macOS)", "Follows your Mac's Dark or Light mode"),
-    ("midnight", "Midnight", "Studio dark mode"),
-    ("daylight", "Daylight", "Crisp light mode"),
-    ("cyber-dark", "Cyberpunk Dark", "Dark neon HUD"),
-    ("cyber-light", "Cyberpunk Light", "Ice-white neon HUD"),
-)
-THEME_NAMES = tuple(key for key, _name, _description in THEMES)
-# In order: Midnight, Daylight, Cyberpunk Dark, Cyberpunk Light.
-PALETTES = {
-    "canvas":    ("0D1017", "FFFFFF", "070814", "F6F8FF"),
-    "chrome":    ("151A25", "F8F9FA", "0E1128", "EFF3FF"),
-    "selected":  ("1D2536", "EBF2FF", "161B40", "DCF6FF"),
-    "text":      ("EEF2F7", "111827", "F0F6FF", "0C1020"),
-    "blue":      ("5B9CF6", "1D4ED8", "00F0FF", "008CB0"),  # primary / team
-    "teal":      ("2DD4BF", "0F766E", "FF2A85", "D60060"),  # personal
-    "ai":        ("A78BFA", "6D28D9", "D946EF", "931EE0"),
-    "green":     ("34D399", "047857", "00FF9D", "008F50"),  # verified / done
-    "yellow":    ("FBBF24", "B45309", "FFE600", "B56A00"),  # needs attention
-    "red":       ("F87171", "B91C1C", "FF3366", "D61540"),
-    "gray":      ("A6B1C2", "526072", "A7ACCC", "516078"),  # muted
-}
+THEMES = themes.CORE_PICKER
+THEME_NAMES = themes.CORE_IDS
 
 
 def auto_theme() -> str:
-    if sys.platform != "darwin":
-        return "midnight"
-    try:
-        style = subprocess.run(["defaults", "read", "-g", "AppleInterfaceStyle"],
-                               capture_output=True, text=True, timeout=0.5)
-    except (OSError, subprocess.SubprocessError, UnicodeError):
-        return "midnight"
-    if style.returncode == 0 and style.stdout.strip() == "Light":
-        return "daylight"
-    if style.returncode == 1 and (
-            not style.stderr.strip() or "does not exist" in style.stderr or "Could not find key" in style.stderr):  # by macOS version
-        return "daylight"  # macOS leaves AppleInterfaceStyle unset in Light mode
-    return "midnight"
+    return themes.auto_theme()
 
 
-def paint(text: str, color: str) -> str:
-    """Color a piece of a line. The words always say the same thing without it."""
-    if not color or not text or os.environ.get("NO_COLOR"):
+def active_theme_id() -> str:
+    browser = getattr(LOCAL, "browser", None)
+    if browser is not None:
+        return browser.shown_theme()
+    cfg = load_config()
+    saved = themes.resolve_saved(cfg.get("theme"), themes.collector_enabled(cfg))
+    return auto_theme() if saved == "auto" else saved
+
+
+themes.set_theme_resolver(active_theme_id)
+
+
+def current_theme() -> themes.ThemeTokens:
+    return themes.current_theme()
+
+
+def paint(text: str, color: str, bg: str = "bg", *, bold: bool = False, underline: bool = False) -> str:
+    """Color a piece of a line using the active theme tokens. No color when NO_COLOR is set."""
+    if not color or not text or themes.no_color():
         return text
-    return f"\033[{COLORS[color]}m{text}\033[39m"
+    return themes.style(text, color, bg, current_theme(), themes.is_truecolor(), bold=bold, underline=underline)
 
 
-def badge(text: str, color: str) -> str:
-    """A word on a patch of its color."""
-    return f" {text} " if os.environ.get("NO_COLOR") else f"\033[7;{COLORS[color]}m {text} \033[0m"
+def badge(text: str, color: str, *, bold: bool = False, bg: str | None = None) -> str:
+    """A word on a semantic badge background from the active theme."""
+    return themes.badge(text, color, current_theme(), themes.is_truecolor(), bold=bold, bg_role=bg)
 
 
 def tone(text: str, color: str, stream=None) -> str:
@@ -823,7 +806,7 @@ def create_folder(auth: Auth, parent_id: str, name: str, quiet: bool = False) ->
     if status not in (200, 201):
         raise SystemExit(explain_google_error(status, payload))
     if not quiet:
-        say(f"Created folder {name}", "green")
+        say(f"Created folder {name}", "verified")
     return json.loads(payload.decode())["id"]
 
 
@@ -1189,14 +1172,14 @@ def verify_remote(auth: Auth, file_id: str, path: Path, total: int, local_md5: s
     if not remote_md5:
         if SINK:
             SINK.warning = f"{path.name} uploaded and the size matches, but its contents couldn't be checked."
-        say(f"{path.name} uploaded and the size matches, but its contents couldn't be checked.", "yellow")
+        say(f"{path.name} uploaded and the size matches, but its contents couldn't be checked.", "attention")
         return
     if local_md5 != remote_md5:
         raise doubted(
             path,
             f"Keep your original. The copy of {path.name} in Drive doesn't match it."
         )
-    say(f"Checked {path.name}: the copy in Drive matches your original.", "green")
+    say(f"Checked {path.name}: the copy in Drive matches your original.", "verified")
 
 
 def skipped_name(name: str) -> bool:
@@ -1257,7 +1240,7 @@ def upload_one(
     if not path.is_file():
         raise SystemExit(f"No file found at {path}")
     if skipped_name(path.name):
-        say(f"Skipped {path.name}: system file", "gray")
+        say(f"Skipped {path.name}: system file", "textMuted")
         return "skipped"
     before = path.stat()
     total = before.st_size
@@ -1285,18 +1268,18 @@ def upload_one(
                 raise SystemExit(f"{path.name} changed while it was being checked. Upload it again.")
             if SINK:
                 SINK.verified.add(str(path))
-            say(f"Checked {path.name}: the copy in Drive matches your original.", "green")
+            say(f"Checked {path.name}: the copy in Drive matches your original.", "verified")
             progress.set(path, total)
             return "skipped"
     if same and not recheck and not comparable:  # a known difference is never passed over
         if SINK:
             SINK.unchecked.add(str(path))
-        say(f"Skipped {path.name}: already in Drive, same name and size (contents not checked)", "gray")
+        say(f"Skipped {path.name}: already in Drive, same name and size (contents not checked)", "textMuted")
         progress.set(path, total)
         return "skipped"
     if dry_run:
         action = "ask before touching" if existing else "upload"
-        say(f"Would {action} {path} ({human(total)})", "gray")
+        say(f"Would {action} {path} ({human(total)})", "textMuted")
         return "dry-run"
 
     name, replaced = path.name, None
@@ -1309,7 +1292,7 @@ def upload_one(
                     raise SystemExit(f"{path.name} changed while it was being checked. Upload it again.")
                 if SINK:
                     SINK.copied.append(name)
-                say(f"Skipped {path.name}: already in Drive as {name}", "gray")
+                say(f"Skipped {path.name}: already in Drive as {name}", "textMuted")
                 progress.set(path, total)
                 return "skipped"
         elif conflict == "replace" and not recheck and (
@@ -1321,7 +1304,7 @@ def upload_one(
         ):
             replaced = allowed[0]
         elif conflict == "skip":
-            say(f"Kept the existing file in Drive: {path.name}", "gray")
+            say(f"Kept the existing file in Drive: {path.name}", "textMuted")
             progress.set(path, total)
             return "skipped"
         else:
@@ -1342,7 +1325,7 @@ def upload_one(
         try:
             already, finished = check_session(google_url(session_uri), total)
             if finished is None:
-                say(f"Resuming {path.name} from {human(already)}", "blue")
+                say(f"Resuming {path.name} from {human(already)}", "primary")
         except SessionExpired:
             session_uri = None
             drop_session(key)
@@ -1368,7 +1351,7 @@ def upload_one(
                     reserve(path, total, 0)
                 elif SINK and sent_last_day() and sent_last_day() + total > DAILY_LIMIT:
                     raise NoRoom(total, path)
-                say(f"Google timed out the upload of {path.name}. Starting again from the beginning.", "blue")
+                say(f"Google timed out the upload of {path.name}. Starting again from the beginning.", "primary")
     progress.set(path, total)
     drop_session(key)
     after = path.stat()
@@ -1397,7 +1380,7 @@ def upload_one(
                 SINK.doubted.add(str(path))  # sent but not proven: do not skip it by size later
             raise
     else:
-        say(f"Uploaded {path.name} without checking the copy in Drive.", "yellow")
+        say(f"Uploaded {path.name} without checking the copy in Drive.", "attention")
     if SINK and name != path.name:
         SINK.copied.append(name)
     if SINK and replaced:
@@ -1413,7 +1396,7 @@ def iter_local_files(root: Path):
                 continue
             path = Path(dirpath) / name
             if path.is_symlink() or not path.is_file():
-                say(f"Skipped {path}: links and special files can't be uploaded", "gray")
+                say(f"Skipped {path}: links and special files can't be uploaded", "textMuted")
                 continue
             yield path
 
@@ -1427,7 +1410,7 @@ def confirm_upload(dest: dict, summary: str, assume_yes: bool) -> None:
         raise SystemExit("Can't ask you to confirm, because there's no keyboard input. Check the folder, then run this again with --yes.")
     answer = input("Upload? [y/N] ")
     if answer.strip().lower() != "y":
-        eprint(tone("Cancelled. Nothing was uploaded.", "gray"))
+        eprint(tone("Cancelled. Nothing was uploaded.", "textMuted"))
         raise SystemExit(1)
 
 
@@ -1469,7 +1452,7 @@ def draw_picker(title: str, rows: list[str], index: int, search: str, help_line:
     eprint(f"Search: {search}" if search else "Search: (type to filter)")
     eprint("")
     if not rows:
-        eprint(tone("  (this folder is empty)", "gray"))
+        eprint(tone("  (this folder is empty)", "textMuted"))
     try:
         height = os.get_terminal_size(sys.stderr.fileno()).lines
     except OSError:
@@ -1483,7 +1466,7 @@ def draw_picker(title: str, rows: list[str], index: int, search: str, help_line:
         eprint(f" {mark} {row}")
     eprint(f"   {index + 1 if rows else 0} of {len(rows)}")
     eprint(f"\033[1mYou're in: {title}\033[0m")
-    eprint(tone(help_line, "gray"))
+    eprint(tone(help_line, "textMuted"))
 
 
 def choose_row(title: str, rows: list[str]) -> int | None:
@@ -1539,10 +1522,10 @@ def run_picker(auth: Auth) -> None:
         names = [item["name"] for item in drives]
         chosen = choose_row("Drives", names)
         if chosen is None:
-            eprint("\033[2J\033[H" + tone("Upload folder not changed.", "gray"))
+            eprint("\033[2J\033[H" + tone("Upload folder not changed.", "textMuted"))
             return False
         if chosen == -1:
-            eprint(tone("Open a drive first.", "yellow"))
+            eprint(tone("Open a drive first.", "attention"))
             continue
         drive = drives[chosen]
         stack = [{"id": drive["id"], "name": ""}]
@@ -1567,7 +1550,7 @@ def run_picker(auth: Auth) -> None:
                     }
                 )
                 eprint("\033[2J\033[H", end="")
-                eprint(tone(f"Files will upload to {drive['name']} / {folder_path or '(top of the drive)'}", "green"))
+                eprint(tone(f"Files will upload to {drive['name']} / {folder_path or '(top of the drive)'}", "verified"))
                 return True
             stack.append({"id": folders[chosen]["id"], "name": folders[chosen]["name"]})
 
@@ -1604,7 +1587,7 @@ def run_picker_plain(auth: Auth) -> None:
                     "folder_path": folder_path,
                 }
             )
-            eprint(tone(f"Files will upload to {drive['name']} / {folder_path or '(top of the drive)'}", "green"))
+            eprint(tone(f"Files will upload to {drive['name']} / {folder_path or '(top of the drive)'}", "verified"))
             return
         item = folders[int(raw) - 1]
         stack.append({"id": item["id"], "name": item["name"]})
@@ -1677,7 +1660,7 @@ def sign_in(client: dict, pressed=None):
     url = f"{AUTH_URL}?{urllib.parse.urlencode(params)}"
     if not SINK:
         if not pressed:  # otherwise the caller has said it, with the keys
-            eprint(tone(WAITING[0], "blue"))
+            eprint(tone(WAITING[0], "primary"))
     webbrowser.open(url)
     server.oauth_code = server.oauth_error = None
     server.timeout = 1
@@ -1725,7 +1708,7 @@ def revoke(refresh: str) -> None:
     try:
         post_form(REVOKE_URL, {"token": refresh})
     except SystemExit as exc:
-        say(f"Google couldn't confirm the sign-out ({exc}). You'll still be signed out on this computer.", "yellow")
+        say(f"Google couldn't confirm the sign-out ({exc}). You'll still be signed out on this computer.", "attention")
 
 
 def account_of(token: dict) -> str:
@@ -1790,7 +1773,7 @@ def command_unlock(_args) -> None:
     lock.close()
     if problem:
         raise SystemExit(problem)
-    eprint(tone("\u2713 This Mac is unlocked", "green"))
+    eprint(tone("\u2713 This Mac is unlocked", "verified"))
 
 
 def command_auth(args) -> None:
@@ -1804,7 +1787,7 @@ def command_auth(args) -> None:
         share_once(leaving=True)
     keep_sign_in(token, email)
     lock.close()
-    eprint(tone(f"You're signed in as {email}. Your sign-in is saved on this computer, and other users can't read it.", "green"))
+    eprint(tone(f"You're signed in as {email}. Your sign-in is saved on this computer, and other users can't read it.", "verified"))
     eprint(f"To get started, run: {COMMAND}")
 
 
@@ -1814,9 +1797,9 @@ def command_logout(_args) -> None:
     problem = sign_out()
     lock.close()
     if problem:
-        eprint(tone(f"You're signed out. {problem}", "yellow"))
+        eprint(tone(f"You're signed out. {problem}", "attention"))
         return
-    eprint(tone("You're signed out. Your uploads list and upload folder choice are cleared. Giving this computer to someone else? Also remove Drive Tunnel at https://myaccount.google.com/permissions", "green"))
+    eprint(tone("You're signed out. Your uploads list and upload folder choice are cleared. Giving this computer to someone else? Also remove Drive Tunnel at https://myaccount.google.com/permissions", "verified"))
 
 
 def command_drives(_args) -> None:
@@ -1880,7 +1863,7 @@ def put(args) -> None:
         except Clash:
             if args.yes or conflict or not sys.stdin.isatty():
                 raise
-            answer = input(tone(f'Drive already has a different "{path.name}". Type C to keep both, R to replace it, or press Enter to skip: ', "yellow", sys.stdout))
+            answer = input(tone(f'Drive already has a different "{path.name}". Type C to keep both, R to replace it, or press Enter to skip: ', "attention", sys.stdout))
             conflict = {"c": "copy", "r": "replace"}.get(answer.strip().lower(), "skip")
 
 
@@ -1929,7 +1912,7 @@ def make_folders(auth: Auth, wanted: set, parent_id: str) -> tuple:
         raise
     pool.shutdown()
     if total and not SINK:
-        say(f"{plural(total, 'folder')} ready in Drive", "green")
+        say(f"{plural(total, 'folder')} ready in Drive", "verified")
     return folder_ids, listings
 
 
@@ -1993,7 +1976,7 @@ def sync_tree(
                     clashes.append(exc)
                 else:
                     broken = broken or f"{pending[future].relative_to(root)}: {scrub(str(exc))}"
-                say(f"Failed: {pending[future].relative_to(root)}: {scrub(str(exc))}", "red")
+                say(f"Failed: {pending[future].relative_to(root)}: {scrub(str(exc))}", "error")
     except BaseException:
         STOP.set()
         pool.shutdown(wait=True, cancel_futures=True)
@@ -2001,9 +1984,9 @@ def sync_tree(
     pool.shutdown()
     color = (lambda text, _color: text) if SINK else tone  # the queue saves this; keep it plain
     say(
-        f"Done. {color(str(counts['uploaded']) + ' uploaded', 'green')}, "
-        f"{color(str(counts['skipped']) + ' skipped', 'gray')}, "
-        f"{color(str(len(failures)) + ' failed', 'red' if failures else 'gray')}. Nothing in Drive was deleted."
+        f"Done. {color(str(counts['uploaded']) + ' uploaded', 'verified')}, "
+        f"{color(str(counts['skipped']) + ' skipped', 'textMuted')}, "
+        f"{color(str(len(failures)) + ' failed', 'error' if failures else 'textMuted')}. Nothing in Drive was deleted."
     )
     if limit and not (broken and isinstance(limit, NoRoom)):
         raise limit
@@ -2037,8 +2020,8 @@ def sync(args) -> None:
     confirm_upload(dest, f"Folder: {root} ({plural(len(files), 'file')})", args.yes or args.dry_run)
     if args.dry_run:
         for path in files:
-            say(f"Would upload {path.relative_to(root)} ({human(path.stat().st_size)})", "gray")
-        say("This was a test run. Nothing was uploaded or deleted.", "gray")
+            say(f"Would upload {path.relative_to(root)} ({human(path.stat().st_size)})", "textMuted")
+        say("This was a test run. Nothing was uploaded or deleted.", "textMuted")
         return
     sync_tree(
         auth, root, files, dest["folder_id"], args.jobs, verify=not args.no_verify, conflict=args.different or ""
@@ -2051,7 +2034,7 @@ def keep_awake() -> None:
         try:
             subprocess.Popen(["caffeinate", "-ims", "-w", str(os.getpid())])
         except OSError:
-            say("Couldn't keep your computer awake. Make sure it doesn't go to sleep while uploading.", "yellow")
+            say("Couldn't keep your computer awake. Make sure it doesn't go to sleep while uploading.", "attention")
 
 
 def dropped_paths(text: str) -> list:
@@ -2297,103 +2280,27 @@ class Selected(str):
     """A selection whose background runs to the edge of the window."""
 
 
-SGR = re.compile(r"\033\[([0-9;]*)m")
-INK_ROLES = {code: role for role, code in COLORS.items()}
-xterm_levels = (0, 95, 135, 175, 215, 255)
-XTERM_COLORS = (tuple((r, g, b) for r in xterm_levels for g in xterm_levels for b in xterm_levels)
-                + tuple((gray,) * 3 for gray in range(8, 239, 10)))
+class Attention(str):
+    """An unselected row that needs attention, filled with attentionBg."""
 
 
-def luminance(rgb: tuple) -> float:
-    channels = [value / 255 for value in rgb]
-    linear = [value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4 for value in channels]
-    return sum(value * weight for value, weight in zip(linear, (0.2126, 0.7152, 0.0722)))
+SGR = themes.SGR
 
 
-def contrast(first: float, second: float) -> float:
-    return (max(first, second) + 0.05) / (min(first, second) + 0.05)
-
-
-@functools.lru_cache(maxsize=8)
-def theme_colors(theme: str, truecolor: bool) -> dict:
-    """ANSI foreground and background pairs, using the colors the terminal will actually show."""
-    shades = {role: tuple(int(each[THEME_NAMES.index(theme) - 1][n:n + 2], 16) for n in (0, 2, 4)) for role, each in PALETTES.items()}
-
-    def shown(rgb: tuple) -> tuple:
-        """(the code for this color, how light it looks)."""
-        if truecolor:
-            return "2;" + ";".join(map(str, rgb)), luminance(rgb)
-        nearest = min(range(len(XTERM_COLORS)), key=lambda n: sum((a - b) ** 2 for a, b in zip(rgb, XTERM_COLORS[n])))
-        return f"5;{nearest + 16}", luminance(XTERM_COLORS[nearest])
-
-    colors = {}
-    def mix(first: str, second: str, share: float) -> tuple:
-        return tuple(round(a + (b - a) * share) for a, b in zip(shades[first], shades[second]))
-
-    # A button or a badge sits on a little of its own color.
-    grounds = {**{base: shades[base] for base in ("canvas", "chrome", "selected")},
-               **{f"on-{role}": mix("canvas", role, 0.2) for role in COLORS}}
-    for base, color in grounds.items():
-        ground, behind = shown(color)
-        for role in ("text", *COLORS):
-            for step in range(21):  # a color too faint to read moves toward the text color, only as far as it must
-                ink, light = shown(tuple(round(a + (b - a) * step / 20) for a, b in zip(shades[role], shades["text"])))
-                if contrast(light, behind) >= 4.5:
-                    break
-            colors[base, role] = f"\033[38;{ink};48;{ground}m"
-    chrome, canvas = shown(shades["chrome"])[0], shown(shades["canvas"])[0]
-    lines = {"rule": f"\033[38;{shown(mix('chrome', 'blue', 0.4))[0]};48;{chrome}m",
-             "bar": f"\033[38;{shown(shades['selected'])[0]};48;{canvas}m"}
-    colors.update(lines)
-    return colors
-
-
-def themed_row(line: str, colors: dict, width: int, side: int = 0) -> str:
-    base = "selected" if isinstance(line, Selected) else "chrome" if isinstance(line, Chrome) else "canvas"
+def themed_row(line: str, theme: themes.ThemeTokens, truecolor: bool, width: int, side: int = 0) -> str:
     if isinstance(line, Rule):
-        return "\033[0m" + colors["rule"] + "\u2500" * width
-    usual = "blue" if base == "selected" else "text"
-    background, ink = base, usual
-    if line == ANSWERS:  # two buttons, exactly as wide as what a click answers
-        line = "\033[7;32mY  Yes\033[0m       \033[7;31mN  No\033[0m"
-    elif base == "selected" and not side and line.startswith(" "):
-        line = f"\u258c{line[1:]}"
-    elif isinstance(line, Keys):  # the spaces around a key become part of its cap, and the first key stands out
-        caps = [(" " * gap + re.sub(r" ? ? \033\[1m(.+?)\033\[22m ", " " * gap + "\033[1m\033[7m \\1 \033[0m ", " " + line.rstrip()))[2 * gap:]
-                for gap in (2, 1)]
-        line = min(caps, key=lambda one: columns(SGR.sub("", one)) > width - 2 * side).replace("\033[7m", "\033[7;34m", 1)
-    elif base == "chrome":
-        line = line.replace("[Theme]", " Theme ", 1)
-
-    def style(match: re.Match) -> str:
-        nonlocal background, ink
-        codes, attributes, recolor = match[1].split(";"), [], False
-        for code in codes:
-            if code in ("", "0"):
-                attributes.append("0")
-                background, ink, recolor = base, usual, True
-            elif code == "7":  # with a color it is a button or a badge
-                background, recolor = "selected", True
-            elif code == "39":
-                ink, recolor = usual, True
-            elif code == "2" or code in INK_ROLES:
-                ink, recolor = "gray" if code == "2" else INK_ROLES[code], True
-                if "7" in codes:
-                    background = f"on-{ink}"
-            else:
-                attributes.append(code)
-        sgr = "\033[" + ";".join(attributes) + "m" if attributes else ""
-        return sgr + (colors[background, ink] if recolor else "")
-
-    # Real spaces to the edge: not every terminal clears the rest of a row in the row's own color.
-    # Cleared first as well, since a name can take fewer columns than counted and leave old text behind.
-    normal, outside = colors[base, usual], colors["canvas" if base == "selected" else base, "text"]
-    room = " " * max(0, width - 2 * side - columns(SGR.sub("", line)))
-    edge = " " * side
-    if base == "selected" and side:  # the bar beside the row, for whoever can't tell the background apart
-        edge = " " * (side - 1) + normal + "\u258c"
-    return ("\033[0m" + outside + "\033[K" + edge + normal + SGR.sub(style, line) + "\033[0m" + normal + room
-            + (outside + " " * side if side else ""))
+        return themes.row_style(line, theme, truecolor, width, kind="rule", side=side)
+    kind = ("selected" if isinstance(line, Selected)
+            else "attention" if isinstance(line, Attention)
+            else "chrome" if isinstance(line, Chrome)
+            else "canvas")
+    base_sgr, left_edge, rendered = themes.row_style(
+        line, theme, truecolor, width, kind=kind, side=side, is_answers=(line == ANSWERS),
+    )
+    visible = columns(SGR.sub("", ANSWERS if line == ANSWERS else line))
+    room = " " * max(0, width - 2 * side - visible)
+    right_edge = (base_sgr + " " * side) if side else ""
+    return "\033[0m" + base_sgr + "\033[K" + left_edge + base_sgr + rendered + "\033[0m" + base_sgr + room + right_edge
 
 
 def screen(lines: list) -> None:
@@ -2403,9 +2310,9 @@ def screen(lines: list) -> None:
     lines = lines[:size.lines - 2 * edge]
     browser = getattr(LOCAL, "browser", None)
     LOCAL.size = size if browser else None
-    if browser and not os.environ.get("NO_COLOR"):
-        truecolor = os.environ.get("COLORTERM", "").lower() in ("truecolor", "24bit")
-        colors = theme_colors(browser.shown_theme(), truecolor)
+    if browser and not themes.no_color():
+        truecolor = themes.is_truecolor()
+        theme = browser.current_theme()
         if edge:  # the keys go to the bottom of the window, under a line. Nothing there is clicked.
             split = len(lines)
             while split and isinstance(lines[split - 1], Keys):
@@ -2415,23 +2322,24 @@ def screen(lines: list) -> None:
             if keys and room:
                 keys, room = [Rule(), *keys], room - 1
             lines = [Chrome() if body and isinstance(body[0], Chrome) else "", *body, *[""] * room, *keys, Chrome() if keys else ""]
-            if isinstance(lines[2], Chrome) and not isinstance(lines[2], Rule) and not lines[3]:
+            if len(lines) > 3 and isinstance(lines[2], Chrome) and not isinstance(lines[2], Rule) and not lines[3]:
                 lines[3] = Rule()  # under a header of two rows
         lines = [*lines, *[""] * (size.lines - len(lines))]
-        rows = [themed_row(line, colors, size.columns, side) for line in lines]
-        for at, line in enumerate(lines):  # half a row more above and below a selected row that has the room
-            if edge and isinstance(line, Selected) and not lines[at - 1] and not lines[at + 1]:
-                for near, half in ((at - 1, "\u2584"), (at + 1, "\u2580")):
-                    rows[near] = ("\033[0m" + colors["canvas", "text"] + "\033[K" + " " * (side - 1) + colors["bar"]
-                                  + half * (size.columns - 2 * side + 1) + colors["canvas", "text"] + " " * side)
+        rows = [themed_row(line, theme, truecolor, size.columns, side) for line in lines]
         frame = "\033[H" + "\n".join(rows)
     else:
         if browser:  # NO_COLOR keeps bold, underlining and selection, in the terminal's own colors.
-            def uncolored(match: re.Match) -> str:
-                codes = [code for code in match[1].split(";") if code not in (*INK_ROLES, "39", "2")]
-                return "\033[" + ";".join(codes) + "m" if codes else ""
+            plain_lines = []
+            for line in lines:
+                def uncolored(match: re.Match) -> str:
+                    codes = [code for code in match[1].split(";") if code in ("0", "1", "4", "7", "22", "24")]
+                    return "\033[" + ";".join(codes) + "m" if codes else ""
 
-            lines = [SGR.sub(uncolored, line) for line in lines]
+                cleaned = SGR.sub(uncolored, line)
+                if isinstance(line, Selected) and "\033[7m" not in cleaned:
+                    cleaned = f"\033[7m{cleaned}\033[0m"
+                plain_lines.append(cleaned)
+            lines = plain_lines
         frame = ("\033[0m" if browser else "") + "\033[H" + "\033[K\n".join(lines) + "\033[K\033[J"
     if (size, frame) != getattr(LOCAL, "frame", None):
         LOCAL.frame = (size, frame)
@@ -2828,14 +2736,14 @@ class Uploads:
 
     def color_of(self, item: dict) -> str:
         if item is self.current:
-            return "blue"
+            return "primary"
         if needs_choice(item):
-            return "yellow"
+            return "attention"
         if item["status"] == "done" and item.get("unchecked"):
-            return "gray"
-        return {"done": "green", "failed": "red", "paused": "yellow", "waiting": "gray", "uploading": "blue"}.get(item["status"], "")
+            return "textMuted"
+        return {"done": "verified", "failed": "error", "paused": "attention", "waiting": "textMuted", "uploading": "primary"}.get(item["status"], "")
 
-    def rows_for(self, item: dict, width: int, short: bool = False) -> list:
+    def rows_for(self, item: dict, width: int, short: bool = False, bg: str = "bg") -> list:
         """The item as screen rows. One that needs a choice or failed wraps, so what to do is never cut off."""
         whole_story = needs_choice(item) or (item["status"] == "failed" and not short)
         text, color = self.line(item), self.color_of(item)
@@ -2860,14 +2768,20 @@ class Uploads:
         start = len(name) + len(marker)
         if not whole_story or item is self.current:
             text = clip(text, width)
-            return [text[:start] + paint(text[start:], color)]
+            rows = [text[:start] + paint(text[start:], color, bg=bg)]
+            if current and not short:
+                matched = re.match(r"(\d+(?:\.\d+)?)%", state)
+                if matched:
+                    bar_width = max(10, min(40, width - 2))
+                    rows.append(themes.progress_bar(float(matched.group(1)) / 100.0, bar_width, current_theme(), themes.is_truecolor()))
+            return rows
         # Non-breaking spaces keep the words to click together on one row.
         whole = text.replace(VIEW_OPTIONS, VIEW_OPTIONS.replace(" ", "\xa0"))
         parts = [part.replace("\xa0", " ") for part in wrap(whole, max(24, width))]
         if start < len(parts[0]):
-            parts = [parts[0][:start] + paint(parts[0][start:], color), *(paint(part, color) for part in parts[1:])]
+            parts = [parts[0][:start] + paint(parts[0][start:], color, bg=bg), *(paint(part, color, bg=bg) for part in parts[1:])]
         else:
-            parts = [parts[0], *(paint(part, color) for part in parts[1:])]
+            parts = [parts[0], *(paint(part, color, bg=bg) for part in parts[1:])]
         return [underline(part, VIEW_OPTIONS) for part in parts]
 
 
@@ -3182,7 +3096,7 @@ def today_quota() -> tuple[str, str]:
     """(line, color). Amber only after half of Google's daily upload limit."""
     used = sent_last_day()
     line = f"Today: {used / 1e9:.0f} / {DAILY_LIMIT / 1e9:.0f} GB"
-    return line, ("yellow" if used > DAILY_LIMIT / 2 else "gray")
+    return line, ("attention" if used > DAILY_LIMIT / 2 else "textMuted")
 
 
 COMMANDS = (
@@ -3236,10 +3150,10 @@ def question(title: str, told: list, width: int) -> tuple:
     head = [f"\033[1m{row}\033[0m" for row in wrap(title, width)]
     height = view_size().lines
     if len(head) > max(1, height - 2):
-        head = head[:max(1, height - 3)] + ([paint("\u2026", "gray")] if height > 3 else [])
+        head = head[:max(1, height - 3)] + ([paint("\u2026", "textMuted")] if height > 3 else [])
     room = height - len(head) - 3  # the answers are always on screen
     if len(told) > room:
-        told = told[:max(0, room - 1)] + ([paint("\u2026", "gray")] if room > 0 else [])
+        told = told[:max(0, room - 1)] + ([paint("\u2026", "textMuted")] if room > 0 else [])
     lines = [*told, *([""] if told else []), *head, ANSWERS]
     return lines, len(lines)
 
@@ -3276,9 +3190,10 @@ class Browser:
         self.remove_asked = None
         self.account = account
         self.keyboard = keyboard
-        saved = load_config().get("theme")
-        self.theme = saved if saved in THEME_NAMES else "auto"
+        cfg = load_config()
+        self.theme = themes.resolve_saved(cfg.get("theme"), themes.collector_enabled(cfg))
         self.mac_theme = auto_theme()
+        self.mac_theme_checked = time.monotonic()
         self.theme_preview = ""
         self.open_saved_folder()
         self.ready = False  # True shows the upload screen: drop area and queue
@@ -3317,20 +3232,43 @@ class Browser:
         self.bar = ""  # the / search and command line, empty when it is closed
         self.new_folder = None  # a name being typed for a new Drive folder
 
+    def collector_enabled(self, config: dict | None = None) -> bool:
+        return themes.collector_enabled(load_config() if config is None else config)
+
+    def available_themes(self, config: dict | None = None) -> tuple:
+        return themes.available_ids(self.collector_enabled(config))
+
+    def refresh_mac_theme(self, force: bool = False) -> None:
+        if (self.theme_preview or self.theme) != "auto":
+            return
+        now = time.monotonic()
+        if not force and now - self.mac_theme_checked < 2.0:
+            return
+        self.mac_theme = auto_theme()
+        self.mac_theme_checked = now
+
+    def current_theme(self) -> themes.ThemeTokens:
+        return themes.THEMES.get(self.shown_theme(), themes.THEMES["midnight"])
+
     def header_lines(self) -> list:
         """The title, theme, account and tabs, including on a question."""
         width, _height = view_size()
         width = max(0, width - 1)
-        title, shade = clip("DRIVE TUNNEL", width), "1;34" if self.shown_theme().startswith("cyber") else "1"  # neon, on the neon themes
+        theme = self.current_theme()
+        tc = themes.is_truecolor()
+        wordmark = "DRIVE TUNNEL"
+        title = wordmark if width >= len(wordmark) else clip(wordmark, width)
+        title_role = "primary" if (theme.neonOutline or theme.pack == "collector") else "textPrimary"
+        styled_title = paint(title, title_role, bg="surface", bold=True) if not themes.no_color() else f"\033[1m{title}\033[0m"
         self.tabs_row, tabs = 2, self.tab_bar()
         if margins()[0]:  # one row for all of it, when it fits
-            tabs = self.tab_bar(title + "   ", f"\033[{shade}m{title}\033[0m   ")
+            tabs = self.tab_bar(title + "   ", styled_title + paint("   ", "textPrimary", bg="surface"))
             who = printable(self.account) if self.uploads_open else "Not signed in"
             if self.tab_spans[-1][1] + 2 + len("[Theme]") + 2 + columns(who) <= width:
                 self.tabs_row, title = 1, SGR.sub("", tabs)
             else:
                 tabs = self.tab_bar()
-        button = "[Theme]" if width > len(title) + len("[Theme]") else ""
+        button = "[Theme]" if width >= len(title) + 1 + len("[Theme]") else ""
         email = self.account if self.uploads_open and self.account and "@" in self.account else ""
         who = printable(email or ("Not signed in" if not self.uploads_open else self.account))
         space = min(2, max(0, width - len(title) - len(button)))
@@ -3348,32 +3286,48 @@ class Browser:
         start = columns(title) + columns(news) + len(gap) + 1
         self.theme_span = (start, start + len(button.rstrip()) - 1) if button else ()
         self.account_span = (start + len(button), width) if email and who else ()
-        theme = f"\033[7;34m{button.rstrip()}\033[0m{button[len(button.rstrip()):]}" if button else ""
-        account = paint(underline(who, who), "blue") if email else f"\033[1m{who}\033[0m"
-        right = f"{paint(news, 'yellow')}{gap}{theme}{account}"
+        theme_btn = (themes.theme_button(theme, tc, active=self.picking)
+                     + paint(button[len(button.rstrip()):], "textPrimary", bg="surface")) if button else ""
+        if email:
+            account = paint(underline(who, who), "textSecondary", bg="surface") if not themes.no_color() else underline(who, who)
+        else:
+            account = paint(who, "textSecondary", bg="surface", bold=True) if not themes.no_color() else f"\033[1m{who}\033[0m"
+        news_part = paint(news, "attention", bg="surface") if news else ""
+        gap_part = paint(gap, "textPrimary", bg="surface") if gap else ""
+        right = f"{news_part}{gap_part}{theme_btn}{account}"
         if self.tabs_row == 1:
             return [Chrome(tabs + right), Rule()]
-        return [Chrome(f"\033[{shade}m{title}\033[0m{right}"), Chrome(tabs)]
+        return [Chrome(f"{styled_title}{right}"), Chrome(tabs)]
 
     def shown_theme(self) -> str:
         theme = self.theme_preview or self.theme
-        return self.mac_theme if theme == "auto" else theme
+        if theme == "auto":
+            self.refresh_mac_theme()
+            return self.mac_theme
+        return theme
 
     def apply_theme(self, name: str) -> bool:
         try:
             with STATE_LOCK:
                 save_json(CONFIG_PATH, {**load_config(), "theme": name})
         except (OSError, ValueError, TypeError, SystemExit):
-            self.note = Toned("Couldn't save the theme on this Mac.", "red")
+            self.note = Toned("Couldn't save the theme on this Mac.", "error")
             return False
         self.theme = name
+        if name == "auto":
+            self.refresh_mac_theme(force=True)
         return True
 
     def theme_menu(self) -> None:
         """Preview with the arrows. Only choosing a row writes the setting."""
-        index, problem = THEME_NAMES.index(self.theme), ""
+        collector = self.collector_enabled()
+        entries = list(themes.CORE_PICKER) + (list(themes.COLLECTOR_PICKER) if collector else [])
+        keys = [key for key, _name, _desc in entries]
+        index = keys.index(self.theme) if self.theme in keys else 0
+        problem = ""
         instructions = "Click an option or press 1-5. Changes apply immediately and stay saved on this Mac."
         self.picking = True
+        self.refresh_mac_theme(force=True)
         try:
             while True:
                 width, height = view_size()
@@ -3381,29 +3335,53 @@ class Browser:
                 roomy = height >= 16 and width >= 72
                 space = [""] if roomy else []
                 title, hint = clip("Choose a theme", width), "Opened via [Theme] or /themes"
-                hint = paint(hint.rjust(width - columns(title)), "gray") if roomy else ""
+                hint = paint(hint.rjust(width - columns(title)), "textMuted") if roomy else ""
                 lines = [*self.header_lines(), *space, f"\033[1m{title}\033[0m{hint}", *space]
-                room = max(1, height - len(lines) - bool(problem and height > 4))
-                start = max(0, min(index - room + 1, len(THEMES) - room))
+                footer_reserve = (4 + bool(problem)) if roomy else bool(problem and height > 4)
+                room = max(1, height - len(lines) - footer_reserve)
+                display = [(n, entries[n]) for n in range(len(themes.CORE_PICKER))]
+                if collector:
+                    display.append((None, "COLLECTOR"))
+                    display.extend((n, entries[n]) for n in range(len(themes.CORE_PICKER), len(entries)))
+                selected_pos = next(pos for pos, (num, _item) in enumerate(display) if num == index)
+                # Leave room for optional spacer lines only when all core rows fit comfortably without collector group.
+                double_space = roomy and not collector and height >= 23
+                window_size = max(1, room // 2) if double_space else room
+                start = max(0, min(selected_pos - window_size + 1, len(display) - window_size))
                 choices = {}
-                for number, (key, name, description) in enumerate(THEMES[start:start + room], start):
-                    active = "   Active" if key == self.theme else ""
-                    label = f"{number + 1}  {name}"
-                    label = clip(label, max(1, width - len(active)))
+                for num, entry in display[start:start + window_size]:
+                    if num is None:
+                        lines.append(paint(f" {entry}", "textMuted", bold=True))
+                        continue
+                    key, name, description = entry
+                    is_selected = (index == num)
+                    row_bg = "surfaceHover" if is_selected else "bg"
+                    is_active = (key == self.theme)
+                    active_text = "   Active" if is_active else ""
+                    num_label = str(num + 1) if num < 5 else " "
                     if roomy:  # names, descriptions and the mark in columns
-                        number_ = str(number + 1)
-                        shown = f" {number_ if index == number else paint(number_, 'gray')}  \033[1m{name:<23}\033[22m{paint(description, 'gray')}"
-                        pill = badge("Active", "green") if active else ""
-                        label = shown + (" " * (width - 9 - columns(SGR.sub("", shown))) + pill if pill else "")
+                        num_part = paint(num_label, "textPrimary" if is_selected else "textMuted", bg=row_bg)
+                        name_part = paint(f"{name:<23}", "textPrimary", bg=row_bg, bold=True)
+                        desc_part = paint(description, "textSecondary", bg=row_bg)
+                        shown = f" {num_part}  {name_part}{desc_part}"
+                        pill = paint(" Active ", "verified", bg=row_bg, bold=True) if is_active else ""
+                        pad_cols = max(1, width - 9 - columns(SGR.sub("", shown)))
+                        label = shown + (" " * pad_cols + pill if pill else "")
                     else:
-                        extra = clip(f"  {description}", max(0, width - len(label) - len(active)))
-                        label = clip(label + extra.rstrip() + active, width)
+                        prefix = f"{num_label}  {name}" if num < 5 else f"   {name}"
+                        prefix = clip(prefix, max(1, width - len(active_text)))
+                        extra = clip(f"  {description}", max(0, width - len(prefix) - len(active_text)))
+                        plain_label = clip(prefix + extra.rstrip(), max(1, width - len(active_text)))
+                        pill = paint(active_text, "verified", bg=row_bg, bold=True) if is_active else ""
+                        label = plain_label + pill
                     if len(lines) < height:
-                        choices[len(lines) + 1] = number
-                    lines.append(Selected(f"\033[7m{label}\033[0m") if index == number else label)
-                    if roomy and height >= 23:
+                        choices[len(lines) + 1] = num
+                    lines.append(Selected(label) if is_selected else label)
+                    if double_space:
                         lines.append("")
-                lines += (space if lines[-1] else []) + ([*painted(problem, width)] if problem else [paint(row, "gray") for row in wrap(instructions, width)])
+                lines += (space if lines[-1] else []) + (
+                    [*painted(problem, width)] if problem else [paint(row, "textMuted") for row in wrap(instructions, width)]
+                )
                 if roomy:
                     lines += ["", *legend([("1-5", "Select theme"), ("\u2191\u2193", "Preview"), ("Enter", "Apply"), ("Esc", "Back")], width)]
                 screen(lines)
@@ -3415,14 +3393,14 @@ class Browser:
                     if value in ("ESC", "QUIT"):
                         return
                     if value in ("UP", "DOWN"):
-                        index = max(0, min(len(THEMES) - 1, index + (1 if value == "DOWN" else -1)))
-                        self.theme_preview = THEME_NAMES[index]
+                        index = max(0, min(len(entries) - 1, index + (1 if value == "DOWN" else -1)))
+                        self.theme_preview = keys[index]
                         continue
                     choice = index if value in ("\r", "\n") else int(value) - 1 if value in ("1", "2", "3", "4", "5") else None
                 else:
                     continue
                 if choice is not None:
-                    if self.apply_theme(THEME_NAMES[choice]):
+                    if self.apply_theme(keys[choice]):
                         return
                     problem = self.note
         finally:
@@ -3469,19 +3447,19 @@ class Browser:
         self.cache, self.search, self.index, self.chosen, self.drawn = {}, "", 0, 0, ()
         self.account, self.uploads_open, self.organizing = account, True, False
         self.setup = not load_config().get("destination")
-        self.note = Toned("\u2713 Signed in.", "green")
+        self.note = Toned("\u2713 Signed in.", "verified")
 
     def location(self) -> str:
         return printable(" / ".join(part["name"] for part in self.stack)) or "Drives"
 
     def drive_label(self, text: str) -> str:
-        color = "teal" if self.stack and self.stack[0]["id"] == MY_DRIVE["id"] else "blue"
-        return paint(f"\033[1m{text}\033[22m", color)
+        color = "personal" if self.stack and self.stack[0]["id"] == MY_DRIVE["id"] else "primary"
+        return paint(text, color, bold=True) if not themes.no_color() else f"\033[1m{text}\033[22m"
 
     def rows(self) -> list:
         key = self.stack[-1]["id"] if self.stack else ""
         if key not in self.cache:
-            screen([self.location(), "", paint("Loading...", "blue")])
+            screen([*self.header_lines(), "", self.location(), "", paint("Loading...", "primary")])
             if not key:
                 self.cache[key] = [dict(item, mimeType=FOLDER_MIME) for item in places(self.auth)]
             else:
@@ -3520,8 +3498,8 @@ class Browser:
             count = len(self.uploads.listed())
             review = sum(needs_choice(item) for item in self.uploads.items)
             failed = sum(item["status"] == "failed" for item in self.uploads.items) - review
-        extra, color = ((f"{failed} failed", "red") if failed else
-                        (f"{review} to review", "yellow") if review else ("", ""))
+        extra, color = ((f"{failed} failed", "error") if failed else
+                        (f"{review} to review", "attention") if review else ("", ""))
         queue_name = f"UPLOADS ({count}, {extra})" if extra else f"UPLOADS ({count})"
         specs = [
             ("organize", "ORGANIZE", self.organizing),  # in the order the work is done
@@ -3529,7 +3507,7 @@ class Browser:
             ("queue", queue_name, self.ready),
         ]
         width = view_size().columns - 1
-        rendered = rendered or paint(clip(visible, width), "gray")
+        rendered = rendered or paint(clip(visible, width), "textMuted", bg="surface")
         self.tab_spans = []
         for key, name, here in specs:
             here = here and not self.picking
@@ -3538,14 +3516,19 @@ class Browser:
             if not label:
                 break
             visible += gap
-            rendered += gap
+            rendered += paint(gap, "textSecondary", bg="surface") if gap else ""
             start = len(visible) + 1
             visible += label
             self.tab_spans.append((start, len(visible), key))
-            shown = label
-            if key == "queue" and extra and not here:
-                shown = label.replace(extra, paint(extra, color))
-            rendered += f"\033[1;7;34m{label}\033[0m" if here else f"\033[2m{shown}\033[0m"
+            if here:
+                rendered += paint(label, "primary", bg="primaryBg", bold=True) if not themes.no_color() else f"\033[1;7m{label}\033[0m"
+            elif key == "queue" and extra and extra in label and not themes.no_color():
+                before, after = label.split(extra, 1)
+                rendered += (paint(before, "textSecondary", bg="surface")
+                             + paint(extra, color, bg="surface")
+                             + paint(after, "textSecondary", bg="surface"))
+            else:
+                rendered += paint(label, "textSecondary", bg="surface") if not themes.no_color() else label
         return rendered
 
     def find_drawn(self, items: list) -> bool:
@@ -3580,8 +3563,8 @@ class Browser:
         below = [""]
         # A failed row says all of it already.
         detail = Toned(chosen["detail"], uploads.color_of(chosen)) if chosen and chosen["status"] != "failed" else ""
-        for message in (Toned(uploads.trouble, "red"), Toned(uploads.holding, "yellow"), detail,
-                        Toned(uploads.shared.trouble, "gray"), self.note):
+        for message in (Toned(uploads.trouble, "error"), Toned(uploads.holding, "attention"), detail,
+                        Toned(uploads.shared.trouble, "textMuted"), self.note):
             if message:
                 below += painted(message, width - 1)
         said = below[1:2]
@@ -3589,7 +3572,7 @@ class Browser:
             below.append(f"Selected item goes to: {printable(chosen['location'])}"[:width])
         one = "resume" if chosen.get("status") == "paused" else "pause"
         remove = "cancel" if chosen.get("status") == "waiting" else "remove from list"
-        below += painted(Toned("Removing or clearing items only updates this list. Your files are never deleted.", "gray"), width - 1)
+        below += painted(Toned("Removing or clearing items only updates this list. Your files are never deleted.", "textMuted"), width - 1)
         below += legend(
             [("Space", one), ("Enter", "fix/retry"), ("O", "add files"), ("X", remove),
              ("/", "search"), ("Q", "quit")],
@@ -3605,13 +3588,13 @@ class Browser:
         if self.stack:
             lines += ["Files will upload to:", f"  {self.drive_label(self.location())}"]
             prompt = clip("  DRAG FILES OR FOLDERS HERE, OR PRESS O TO BROWSE  ", width)
-            lines += [f"\033[1;7;36m{prompt}\033[0m"]
+            lines += [paint(prompt, "personal", bg="personalBg", bold=True) if not themes.no_color() else f"\033[1;7m{prompt}\033[0m"]
             if not self.welcome:
-                lines.append(paint("You'll confirm before anything uploads.", "gray"))
+                lines.append(paint("You'll confirm before anything uploads.", "textMuted"))
         else:
             lines.append("To add files, press Esc and open a drive.")
         if vscode:
-            lines.append(paint("Dragging from VS Code? Hold Shift when you drop. For several items, press O instead."[:width], "gray"))
+            lines.append(paint("Dragging from VS Code? Hold Shift when you drop. For several items, press O instead."[:width], "textMuted"))
         lines += [*typed, ""]
         lines += self.bar_lines(width, height)
         if height - len(lines) - 1 - len(below) < min(len(items), 8):
@@ -3626,12 +3609,18 @@ class Browser:
         first, last = (shown[0][0] + 1, shown[-1][0] + 1) if shown else (0, 0)
         if last - first + 1 < len(items):
             quota = f"{first}-{last} of {len(items)}.  {quota}"
-        lines.append(paint(quota[:width], quota_color) + paint("   Reorder: Shift+\u2191\u2193 or [ ]", "gray"))
+        lines.append(paint(quota[:width], quota_color) + paint("   Reorder: Shift+\u2191\u2193 or [ ]", "textMuted"))
         for number, label in shown:
-            self.clicks[len(lines) + 1] = ("ask" if needs_choice(items[number]) else "select", items[number])
-            lines.append(Selected(f" \033[7m {label} \033[0m") if number == self.chosen else f"  {label}")
+            item = items[number]
+            self.clicks[len(lines) + 1] = ("ask" if needs_choice(item) else "select", item)
+            if number == self.chosen:
+                lines.append(Selected(f"  {label}"))
+            elif needs_choice(item):
+                lines.append(Attention(f"  {label}"))
+            else:
+                lines.append(f"  {label}")
         if not items:
-            lines.append(paint("  No uploads yet.", "gray"))
+            lines.append(paint("  No uploads yet.", "textMuted"))
         screen(lines + below)
 
     def queue_rows(self, items: list, width: int, room: int) -> list:
@@ -3640,7 +3629,9 @@ class Browser:
             return []
 
         def rows(number: int) -> list:
-            return [(number, label) for label in self.uploads.rows_for(items[number], width - 4)]
+            item = items[number]
+            row_bg = "surfaceHover" if number == self.chosen else ("attentionBg" if needs_choice(item) else "bg")
+            return [(number, label) for label in self.uploads.rows_for(item, width - 4, bg=row_bg)]
 
         shown = rows(self.chosen)[:room]
         before, after = self.chosen - 1, self.chosen + 1
@@ -3659,7 +3650,7 @@ class Browser:
         lines = head + [""]
         if self.bar and (self.sorted or self.plan is not None):
             self.plan_shown = False  # Y answers it again once it is back on screen
-            screen([*lines, *self.bar_lines(width, 99), "", paint("Enter run   Esc back to the preview", "gray")])
+            screen([*lines, *self.bar_lines(width, 99), "", paint("Enter run   Esc back to the preview", "textMuted")])
             return
         if self.sorted:
             self.draw_sorted(lines, width, height)
@@ -3674,15 +3665,15 @@ class Browser:
             self.draw_places(lines, width, height)
             return
         self.clicks[len(lines) + 1] = ("organize", ("back",))
-        lines.append(paint("\u2190 Choose another folder (Esc)", "gray"))
+        lines.append(paint("\u2190 Choose another folder (Esc)", "textMuted"))
         lines.append("")
         changes = [item for item in (self.plan or {}).get("changes", []) if item["action"] in {"rename", "needs-decision"}]
         if self.result:
             shown = max(1, height - len(lines) - 9)
-            lines.append(paint(clip(printable(self.result[0]), width), "green"))
+            lines.append(paint(clip(printable(self.result[0]), width), "verified"))
             lines.extend(clip(printable(f"  {line}"), width) for line in self.result[1 : shown + 1])
             if len(self.result) > shown + 1:
-                lines.append(paint(f"  and {len(self.result) - shown - 1} more", "gray"))
+                lines.append(paint(f"  and {len(self.result) - shown - 1} more", "textMuted"))
             lines.append("")
         if self.disk and self.plan is not None:
             ready = [item for item in changes if item["action"] == "rename"]
@@ -3694,7 +3685,7 @@ class Browser:
                 head_line = f"Nothing to rename in {name}." + (" Left as they are:" if changes else "")
             lines += wrap(printable(head_line), width - 1)
             if self.plan.get("inside_event") and not self.only:
-                lines.append(paint(clip(printable(f"To rename {name} itself, organize the folder it is in."), width), "gray"))
+                lines.append(paint(clip(printable(f"To rename {name} itself, organize the folder it is in."), width), "textMuted"))
             room = max(3, height - len(lines) - 11)
             start = max(0, min(self.plan_index, len(changes) - 1))
             self.plan_index = start
@@ -3707,7 +3698,7 @@ class Browser:
                     if columns(text[0]) > width:  # never cut off the name about to be approved
                         text = [f"  {verb}  {row}" for row in wrap(old, width - 10)]
                         text += [f"      ->  {row}" for row in wrap(new, width - 10)]
-                    text += [paint(clip(printable(f"          Spelling: {wrong} becomes {right}"), width), "yellow")
+                    text += [paint(clip(printable(f"          Spelling: {wrong} becomes {right}"), width), "attention")
                              for wrong, right in item.get("spelling", [])]
                 else:
                     text = [clip(printable(f"  skip    {item['path']}"), width)]
@@ -3812,12 +3803,12 @@ class Browser:
         self.listed = (list(self.trail), rows)
         if self.trail:
             self.measure_folders([path for label, path, _plan_it in rows if label.endswith("/")])
-        lines.append(paint(f"\033[1m{clip(printable(' / '.join(path.name for path in self.trail)), width)}\033[22m", "blue")
+        lines.append(paint(clip(printable(" / ".join(path.name for path in self.trail)), width), "primary", bold=True)
                      if self.trail else "\033[1mWhich folder do you want to sort?\033[0m")
         lines += self.bar_lines(width, height)
         below = []
         if self.result:
-            below = ["", paint(clip(printable(self.result[0]), width), "green" if self.result[0].startswith("Done") else "yellow")]
+            below = ["", paint(clip(printable(self.result[0]), width), "verified" if self.result[0].startswith("Done") else "attention")]
             below += [clip(printable(f"  {line}"), width) for line in self.result[1:4]]
         if self.typed:
             below.append(printable(f"Received: {self.typed}")[:width])
@@ -3831,11 +3822,11 @@ class Browser:
             if plan_it or not self.trail or label.endswith("/") or chosen.is_dir():
                 keys.append(("S", "sort"))
             if not plan_it and chosen.is_file():
-                below.append(paint("Press C to compress or U to upload.", "gray"))
+                below.append(paint("Press C to compress or U to upload.", "textMuted"))
             if (plan_it or chosen.is_dir()) and arrange.find(chosen)[1]:
                 keys.append(("Z", "put back"))
         if not self.trail:
-            below.append(paint("Using Drive Tunnel AI. Drag a naming rules file here anytime to customize.", "gray"))
+            below.append(paint("Using Drive Tunnel AI. Drag a naming rules file here anytime to customize.", "textMuted"))
         below += legend([*keys, ("U", "upload"), ("C", "compress"), ("O", "Finder"),
                          ("/", "search"), ("Q", "quit")], width)
         room = max(3, height - len(lines) - len(below))
@@ -3843,17 +3834,19 @@ class Browser:
         most = max((columns(printable(label)) for label, _path, plan_it in rows if not plan_it), default=0)
         name_width = max(1, min(most, width - 16))  # sizes line up beside the names
         for index, (label, path, plan_it) in enumerate(rows[start : start + room], start=start):
+            is_selected = (index == self.cursor)
+            row_bg = "surfaceHover" if is_selected else "bg"
             text = clip(printable(label), max(1, width - 4))
             if self.trail and not plan_it:
                 text = clip(text, name_width)
-                text += " " * (name_width - columns(text)) + "  " + paint(f"{self.size_label(path, label.endswith('/')):>9}", "gray")
+                is_folder = label.endswith("/")
+                name_shown = text if (is_folder or is_selected or themes.no_color()) else paint(text, "textSecondary", bg=row_bg)
+                size_shown = paint(f"{self.size_label(path, is_folder):>9}", "textSecondary", bg=row_bg)
+                text = name_shown + " " * (name_width - columns(text)) + "  " + size_shown
             elif plan_it:
-                text = paint(text, "ai")
+                text = paint(text, "ai", bg=row_bg)
             self.clicks[len(lines) + 1] = ("organize", ("place", index))
-            if index == self.cursor:
-                lines.append(Selected(f" \033[7m {text} \033[0m"))
-            else:
-                lines.append(f"  {text}" if plan_it or not self.trail or label.endswith("/") else f"  \033[2m{text}\033[0m")
+            lines.append(Selected(f"  {text}") if is_selected else f"  {text}")
         screen(lines + below)
 
     def compress_highlighted(self) -> None:
@@ -3901,7 +3894,7 @@ class Browser:
 
     def working(self, text: str) -> None:
         """Say what is happening before something that takes a while."""
-        screen([*self.header_lines(), "", paint(text, "blue")])
+        screen([*self.header_lines(), "", paint(text, "primary")])
 
     def organize_highlighted(self) -> None:
         """S on the folder list: this folder, its own name included, and everything below it."""
@@ -3941,7 +3934,7 @@ class Browser:
         while worker.is_alive():
             seconds = int(time.time() - started)
             screen([*self.header_lines(), "", paint(printable(state["text"]), "ai"),
-                    f"{seconds} seconds" if seconds > 2 else "", "", paint("Esc stop", "gray")])
+                    f"{seconds} seconds" if seconds > 2 else "", "", paint("Esc stop", "textMuted")])
             if self.keyboard.idle(0.2):
                 continue
             kind, value = self.keyboard.next()
@@ -4121,7 +4114,7 @@ class Browser:
                 return
             try:
                 if self.ergo_ready(again=True):
-                    self.note = Toned("The key is saved. Press A to sort with AI.", "green")
+                    self.note = Toned("The key is saved. Press A to sort with AI.", "verified")
             except tidy.Trouble as again:
                 self.note = f"{again} Copy it again, then press A."
             return
@@ -4141,31 +4134,31 @@ class Browser:
         now, seen = self.sorted, self.sorted["seen"]
         name, moves = printable(now["root"].name), len(now["moves"]) + bool(now.get("name"))
         self.clicks[len(lines) + 1] = ("organize", ("back",))
-        lines.append(paint("\u2190 Choose another folder (Esc)", "gray"))
+        lines.append(paint("\u2190 Choose another folder (Esc)", "textMuted"))
         if now["done"]:
-            lines.append(paint(clip(f"Done. Moved {plural(now['done'], 'item')} in {name}. Press Z to put them back.", width), "green"))
+            lines.append(paint(clip(f"Done. Moved {plural(now['done'], 'item')} in {name}. Press Z to put them back.", width), "verified"))
         elif moves:
             lines.append(clip(f"A clearer layout for {name}.", width))
         else:
             lines.append(clip(f"{name} is fine as it is. Nothing needs to move.", width))
-        lines.append(paint(f"\033[1m{'BEFORE' if self.sorted_before else 'AFTER'}\033[22m", "ai"))
+        lines.append(badge("BEFORE" if self.sorted_before else "AFTER", "ai", bold=True))
         side = "before" if self.sorted_before else "after"
         if now.get("fitted", ("", 0))[:2] != (side, width):
             now["fitted"] = (side, width, [row for line in seen[side] for row in whole_line(line, width)])
         body = list(now["fitted"][2])
         if seen["notes"]:
             body += ["", "\033[1mNotes\033[0m"]
-            body += [paint(row, "gray") for line in seen["notes"] for row in wrap(f"  {printable(line)}", width)]
+            body += [paint(row, "textMuted") for line in seen["notes"] for row in wrap(f"  {printable(line)}", width)]
         below, answers = [""], 0
         if self.note:
             below += painted(self.note, width)
         if moves and not now["done"]:  # after everything there is to read
             if tidy.edit_projects(now["result"]):  # said first: a shortcut elsewhere does not protect a project
-                below += [paint(row, "yellow") for row in wrap(
+                below += [paint(row, "attention") for row in wrap(
                     "There are edit projects here. If footage they use moves, they may ask you to find it again.", width)]
             elif now["result"].get("shortcuts"):
-                below.append(paint("Old folder links will keep working.", "green"))
-            below.append(paint("Nothing has moved yet.", "yellow"))
+                below.append(paint("Old folder links will keep working.", "verified"))
+            below.append(paint("Nothing has moved yet.", "attention"))
             below += [f"\033[1m{row}\033[0m" for row in wrap(f"Sort it this way? {plural(moves, 'item')} will move. You can put them back.", width)]
             answers = len(below)
             below += [ANSWERS, ""]
@@ -4314,7 +4307,7 @@ class Browser:
                 self.trail = [old if path == root else path for path in self.trail]
             self.sorted, self.sizes = {}, {}
             self.disk, self.plan, self.only = None, None, ()  # a rename plan made before this is out of date
-            self.note = arrange.blocked_message(blocked) if blocked else Toned("Done. Everything is back where it was.", "green")
+            self.note = arrange.blocked_message(blocked) if blocked else Toned("Done. Everything is back where it was.", "verified")
         except (SystemExit, OSError) as exc:
             self.note = str(exc)
         finally:
@@ -4384,10 +4377,10 @@ class Browser:
             self.note = str(exc)[:180]
             return
         if not rules.get("events"):
-            self.note = Toned("That isn't a naming rules file: it has no list of events.", "red")
+            self.note = Toned("That isn't a naming rules file: it has no list of events.", "error")
             return
         save_organize_rules(rules)
-        self.note = Toned("\u2713 Naming rules added", "green")
+        self.note = Toned("\u2713 Naming rules added", "verified")
         if self.disk:
             self.use_disk(self.disk, only=Path(self.disk) / self.only[0] if self.only else None)
 
@@ -4437,24 +4430,24 @@ class Browser:
         set_sharing(yes)
         self.uploads.shared.started = time.monotonic()  # the wait for the others' counts starts now
         self.uploads.shared.wake.set()
-        self.note = (Toned("\u2713 On for this Mac. On your other Macs, type /account.", "green") if yes else
-                     Toned("OK, your uploads list stays on this Mac only.", "gray"))
+        self.note = (Toned("\u2713 On for this Mac. On your other Macs, type /account.", "verified") if yes else
+                     Toned("OK, your uploads list stays on this Mac only.", "textMuted"))
 
     def stop_sharing(self) -> None:
         set_sharing(False)
         delete = self.yes_no("Off for this Mac. Delete its saved file too?", (
             "The file in your Google Drive holds this Mac's uploads list. Deleting it moves it to your Drive trash. "
             "Your uploaded files stay where they are.",))
-        self.note = Toned("Off for this Mac. The saved file is still in your Google Drive.", "green")
+        self.note = Toned("Off for this Mac. The saved file is still in your Google Drive.", "verified")
         if delete:
             try:
                 moved, older = self.uploads.shared.discard()
                 text = "The saved file is in your Google Drive trash." if moved else "There was no saved file to delete."
                 if older:
                     text += ' An older one is still there. To find it, search your Drive for "Drive Tunnel uploads".'
-                self.note = Toned(f"Off for this Mac. {text}", "green")
+                self.note = Toned(f"Off for this Mac. {text}", "verified")
             except (SystemExit, OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError):
-                self.note = Toned('Off for this Mac, but the file couldn\'t be deleted. Look for "Drive Tunnel uploads" in your Google Drive.', "red")
+                self.note = Toned('Off for this Mac, but the file couldn\'t be deleted. Look for "Drive Tunnel uploads" in your Google Drive.', "error")
 
     def yes_no(self, title: str, more: tuple = (), whole: bool = False) -> bool:
         return self.choose(title, more, whole)[0] == "y"
@@ -4656,10 +4649,11 @@ class Browser:
                 left = time_left((time.time() - started) * (1 - share) / share) if share > 0.01 else ""
                 verb = "Zipping" if phase == "Zipping" else "Checking every byte of"
                 screen([*self.header_lines(), "",
-                        paint(printable(f"{verb} {folder.name} ({which})"), "blue"),
-                        f"{share:.0%}  {human(done)} of {human(total)}  {left}", "",
-                        paint("Press Esc again to stop. The unfinished zip will be removed.", "yellow") if asked
-                        else paint("Esc stop", "gray")])
+                        paint(printable(f"{verb} {folder.name} ({which})"), "primary"),
+                        f"{share:.0%}  {human(done)} of {human(total)}  {left}",
+                        themes.progress_bar(share, max(10, min(40, view_size().columns - 4)), self.current_theme(), themes.is_truecolor()), "",
+                        paint("Press Esc again to stop. The unfinished zip will be removed.", "attention") if asked
+                        else paint("Esc stop", "textMuted")])
                 if self.keyboard.idle(0.3):
                     continue
                 kind, value = self.keyboard.next()
@@ -4738,7 +4732,7 @@ class Browser:
             head = head + [*(painted(self.note, width - 1) if self.note else [""]), "",
                            "\033[1mStep 3 of 3: Choose your upload folder\033[0m",
                            *wrap("Where in Google Drive should your files go? You can change this any time.", min(79, width - 1)),
-                           paint("Team projects usually belong in a Shared drive.", "gray")]
+                           paint("Team projects usually belong in a Shared drive.", "textMuted")]
             use = [("Space", "use this folder")] if self.stack else []
             back = [("\u2190", "back")] if self.stack else []
             chosen = ["", "\033[4mUse this folder\033[24m"] if self.stack else []
@@ -4759,7 +4753,7 @@ class Browser:
                         asking_rows[len(below)] = item
                     below.append(f"  {label}")
         if uploads.holding:
-            below += painted(Toned(uploads.holding, "yellow"), width - 1)
+            below += painted(Toned(uploads.holding, "attention"), width - 1)
         below.append("")
         if self.note:
             below += painted(self.note, width - 1)
@@ -4792,7 +4786,7 @@ class Browser:
         lines = head + [self.drive_label(self.location())]
         lines += bar
         if hint:
-            lines.append(paint("Team projects usually belong in a Shared drive.", "gray"))
+            lines.append(paint("Team projects usually belong in a Shared drive.", "textMuted"))
         shared_started = False
         for number, item in enumerate(rows[start : start + window], start=start):
             folder = item.get("mimeType") == FOLDER_MIME
@@ -4801,21 +4795,20 @@ class Browser:
                 label += f"  ({human(int(item['size']))})"
             mark = ""
             if not self.stack and item.get("id") == MY_DRIVE["id"]:
-                mark = "  " + badge("Personal", "teal")
+                mark = "  " + badge("Personal", "personal")
             elif not self.stack:
                 if not shared_started:
-                    lines.append(paint("Shared drives", "gray"))
+                    lines.append(paint("Shared drives", "textMuted"))
                     shared_started = True
-                mark = "  " + badge("Team", "blue")
+                mark = "  " + badge("Team", "primary")
             label = clip(label, max(1, width - 4 - (12 if mark else 0)))
-            shown = f"{label}{mark}"
+            is_selected = (number == self.index)
+            name_shown = label if (folder or is_selected or themes.no_color()) else paint(label, "textSecondary")
+            shown = f"{name_shown}{mark}"
             self.clicks[len(lines) + 1] = ("drive", number)
-            if number == self.index:
-                lines.append(Selected(f" \033[7m {shown} \033[0m"))
-            else:
-                lines.append(f"  {shown}" if folder else f"  \033[2m{shown}\033[0m")
+            lines.append(Selected(f"  {shown}") if is_selected else f"  {shown}")
         if not rows:
-            lines.append(paint("  (no matches)" if self.search else "  (this folder is empty)", "gray"))
+            lines.append(paint("  (no matches)" if self.search else "  (this folder is empty)", "textMuted"))
         for offset, item in asking_rows.items():
             self.clicks[len(lines) + offset + 1] = ("ask", item)
         if use:
@@ -4844,11 +4837,11 @@ class Browser:
         elif not self.keyboard.idle(0.05):
             return  # part of pasted text, not a key press
         elif not there and not filtered_out and value in ACTS_ON_ONE:
-            self.note = Toned("That upload was just cleared on another computer. Nothing was changed.", "yellow")
+            self.note = Toned("That upload was just cleared on another computer. Nothing was changed.", "attention")
         elif item and "computer" in item and value in ACTS_ON_ONE:
             self.note = Toned(
                 "This one is finished. Type /clear to clear finished uploads." if item["status"] == "done"
-                else f"This upload is on {item['computer']}. Open Drive Tunnel there to change it.", "yellow")
+                else f"This upload is on {item['computer']}. Open Drive Tunnel there to change it.", "attention")
         elif value == " ":
             if item:
                 uploads.toggle(item)
@@ -4876,7 +4869,7 @@ class Browser:
             if item:
                 if item is uploads.current and asked != item["id"]:
                     self.remove_asked = item["id"]
-                    self.note = Toned("This is still uploading. Press X again to stop and remove it.", "yellow")
+                    self.note = Toned("This is still uploading. Press X again to stop and remove it.", "attention")
                 else:
                     uploads.remove(item)
         elif value == "o":
@@ -4893,12 +4886,13 @@ class Browser:
 
     def pick(self) -> None:
         if not self.stack:
-            self.note = Toned("To choose files, press Esc and open a drive first.", "yellow")
+            self.note = Toned("To choose files, press Esc and open a drive first.", "attention")
             return
         if sys.platform != "darwin":
-            self.note = Toned("Browsing for files only works on a Mac. Drag your files in instead.", "yellow")
+            self.note = Toned("Browsing for files only works on a Mac. Drag your files in instead.", "attention")
             return
-        screen(["Choose your files in the Finder window that just opened.", "", paint("Your uploads will keep going.", "gray")])
+        screen([*self.header_lines(), "", "Choose your files in the Finder window that just opened.", "",
+                paint("Your uploads will keep going.", "textMuted")])
         paths = choose_in_finder()
         self.keyboard.discard_keys()
         if paths and self.confirm(paths):
@@ -4910,7 +4904,7 @@ class Browser:
         width = max(20, view_size().columns - 1)
         told, room = wrap(detail, width), max(1, view_size().lines - 8)  # the choices stay on screen
         if len(told) > room:
-            told = [*told[:room - 1], paint("\u2026", "gray")]
+            told = [*told[:room - 1], paint("\u2026", "textMuted")]
         lines = [*self.header_lines(), "", *told, "",
                  "\033[4m1  Retry\033[24m", *(["\033[4m2  Copy error\033[24m"] if shutil.which("pbcopy") else []), "", "Esc  back"]
         options = {}
@@ -4925,8 +4919,8 @@ class Browser:
             self.uploads.retry(item)
         elif value == "2" and shutil.which("pbcopy"):
             copied = subprocess.run(["pbcopy"], input=item.get("detail") or "", text=True).returncode == 0
-            self.note = (Toned("Error copied. Your files were not changed.", "green") if copied
-                         else Toned("The error couldn't be copied.", "red"))
+            self.note = (Toned("Error copied. Your files were not changed.", "verified") if copied
+                         else Toned("The error couldn't be copied.", "error"))
 
     def ask(self, item: dict) -> None:
         """A name is taken in Drive. Nothing there changes unless the person says so."""
@@ -4948,20 +4942,22 @@ class Browser:
         told += wrap(printable(f"If you keep both, yours will be saved as {copy}."), width)
         scope = wrap(f"Your choice also applies to {len(others)} more with the same problem.", width) if others else []
         head = [f"\033[1m{row}\033[0m" for row in wrap("What would you like to do?", width)]
-        room = max(1, view_size().lines - 1 - len(choices))  # every choice stays on screen
+        header = self.header_lines() if view_size().lines >= 10 else [self.header_lines()[0]]
+        room = max(1, view_size().lines - 1 - len(header) - len(choices))  # every choice stays on screen
         extra = wrap("Click an option or press its number.", width)
         if len(scope) + len(head) + len(extra) + 2 > room:
             extra = []
         if len(scope) + len(head) > room:
             scope = [clip(f"For all {len(others) + 1} like this:", width)]
-        lines = [*scope, *([""] if extra else []), *head, *extra][-room:]
-        lines = told[:room - len(lines)] + lines
+        body = [*scope, *([""] if extra else []), *head, *extra][-room:]
+        body = told[:room - len(body)] + body
+        lines = [*header, *body]
         rows, replace_row = {}, 0
         for number, (action, text) in enumerate(choices, start=1):
             rows[len(lines) + 1] = str(number)
             replace_row = len(lines) + 1 if action == "replace" else replace_row
             shown = f"\033[4m{text}\033[24m"
-            lines.append(f"{number}  {paint(shown, 'red') if action == 'replace' else shown}")
+            lines.append(f"{number}  {paint(shown, 'error') if action == 'replace' else shown}")
         while True:
             kind, value, clicked = self.answer(lines, lambda _column, row: rows.get(row, ""))
             actions = {str(number): action for number, (action, _text) in enumerate(choices, start=1)}
@@ -4985,7 +4981,8 @@ class Browser:
             kind, value = self.keyboard.next_action()
             if not isinstance(lines[0], Chrome) or not self.theme_click(kind, value):
                 break
-            lines[:2] = self.header_lines()
+            head_count = sum(1 for row in lines[:2] if isinstance(row, Chrome))
+            lines[:head_count] = self.header_lines()[:head_count]
         if kind == "click":
             column, row = (int(part) for part in value.split(";"))
             return "key", clicked_key(column, row), True
@@ -5004,7 +5001,7 @@ class Browser:
             width = max(24, view_size().columns - 1)
             lines = wrap(question, width)
             height = view_size().lines
-            head = self.header_lines() if height >= 8 else []  # the two answers must stay on screen
+            head = self.header_lines() if height >= 8 else [self.header_lines()[0]]  # keep title + [Theme] and both answers on screen
             fits = len(lines) <= height - len(head) - 3 and view_size().columns > width
             if not fits:
                 lines = wrap("Make this window larger to read the question first.", width)[:max(1, height - len(head) - 3)]
@@ -5035,7 +5032,7 @@ class Browser:
     def change_unlock_code(self) -> None:
         """Option 4. The code is not shown, and a wrong one changes nothing."""
         if not sealed.bundle():
-            self.note = Toned(f"This copy has no locked installer. Ask {contact()} for the one with your unlock code.", "yellow")
+            self.note = Toned(f"This copy has no locked installer. Ask {contact()} for the one with your unlock code.", "attention")
             return
         code = ""
         while True:
@@ -5055,7 +5052,7 @@ class Browser:
                 problem = unlock(code)
                 if not problem:
                     self.use_new_client()
-                self.note = Toned(problem, "red") if problem else Toned("This Mac is unlocked.", "green")
+                self.note = Toned(problem, "error") if problem else Toned("This Mac is unlocked.", "verified")
                 return
             if kind == "key" and value in ("\x7f", "\b") and code:
                 code = code[:-1]
@@ -5067,12 +5064,13 @@ class Browser:
         command, _space, argument = name.partition(" ")
         if command == "/themes":
             theme = argument.strip().lower()
+            allowed = self.available_themes()
             if not theme:
                 self.theme_menu()
-            elif theme in THEME_NAMES:
+            elif theme in allowed:
                 self.apply_theme(theme)
             else:
-                self.note = Toned("Choose a theme: " + ", ".join(THEME_NAMES) + ".", "yellow")
+                self.note = Toned("Choose a theme: " + ", ".join(allowed) + ".", "attention")
         elif name == "/account":
             self.account_menu()
         elif name in ("/clear", "/pause-all", "/resume-all") and not self.uploads_open:
@@ -5080,7 +5078,7 @@ class Browser:
         elif name == "/clear":
             self.following = True
             self.uploads.clear_done()
-            self.note = Toned("Finished uploads were cleared from this list. Your files were not deleted.", "green")
+            self.note = Toned("Finished uploads were cleared from this list. Your files were not deleted.", "verified")
         elif name == "/pause-all":
             self.uploads.pause_all()
         elif name == "/resume-all":
@@ -5136,10 +5134,10 @@ class Browser:
         if self.bar:
             found = [f"  {name:<12} {what}" for name, what in COMMANDS if name.startswith(self.bar)] if height >= 22 else []
             if self.bar.startswith("/themes ") and height >= 22:
-                found = ["  " + "  ".join(THEME_NAMES)]
-            return [clip(f"{self.bar}_", width - 1), *(paint(clip(row, width - 1), "gray") for row in found)]
+                found = ["  " + "  ".join(self.available_themes())]
+            return [clip(f"{self.bar}_", width - 1), *(paint(clip(row, width - 1), "textMuted") for row in found)]
         if self.search:
-            return [paint(clip(f"Showing only names with: {self.search}   Esc shows all", width - 1), "yellow")]
+            return [paint(clip(f"Showing only names with: {self.search}   Esc shows all", width - 1), "attention")]
         return []
 
     def bar_query(self) -> str:
@@ -5173,7 +5171,7 @@ class Browser:
                      "UPLOADS   Space pause   Enter fix or retry   X remove from list   [ ] reorder",
                      "Everywhere   Tab next tab   Esc back   / search or a command   Q quit", "",
                      *wrap("Commands: " + "  ".join(name for name, _what in COMMANDS), width),
-                     *wrap("/themes " + "|".join(THEME_NAMES), width), "", "Esc back"]
+                     *wrap("/themes " + "|".join(self.available_themes()), width), "", "Esc back"]
             screen(lines)
             if not self.theme_click(*self.keyboard.next_action()):
                 return
@@ -5190,10 +5188,10 @@ class Browser:
         try:
             create_folder(self.auth, self.stack[-1]["id"], name, quiet=True)
         except (SystemExit, OSError) as exc:
-            self.note = Toned(f"The folder wasn't created. {exc}", "red")
+            self.note = Toned(f"The folder wasn't created. {exc}", "error")
             return
         self.cache.pop(self.stack[-1]["id"], None)
-        self.note = Toned(f"Created folder {name}.", "green")
+        self.note = Toned(f"Created folder {name}.", "verified")
 
     def open_drive_row(self, number: int, rows: list) -> None:
         if not rows or not (0 <= number < len(rows)):
@@ -5208,7 +5206,7 @@ class Browser:
         """Switch to another account, or sign out. Anything but s or o changes nothing."""
         uploads = self.uploads
         if not uploads.shared.busy.acquire(timeout=10):  # it must not write one account's list to another
-            self.note = Toned("Still updating your uploads list. Try again in a moment.", "yellow")
+            self.note = Toned("Still updating your uploads list. Try again in a moment.", "attention")
             return
         try:
             self.change_account()
@@ -5219,14 +5217,14 @@ class Browser:
         uploads = self.uploads
         with uploads.lock:
             if uploads.current:
-                self.note = Toned("Pause your uploads first: type /pause-all.", "yellow")
+                self.note = Toned("Pause your uploads first: type /pause-all.", "attention")
                 return
             uploads.frozen = True
             unfinished = sum(item["status"] != "done" for item in uploads.items)
         try:
             lines = [*self.header_lines(), "",
                      f"Account · {self.account}", "",
-                     *painted(Toned(leaving_warning(unfinished, bool(sharing())), "yellow"),
+                     *painted(Toned(leaving_warning(unfinished, bool(sharing())), "attention"),
                               view_size().columns - 1),
                      "",
                      "\033[4m1  Switch Google account\033[24m",
@@ -5263,7 +5261,7 @@ class Browser:
                 uploads.shared.wake.set()
                 return
             if value == "2":
-                screen([*self.header_lines(), "", paint("Signing out...", "blue")])
+                screen([*self.header_lines(), "", paint("Signing out...", "primary")])
                 uploads.shared.sync(leaving=True)
                 try:
                     self.leftover = sign_out()
@@ -5280,19 +5278,19 @@ class Browser:
 
     def switch_account(self) -> None:
         if not self.auth:
-            self.note = Toned("You're not signed in. Open GOOGLE DRIVE to sign in.", "yellow")
+            self.note = Toned("You're not signed in. Open GOOGLE DRIVE to sign in.", "attention")
             return
-        screen([WAITING[0], "", paint(WAITING[1], "gray")])
+        screen([*self.header_lines(), "", WAITING[0], "", paint(WAITING[1], "textMuted")])
         self.keyboard.discard_keys()
         try:
             client = load_client()  # an unlock code may have brought another one
             token = sign_in(client, lambda: waiting_key(self.keyboard))
             if not token:
-                self.note = Toned(f"Cancelled. You're still signed in as {self.account}.", "gray")
+                self.note = Toned(f"Cancelled. You're still signed in as {self.account}.", "textMuted")
                 return
             email = account_of(token)
         except SystemExit as exc:
-            self.note = Toned(f"{exc} You're still signed in.", "red")
+            self.note = Toned(f"{exc} You're still signed in.", "error")
             return
         if email != self.account:
             self.uploads.shared.sync(leaving=True)
@@ -5300,7 +5298,7 @@ class Browser:
             keep_sign_in(token, email)
             self.auth.client, self.auth.token = client, token  # the queue uses the same sign-in
             if email == self.account:
-                self.note = Toned("You're still signed in. Nothing changed.", "green")
+                self.note = Toned("You're still signed in. Nothing changed.", "verified")
                 return
             self.uploads.clear()
         self.sending, self.stack_before = None, []  # the last account's folders are not this one's
@@ -5311,7 +5309,7 @@ class Browser:
         self.chosen, self.clicks, self.remove_asked = 0, {}, None
         self.keyboard.discard_keys()
         self.keyboard.pending = []  # a file dropped while switching must be dropped again
-        self.note = Toned("Signed in. Open a drive to get started.", "green")
+        self.note = Toned("Signed in. Open a drive to get started.", "verified")
 
     def confirm(self, paths: list) -> bool:
         """Show what will be sent, then ask. More drops add to the list."""
@@ -5328,7 +5326,7 @@ class Browser:
             if self.stack and self.stack[0]["id"] == MY_DRIVE["id"]:
                 told += wrap("New files here belong to you, not a team. Replaced files keep their owner.", width)
             if sent_last_day() + sum(size for _count, size in sizes) > DAILY_LIMIT:
-                told += painted(Toned("This goes over Google's 750 GB daily limit. Some files will have to wait.", "yellow"), width)
+                told += painted(Toned("This goes over Google's 750 GB daily limit. Some files will have to wait.", "attention"), width)
             lines.append("")
             room = max(1, min(12, window.lines - len(lines) - 9 - len(told)))
             for path, (count, size) in list(zip(paths, sizes))[:room]:
@@ -5336,7 +5334,7 @@ class Browser:
                 name = clip(printable(path.name) + ("/" if path.is_dir() else ""), max(8, width - 4 - len(about)))
                 lines.append(f"  {name}  {about}")
             if len(paths) > room:
-                lines.append(paint(f"  and {len(paths) - room} more", "gray"))
+                lines.append(paint(f"  and {len(paths) - room} more", "textMuted"))
             if told and len(lines) + 1 + len(told) <= window.lines - 7:
                 lines += ["", *told]
             if not fits:
@@ -5379,8 +5377,8 @@ class Browser:
     def enqueue(self, paths: list) -> None:
         self.use_this_folder()
         added = self.uploads.add(paths, self.stack[-1]["id"], self.location())
-        self.note = (Toned(f"Added {added} to your uploads. You can keep adding more.", "green") if added
-                     else Toned("Already in your uploads.", "gray"))
+        self.note = (Toned(f"Added {added} to your uploads. You can keep adding more.", "verified") if added
+                     else Toned("Already in your uploads.", "textMuted"))
 
     def finish_choosing(self) -> None:
         """The last step of the first start: the open folder is where uploads go."""
@@ -5472,18 +5470,18 @@ class Browser:
             paths = dropped_paths(value) if whole else dropped_paths(self.typed + value)
             if not paths and whole:
                 self.typed = ""
-                self.note = Toned(f"Can't find {value.strip()[-60:]}", "red")
+                self.note = Toned(f"Can't find {value.strip()[-60:]}", "error")
                 return True
             if not paths:
                 # Possibly only the first piece. Keep it and show it. The rest is no search.
                 self.close_bar()
                 self.typed += value
                 self.ready = bool(self.stack)
-                self.note = "" if self.stack else Toned("Open a drive first, then drag it in again.", "yellow")
+                self.note = "" if self.stack else Toned("Open a drive first, then drag it in again.", "attention")
                 return True
             self.typed, self.sending = "", None  # what is dropped now is what they mean
             if not self.stack:
-                self.note = Toned("Open a drive first, then drag it in again.", "yellow")
+                self.note = Toned("Open a drive first, then drag it in again.", "attention")
             elif self.confirm(paths):
                 self.enqueue(paths)
             return True
@@ -5495,7 +5493,7 @@ class Browser:
         )):
             if self.uploads.current and not self.quit_asked and value in ("q", "Q"):
                 self.quit_asked = True
-                self.note = Toned("Still uploading. Press Q again to quit. You can finish next time.", "yellow")
+                self.note = Toned("Still uploading. Press Q again to quit. You can finish next time.", "attention")
                 return True
             return False
         self.quit_asked = False
@@ -5607,7 +5605,7 @@ class Browser:
                 return True
         if value in ("u", "U") and not self.searching:
             if not self.stack:
-                self.note = Toned("Open a drive first.", "yellow")
+                self.note = Toned("Open a drive first.", "attention")
                 return True
             if self.sending:
                 self.send_here()  # the folder is saved only after a yes
@@ -5674,12 +5672,13 @@ class Browser:
         if paths and (finished or all(len(path.parts) > 2 for path in paths)):
             return self.handle("drop", "", rows)
         if finished:
-            self.note = Toned("Can't find that file. Press Esc, then drag it in again.", "red")
+            self.note = Toned("Can't find that file. Press Esc, then drag it in again.", "error")
         return True
 
     def run(self) -> None:
         while True:
             try:
+                self.refresh_mac_theme()
                 if self.uploads.auth and sharing() is None and not (self.typed or self.searching) and self.keyboard.idle(0):
                     with self.uploads.lock:  # asked once there is something to show, not during setup
                         first_done = any(item["status"] == "done" for item in self.uploads.items)
@@ -5703,8 +5702,8 @@ class Browser:
                 problem = scrub(str(exc))
                 if isinstance(exc, FileNotFoundError) and exc.filename:  # deleted, or its drive was unplugged
                     problem = f"Can't find {printable(Path(str(exc.filename)).name)}. Reconnect its drive, then drag it in again."
-                message = painted(Toned(problem, "red"), view_size().columns - 1)
-                screen([*message, "", paint("Press any key to try again, ← to go back, or Q to quit.", "red")])
+                message = painted(Toned(problem, "error"), view_size().columns - 1)
+                screen([*self.header_lines(), "", *message, "", paint("Press any key to try again, ← to go back, or Q to quit.", "error")])
                 _kind, value = self.keyboard.next_action()
                 if value in ("q", "Q", "QUIT"):
                     return
@@ -5726,14 +5725,24 @@ def named(name: str) -> str:
 
 def legend(keys: list, width: int) -> list:
     """The key list at the bottom, wrapped so none of it is cut off."""
+    theme, tc = current_theme(), themes.is_truecolor()
+    plain = themes.no_color()
     lines, used = [""], 0
     for key, action in keys:
-        length = columns(key) + columns(action) + 4
-        if used and used + length > width:
+        if plain:
+            item_w = columns(key) + 1 + columns(action) + 3
+        else:
+            item_w = columns(key) + 2 + columns(action) + 2
+        if used and used + item_w > width:
             lines.append("")
             used = 0
-        lines[-1] += f"\033[1m{key}\033[22m " + paint(action, "gray") + "   "
-        used += length
+        if plain:
+            lines[-1] += f"\033[1m{key}\033[22m {action}   "
+        else:
+            chip = themes.key_chip(key, theme, tc)
+            rest = paint(f"{action}  ", "textSecondary", bg="surface")
+            lines[-1] += chip + rest
+        used += item_w
     return [Keys(line) for line in lines]
 
 
@@ -5749,7 +5758,7 @@ def upload_dropped(
         )
     files = list(iter_local_files(path))
     if not files:
-        say(f"Nothing to upload in {path.name}.", "gray")
+        say(f"Nothing to upload in {path.name}.", "textMuted")
         return "skipped"
     found = [item for item in find_child(auth, parent_id, path.name) if item.get("mimeType") == FOLDER_MIME]
     if STOP.is_set():
@@ -5808,11 +5817,11 @@ def first_time() -> bool:
         if text.lower() == "skip":
             return False
         if not text:  # people press Enter before dragging: that is not a choice to skip
-            latest.say("Drag your connection file into this window first, or type skip.", "yellow")
+            latest.say("Drag your connection file into this window first, or type skip.", "attention")
         elif problem := dropped_connection(text):
-            latest.say(problem, "red")
+            latest.say(problem, "error")
         else:
-            eprint(tone("\u2713 Connection file added\n", "green"))
+            eprint(tone("\u2713 Connection file added\n", "verified"))
             return True
 
 
@@ -5829,11 +5838,11 @@ def enter_code() -> bool:
         if text.lower() == "skip":
             return False
         if not text:
-            latest.say("Enter your unlock code first, or type skip.", "yellow")
+            latest.say("Enter your unlock code first, or type skip.", "attention")
         elif problem := unlock(text) if sealed.plain_code(text) else dropped_connection(text) and WRONG_CODE:
-            latest.say(problem, "red")
+            latest.say(problem, "error")
         else:
-            eprint(tone("\u2713 This Mac is unlocked\n", "green"))
+            eprint(tone("\u2713 This Mac is unlocked\n", "verified"))
             return True
 
 
@@ -5864,7 +5873,7 @@ def sign_in_step(numbered: bool) -> str:
             return ""
         if text:  # a new connection file, when Google refuses the old one
             problem = dropped_connection(text)
-            latest.say(problem or "\u2713 Connection file added. Press Enter to sign in.", "red" if problem else "green")
+            latest.say(problem or "\u2713 Connection file added. Press Enter to sign in.", "error" if problem else "verified")
             continue
         try:
             token = sign_in_with_keys(latest)
@@ -5875,13 +5884,13 @@ def sign_in_step(numbered: bool) -> str:
         except SystemExit as exc:
             latest.clear()
             cancelled = str(exc) == CANCELLED  # the person's own choice: nothing went wrong
-            latest.say(try_again(str(exc)), "gray" if cancelled else "red")
+            latest.say(try_again(str(exc)), "textMuted" if cancelled else "error")
             continue
         latest.clear()
         if token:
-            eprint(tone(f"\u2713 Signed in as {email}", "green"))
+            eprint(tone(f"\u2713 Signed in as {email}", "verified"))
             return email
-        latest.say(try_again(CANCELLED), "gray")
+        latest.say(try_again(CANCELLED), "textMuted")
 
 
 def try_again(problem: str) -> str:
@@ -5904,14 +5913,14 @@ def sign_in_with_keys(latest: Latest):
     keyboard, saved = Keyboard(fd), termios.tcgetattr(fd)
     started, told = time.monotonic(), False
     for line in WAITING:
-        latest.say(line, "blue")
+        latest.say(line, "primary")
 
     def pressed() -> str:
         nonlocal told
         if not told and time.monotonic() - started > 30:
             told = True  # Google shows a blocked account in the browser and never tells Drive Tunnel
-            latest.say("Still signing in? Take your time.", "yellow")
-            latest.say("If Google says your account is blocked, press Enter and choose your work account.", "yellow")
+            latest.say("Still signing in? Take your time.", "attention")
+            latest.say("If Google says your account is blocked, press Enter and choose your work account.", "attention")
         return waiting_key(keyboard)
 
     try:
@@ -5971,7 +5980,7 @@ def command_start(_args, ready: bool = False) -> None:
             use_account(account)
         except SignInEnded:
             auth = None
-            eprint(tone("Google ended your last sign-in. Your uploads list is still here.\n", "yellow"))
+            eprint(tone("Google ended your last sign-in. Your uploads list is still here.\n", "attention"))
     skipped = ""
     if not auth:
         auth, account, skipped = set_up()
@@ -5994,11 +6003,11 @@ def command_start(_args, ready: bool = False) -> None:
     if os.environ.get("DRIVE_TUNNEL_APP"):  # the installed app; a git copy is updated with git
         threading.Thread(target=lambda: setattr(browser, "update", newer_version()), daemon=True).start()
     if organizing:
-        browser.note = Toned(skipped, "yellow")
+        browser.note = Toned(skipped, "attention")
     elif not load_config().get("destination"):
-        browser.setup, browser.note = True, Toned("\u2713 Signed in.", "green")
+        browser.setup, browser.note = True, Toned("\u2713 Signed in.", "verified")
     elif uploads.paused:
-        browser.note = Toned("Some uploads are paused. Press Space for one, or type /resume-all.", "yellow")
+        browser.note = Toned("Some uploads are paused. Press Space for one, or type /resume-all.", "attention")
     # own screen, bracketed paste, no cursor, clicks reported
     view_on, view_off = ("\033[?1049h\033[?2004h\033[?25l\033[?1000h\033[?1006h\033[?7l",
                          "\033[0m\033[?7h\033[?1006l\033[?1000l\033[?25h\033[?2004l\033[?1049l")
@@ -6016,7 +6025,7 @@ def command_start(_args, ready: bool = False) -> None:
             tty.setcbreak(fd)
             eprint(view_on, end="")
         if not signed_in:
-            browser.note = Toned(skipped, "yellow")
+            browser.note = Toned(skipped, "attention")
             return False
         browser.late_sign_in(signed_in, name)
         uploads.shared.thread.start()
@@ -6214,12 +6223,12 @@ def main() -> None:
         args.func(args)
     except (KeyboardInterrupt, EOFError):
         STOP.set()
-        eprint(tone("\nStopped. Run the same command again to pick up where you left off.", "yellow"))
+        eprint(tone("\nStopped. Run the same command again to pick up where you left off.", "attention"))
         raise SystemExit(1) from None
     except SystemExit as exc:
         if not isinstance(exc.code, str):
             raise
-        eprint(tone(exc.code, "red"))
+        eprint(tone(exc.code, "error"))
         raise SystemExit(1) from None
 
 
