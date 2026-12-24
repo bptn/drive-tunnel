@@ -95,6 +95,16 @@ class Preview(unittest.TestCase):
             with self.assertRaises(tidy.Trouble):
                 tidy.refuse_one_piece(root)
 
+    def test_a_linked_card_folder_still_counts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root, elsewhere = Path(folder) / "backup", Path(folder) / "elsewhere"
+            (root / "DCIM").mkdir(parents=True)
+            elsewhere.mkdir()
+            (root / "PRIVATE").symlink_to(elsewhere)
+            (root / ".broken").symlink_to(root / "nowhere")
+            with self.assertRaises(tidy.Trouble):
+                tidy.refuse_one_piece(root)
+
     def test_a_large_camera_card_is_refused_without_stating_every_child(self):
         card = self.root.parent / "100CANON"
         card.mkdir()

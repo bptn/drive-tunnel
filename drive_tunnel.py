@@ -3119,11 +3119,7 @@ class Browser:
         height = shutil.get_terminal_size().lines
         if len(lines) >= height:
             keep = max(len(head) + 2, height - 1)
-            body = lines[len(head):]
-            body_keep = keep - len(head)
-            if len(body) > body_keep:
-                body = [body[0], *body[-(body_keep - 1):]]
-            lines = head + body
+            lines = head + lines[len(head):][-(keep - len(head)):]  # the question and its answers are last
             answers = len(lines)
         return lines, answers
 
@@ -3324,6 +3320,10 @@ class Browser:
     def draw_organize(self, head: list, width: int, height: int) -> None:
         """Click a plugged-in drive, or drop one. Rename only after a click on Yes."""
         lines = head + [""]
+        if self.bar and (self.sorted or self.plan is not None):
+            self.plan_shown = False  # Y answers it again once it is back on screen
+            screen([*lines, *self.bar_lines(width, 99), "", paint("Enter run   Esc back to the preview", "gray")])
+            return
         if self.sorted:
             self.draw_sorted(lines, width, height)
             return
@@ -3655,12 +3655,14 @@ class Browser:
         """Y sends the list. Ten names or fewer are shown here. L opens a longer list, where Y and N still answer."""
         lines, private = len(result["rest"]), sum(len(item["names"]) for item in result["items"] if item["private"])
         shown = result["text"].splitlines()
-        inline = shown if lines <= 10 else []
+        title = f"Send {plural(lines, 'name')} to Drive Tunnel AI?"
+        about = ("Only file and folder names are sent, never their contents. Similar names are sent as one.",
+                 *([f"{plural(private, 'name')} that look private stay on this Mac."] if private else []))
         while True:
-            answer, event = self.choose(f"Send {plural(lines, 'name')} to Drive Tunnel AI?", (
-                "Only file and folder names are sent, never their contents. Similar names are sent as one.",
-                *([f"{plural(private, 'name')} that look private stay on this Mac."] if private else []),
-                *(["", *inline] if inline else ["Press L to read the list. Y and N work on that list too."])), whole=True)
+            more = (*about, "", *shown)
+            if lines > 10 or not self.fitted(title, more, True)[2]:
+                more = (*about, "Press L to read the list. Y and N work on that list too.")
+            answer, event = self.choose(title, more, whole=True)
             if answer:
                 return answer == "y"
             if event[1] in ("l", "L"):
@@ -3678,19 +3680,25 @@ class Browser:
             if columns_ != fitted:  # a long list takes a moment, so only when the window changes
                 rows, fitted = [row for line in text for row in whole_line(printable(line), columns_ - 1)], columns_
             top = max(0, min(top, len(rows) - page))
-            screen([*self.header_lines(), "",
+            answers, fits = 5 + min(page, len(rows) - top) + 2, height >= 8
+            if fits:
+                screen([*self.header_lines(), "",
                     "\033[1mThis is everything that would be sent\033[0m", "",
                     *rows[top:top + page], "",
                     ANSWERS, "",
                     *legend([("\u2191\u2193", "scroll"), ("Space", "next page"), ("Y", "send"), ("N", "don't send"), ("Esc", "back")], columns_ - 1)])
+            else:
+                small = [*wrap("Make this window taller to read the list first.", columns_ - 1), ANSWERS]
+                small, answers = self.with_header(small, len(small))
+                screen(small)
             kind, value = self.keyboard.next_action()
             if kind == "click":
-                answer = clicked(5 + min(page, len(rows) - top) + 2, value)
-                if answer:
+                answer = clicked(answers, value)
+                if answer == "n" or answer and fits:
                     return answer
                 continue
             if value in ("y", "Y"):
-                if self.keyboard.idle(0.1):
+                if fits and self.keyboard.idle(0.1):
                     return "y"
                 continue
             if value in ("n", "N", "ESC", "LEFT", "QUIT", "q", "Q"):
@@ -3762,9 +3770,9 @@ class Browser:
                 return
             try:
                 if self.ergo_ready(again=True):
-                    self.note = Toned("The key is saved. Press S again.", "green")
+                    self.note = Toned("The key is saved. Press A to sort with AI.", "green")
             except tidy.Trouble as again:
-                self.note = f"{again} Copy it again, then press S."
+                self.note = f"{again} Copy it again, then press A."
             return
         except tidy.Trouble as trouble:
             self.note = str(trouble)
@@ -4076,18 +4084,23 @@ class Browser:
     def yes_no(self, title: str, more: tuple = (), whole: bool = False) -> bool:
         return self.choose(title, more, whole)[0] == "y"
 
+    def fitted(self, title: str, more: tuple, whole: bool) -> tuple:
+        """(lines, the row that answers, whether what a yes agrees to is on screen)."""
+        width = max(20, min(80, shutil.get_terminal_size().columns) - 1)
+        told = [row for text in more for row in (wrap(printable(text), width) or [""])]
+        lines, answers = self.with_header(*question(printable(title), told, width))
+        asked = [f"\033[1m{row}\033[0m" for row in wrap(printable(title), width)]
+        return lines, answers, all(row in lines for row in asked + (told if whole else []))
+
     def choose(self, title: str, more: tuple = (), whole: bool = False) -> tuple:
         """("y" or "n", the event), or "" when the event answers nothing.
 
-        With whole, a yes counts only when all of the text is on screen: it says what will be sent."""
-        width = max(20, min(80, shutil.get_terminal_size().columns) - 1)
-        told = [row for text in more for row in (wrap(printable(text), width) or [""])]
-        lines, answers = question(printable(title), told, width)
-        lines, answers = self.with_header(lines, answers)
-        fits = not whole or all(row in lines for row in told)
+        A yes counts only when the whole question is on screen. With whole, so must the text above it be."""
+        lines, answers, fits = self.fitted(title, more, whole)
         if not fits:
-            lines, answers = self.with_header(*question(
-                printable(title), wrap("Make this window larger to read about this first.", width), width))
+            width = max(20, min(80, shutil.get_terminal_size().columns) - 1)
+            lines = [*wrap("Make this window larger to read the question first.", width), ANSWERS]
+            lines, answers = self.with_header(lines, len(lines))
         screen(lines)
         self.keyboard.discard_keys()
         asked = time.monotonic()
@@ -4332,7 +4345,8 @@ class Browser:
         elif kind == "decline":
             self.back()
         elif kind == "rename":
-            self.organize_apply()
+            if self.plan_shown:
+                self.organize_apply()
         elif kind == "undo":
             self.organize_undo()
 
@@ -4463,10 +4477,10 @@ class Browser:
                     self.failed_actions(item)
         elif value in ("MOVE_UP", "["):
             if item:
-                self.chosen = uploads.move(item, -1)
+                self.move_chosen(item, -1)
         elif value in ("MOVE_DOWN", "]"):
             if item:
-                self.chosen = uploads.move(item, 1)
+                self.move_chosen(item, 1)
         elif value == "r":
             if item:
                 if needs_choice(item):
@@ -4488,6 +4502,12 @@ class Browser:
             self.bar = value
             self.search = value
 
+    def move_chosen(self, item: dict, step: int) -> None:
+        """Change the order, and keep the same upload highlighted, also when a search hides some."""
+        with self.uploads.lock:
+            self.uploads.move(item, step)
+            self.chosen = next((n for n, one in enumerate(self.upload_items()) if one is item), 0)
+
     def pick(self) -> None:
         if not self.stack:
             self.note = Toned("To choose files, press Esc and open a drive first.", "yellow")
@@ -4506,7 +4526,7 @@ class Browser:
         detail = printable(item.get("detail") or "The upload failed.")
         width = max(20, shutil.get_terminal_size().columns - 1)
         lines = [*self.header_lines(), "", *wrap(detail, width), "",
-                 "\033[4m1  Retry\033[24m", "\033[4m2  Copy error\033[24m", "", "Esc  back"]
+                 "\033[4m1  Retry\033[24m", *(["\033[4m2  Copy error\033[24m"] if shutil.which("pbcopy") else []), "", "Esc  back"]
         options = {}
         for index, row in enumerate(lines, start=1):
             if row.startswith("\033[4m1"):
@@ -4517,9 +4537,10 @@ class Browser:
             lines, lambda column, row: options.get(row, "") if column < 24 else "")
         if value == "1":
             self.uploads.retry(item)
-        elif value == "2":
-            subprocess.run(["pbcopy"], input=item.get("detail") or "", text=True)
-            self.note = Toned("Error copied. Your files were not changed.", "green")
+        elif value == "2" and shutil.which("pbcopy"):
+            copied = subprocess.run(["pbcopy"], input=item.get("detail") or "", text=True).returncode == 0
+            self.note = (Toned("Error copied. Your files were not changed.", "green") if copied
+                         else Toned("The error couldn't be copied.", "red"))
 
     def ask(self, item: dict) -> None:
         """A name is taken in Drive. Nothing there changes unless the person says so."""
@@ -4646,6 +4667,8 @@ class Browser:
         """A / command. These are the actions that used to hide behind a letter."""
         if name == "/account":
             self.account_menu()
+        elif name in ("/clear", "/pause-all", "/resume-all") and not self.uploads_open:
+            self.note = "Open GOOGLE DRIVE and sign in first."
         elif name == "/clear":
             self.following = True
             self.uploads.clear_done()
@@ -4744,7 +4767,7 @@ class Browser:
         if not name or not self.stack or not self.auth:
             self.note = "Open a drive first." if not self.stack else "Type a folder name first."
             return
-        if not self.yes_no(f"Create the folder {name}?", (f"In: {self.location()}",)):
+        if not self.yes_no(f"Create the folder {name}?", (f"In: {self.location()}",), whole=True):
             self.note = "Cancelled. No folder was created."
             return
         try:
@@ -4999,11 +5022,20 @@ class Browser:
             self.note = ""
             self.click(value)
             return not self.signed_out
+        if kind in ("drop", "piece") and self.new_folder is not None and not self.organizing:
+            self.note, self.new_folder = "", self.new_folder + "".join(filter(str.isprintable, value))
+            return True
         # Typed quickly, "'s" arrives in one read like a dropped path. While searching it is one
         # only if a path follows the quote.
         if (kind == "piece" and self.searching and not self.ready and value[0] in "'\"~"
                 and not re.match(r"[/~]|[A-Za-z]:", value[1:]) and not dropped_paths(value)):
-            self.note, self.search, self.index = "", self.search + "".join(filter(str.isprintable, value)), 0
+            text = "".join(filter(str.isprintable, value))
+            self.note, self.index = "", 0
+            if self.bar:  # Enter reads the bar again
+                self.bar += text
+                self.search = self.bar_query()
+            else:
+                self.search += text
             return True
         if kind in ("drop", "piece"):
             if self.organizing:
@@ -5039,7 +5071,10 @@ class Browser:
             return False
         self.quit_asked = False
         if self.bar:
-            return self.bar_key(value)
+            going = self.bar_key(value)
+            if not self.bar and self.organizing and (self.sorted or self.plan is not None):
+                self.search = ""  # a preview has no list to search
+            return going
         if self.new_folder is not None and not self.organizing:
             return self.folder_name_key(value)
         if self.organizing:
@@ -5047,10 +5082,10 @@ class Browser:
                 return self.organize_receive("piece", value)
             if value == "\t":
                 self.show_tab("folders")
-            elif self.sorted:
-                self.sorted_key(value)
             elif value == "/" and not self.text_follows():
                 self.bar, self.search, self.searching = "/", "", True
+            elif self.sorted:
+                self.sorted_key(value)
             elif value in ("a", "A"):
                 self.sort_with_ai()
             elif value in ("u", "U"):
@@ -5076,7 +5111,8 @@ class Browser:
             elif value in ("n", "N") and self.plan is not None:
                 self.back()
             elif value in ("r", "R") and self.plan is not None:
-                self.organize_apply()
+                if self.plan_shown:
+                    self.organize_apply()
             elif value in ("z", "Z"):
                 root = self.sorted_last()
                 if root:

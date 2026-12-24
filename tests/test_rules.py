@@ -2392,8 +2392,130 @@ class OrganizeScreen(Base):
         browser.run_command("/undo")
         self.assertIn("Open ORGANIZE", browser.note)
 
+    def test_commands_leave_the_queue_alone_before_sign_in(self):
+        browser = self.browser()
+        browser.uploads.items = [self.queued(self.big, status="paused"), self.queued(self.big, id="2", status="done")]
+        for command in ("/resume-all", "/pause-all", "/clear"):
+            browser.run_command(command)
+            self.assertIn("sign in first", browser.note)
+        self.assertEqual([item["status"] for item in browser.uploads.items], ["paused", "done"])
+
+    def test_a_yes_needs_the_question_on_screen(self):
+        browser, _root, _added, frames = self.sending(*["y"] * 40)
+        for height in range(4, 24):
+            for title in ("Create the folder New?", "Create the folder " + "long name " * 30 + "?"):
+                with mock.patch.object(self.d.shutil, "get_terminal_size", return_value=os.terminal_size((80, height))):
+                    answer = browser.choose(title, ("In: My Drive",), True)[0]
+                shown = " ".join(frames[-1].split("\n"))
+                self.assertLessEqual(len(frames[-1].split("\n")), height)
+                self.assertTrue(frames[-1].endswith(self.d.ANSWERS))
+                self.assertEqual(answer == "y", "Create the folder" in shown and "In: My Drive" in shown and "\u2026" not in shown, height)
+        self.assertEqual(answer, "y")
+
+    def test_a_reordered_upload_stays_selected_in_a_search(self):
+        browser, _root, _added, _frames = self.sending()
+        browser.organizing, browser.ready, browser.following = False, True, False
+        browser.uploads.items = [self.queued(name, id=name) for name in ("clip1.mov", "other.txt", "clip2.mov")]
+        browser.search = "clip"
+        for _ in range(2):
+            browser.draw([])
+            browser.queue_key("]")
+            browser.draw([])
+            self.assertEqual(browser.drawn[1], "clip1.mov")
+        self.assertEqual([item["id"] for item in browser.uploads.items], ["other.txt", "clip2.mov", "clip1.mov"])
+
+    def test_a_pasted_folder_name_is_a_name(self):
+        browser, root, added, _frames = self.sending()
+        browser.organizing, browser.stack = False, [{"id": "t", "name": "Team"}]
+        for kind, text in (("drop", "Sample Folder"), ("piece", " 'A'"), ("drop", str(root))):
+            browser.new_folder = "" if text == "Sample Folder" else browser.new_folder
+            browser.handle(kind, text, [])
+        self.assertEqual((browser.new_folder, browser.typed, added), (f"Sample Folder 'A'{root}", "", []))
+
+    def test_a_quick_apostrophe_stays_in_the_search(self):
+        browser, _root, _added, _frames = self.sending()
+        browser.organizing, browser.stack = False, [{"id": "t", "name": "Team"}]
+        for kind, text in (("key", "/"), ("key", "w"), ("piece", "'s"), ("key", "\n")):
+            browser.handle(kind, text, [])
+        self.assertEqual((browser.search, browser.bar), ("w's", ""))
+
+    def test_the_command_bar_opens_over_a_preview(self):
+        self.rules()
+        disk, frames = self.event(), []
+        self.d.screen = lambda lines: frames.append(lines)
+        browser = self.browser()
+        browser.keyboard = mock.Mock()
+        browser.keyboard.idle.return_value = True
+        browser.trail = [disk]
+        browser.use_disk(disk, only=disk / "Northstar 2024 Baycity footage")
+        browser.draw([])
+        self.assertTrue(browser.plan_shown)
+        with mock.patch.object(browser, "organize_apply") as renamed, mock.patch.object(browser, "show_help") as helped:
+            for key in "/y":
+                browser.handle("key", key, [])
+                browser.draw([])
+            self.assertIn("/y_", "\n".join(frames[-1]))
+            for key in ("\x7f", *"help", "\n", "/", *"zzz", "\n"):
+                browser.handle("key", key, [])
+            self.assertTrue(helped.called)
+            self.assertEqual(browser.search, "")
+            browser.handle("key", "y", [])  # typed behind the bar, before the plan is back
+            browser.handle("key", "r", [])
+            self.assertFalse(renamed.called)
+            browser.draw([])
+            browser.handle("key", "y", [])
+            self.assertTrue(renamed.called)
+
+    def test_r_asks_nothing_while_the_plan_does_not_fit(self):
+        self.rules()
+        disk = self.event()
+        browser = self.browser()
+        browser.keyboard, browser.trail = mock.Mock(), [disk]
+        browser.use_disk(disk, only=disk / "Northstar 2024 Baycity footage")
+        with mock.patch.object(self.d.shutil, "get_terminal_size", return_value=os.terminal_size((80, 8))):
+            browser.draw([])
+            with mock.patch.object(browser, "organize_apply") as renamed:
+                browser.handle("key", "r", [])
+                browser.organize_click(("rename",))
+            self.assertFalse(renamed.called)
+
+    def test_copy_error_needs_a_clipboard_and_tells_the_truth(self):
+        browser, _root, _added, frames = self.sending("2", "2", "2")
+        item = self.queued(self.big, status="failed", detail="No room")
+        for there, code, note in ((None, 0, ""), ("/usr/bin/pbcopy", 1, "couldn't"), ("/usr/bin/pbcopy", 0, "Error copied")):
+            browser.note = ""
+            with mock.patch.object(self.d.shutil, "which", return_value=there), \
+                    mock.patch.object(self.d.subprocess, "run", return_value=mock.Mock(returncode=code)) as run:
+                browser.failed_actions(item)
+            self.assertEqual((run.called, "Copy error" in frames[-1]), (bool(there), bool(there)))
+            self.assertIn(note, browser.note)
+
+    def test_ten_long_names_open_as_a_list_when_they_do_not_fit(self):
+        for name, listed in (("short", False), ("long name " * 30, True)):
+            browser, frames = self.browser(), []
+            self.d.screen = lambda lines: frames.append(lines)
+            browser.keyboard = mock.Mock()
+            browser.keyboard.next_action.return_value = ("key", "n")
+            result = {"rest": [1] * 9, "items": [], "text": "\n".join([name] * 9)}
+            self.assertFalse(browser.may_send(result))
+            self.assertEqual("Press L" in "\n".join(frames[-1]), listed)
+            self.assertIn("Send 9 names", "\n".join(frames[-1]))
+
+    def test_the_sent_list_takes_no_yes_in_a_tiny_window(self):
+        for height in range(4, 14):
+            browser, frames = self.browser(), []
+            self.d.screen = lambda lines: frames.append(lines[:height])
+            browser.keyboard = mock.Mock()
+            browser.keyboard.idle.return_value = True
+            browser.keyboard.next_action.side_effect = [("key", "y"), ("key", "n")]
+            with mock.patch.object(self.d.shutil, "get_terminal_size", return_value=os.terminal_size((80, height))):
+                answer = browser.read_list(["one", "two"])
+            self.assertIn(self.d.ANSWERS, frames[-1], height)
+            self.assertEqual(answer == "y", "one" in frames[-1], height)
+
     def test_pause_all_never_resumes(self):
         browser = self.browser()
+        browser.uploads_open = True
         browser.uploads.items = [self.queued(self.big, id=str(n), status=status) for n, status in enumerate(("waiting", "paused"))]
         for _ in range(2):
             browser.run_command("/pause-all")
@@ -2401,6 +2523,7 @@ class OrganizeScreen(Base):
 
     def test_resume_all_resumes_when_only_some_are_paused(self):
         browser = self.browser()
+        browser.uploads_open = True
         browser.uploads.items = [self.queued(self.big, id=str(n), status=status) for n, status in enumerate(("waiting", "paused", "done"))]
         browser.run_command("/resume-all")
         self.assertEqual([item["status"] for item in browser.uploads.items], ["waiting", "waiting", "done"])
@@ -2627,7 +2750,7 @@ class OrganizeScreen(Base):
         self.d.subprocess = type("Fake", (), {"run": staticmethod(lambda *a, **k: type("Out", (), {"stdout": "KEY"})())})
         browser.handle("key", "a", [])
         self.assertEqual(saved, ["KEY"])
-        self.assertIn("Press S again", browser.note)
+        self.assertIn("Press A to sort with AI", browser.note)
 
     def test_a_bad_new_key_is_a_message_and_not_the_end(self):
         browser, _root, _sent, _frames, _config = self.sorting("y", "y", "y")
