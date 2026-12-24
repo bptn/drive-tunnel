@@ -113,6 +113,46 @@ class Moving(unittest.TestCase):
         self.assertEqual(arrange.undo(self.root), [])
         self.assertEqual((self.tree(), self.files()), (before, files))
 
+    def apart(self, root, to):
+        result = tidy.prepare(root)
+        for item in result["items"]:
+            item["by"], item["folder_to"] = "ergo", to
+        tidy.name_events(result["items"], root.name)
+        tidy.keep_apart(result["items"], root.name, root)
+        moves, stays = arrange.plan_moves(root, result)
+        self.assertEqual([stay for stay in stays if "same name" in stay[1]], [])
+        arrange.apply(root, moves, result["root_mark"])
+        return stays
+
+    def test_awkward_names_still_keep_apart(self):
+        long = "n" * 250
+        self.make("long/a.txt", f"{long}/a.txt", f"x/{long}/a.txt", "A/Caf\u00e9/b.txt", "B/Cafe\u0301/b.txt")
+        files = self.files()
+        self.apart(self.root, "All")
+        self.assertEqual(sorted(self.files().values()), sorted(files.values()))
+        self.assertTrue(all(path.startswith("All/") for path in self.files()))
+
+    def test_a_shortcut_in_the_way_is_stepped_around(self):
+        self.make("one/x.pdf", "two/x.pdf", "one/y.pdf", "All/z.pdf")
+        try:
+            (self.root / "All/one").symlink_to(self.root / "All")
+        except OSError:
+            self.skipTest("no shortcuts on this disk")
+        result = tidy.prepare(self.root)
+        for item in result["items"]:
+            item["by"], item["folder_to"] = "ergo", "All"
+        tidy.keep_apart(result["items"], "Work", self.root)
+        self.assertNotIn("All/one", {item["folder_to"] for item in result["items"]})
+
+    def test_clips_put_right_into_the_chosen_event_get_its_name(self):
+        name = "Northstar_2025_Baycity"
+        self.make(*(f"{name}/Card {card}/{file}" for card in "AB" for file in ("C1.MP4", "plan.pdf")))
+        root = self.root / name
+        result = tidy.prepare(root)
+        items = [{**result["items"][0], "folder": False, "why": "", "where": f"Card {card}", "names": ["C1.MP4"], "folder_to": ""} for card in "AB"]
+        tidy.keep_apart(items, name, root)
+        self.assertEqual([item["folder_to"] for item in items], [f"{name}_Video_Card_A", f"{name}_Video_Card_B"])
+
     def test_random_layouts_lose_nothing(self):
         rolls = random.Random(7)
         folders = ["", "a", "b", "a/Selects", "b/Selects", "Northstar 2025 Baycity", "Northstar 2025 Baycity/Day 1", "c/Card 1", "d/Card 1", "Photos"]
