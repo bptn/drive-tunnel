@@ -64,6 +64,16 @@ class Moving(unittest.TestCase):
         with self.assertRaises(SystemExit):
             arrange.undo(self.root)
 
+    def test_event_folders_get_their_full_name_and_go_back(self):
+        self.make("Northstar 2024 Harbor photos/NS_001.jpg", "Northstar 2024 Harbor photos/NS_002.jpg", "talk.mov")
+        before, top = self.tree(), "Northstar_2024_Harbor"
+        _count, stays = self.go(f"{top}/Day 1: 1\n{top}: 2")  # files are listed before folders
+        self.assertEqual((stays, sorted(self.files())), ([], [f"{top}/{top}_Photos/NS_001.jpg", f"{top}/{top}_Photos/NS_002.jpg",
+                                                              f"{top}/{top}_Video_Day1/talk.mov"]))
+        self.assertEqual(tidy.prepare(self.root)["rest"], [])  # in order now, so the next time nothing is sent
+        self.assertEqual(arrange.undo(self.root), [])
+        self.assertEqual(self.tree(), before)
+
     def test_nothing_is_ever_overwritten(self):
         self.make("one/plan.pdf", "one/x.mov", "two/plan.pdf", "two/y.mov", "All/x.mov")
         files = self.files()
@@ -217,11 +227,22 @@ class Moving(unittest.TestCase):
         self.assertEqual(moves, [])
         self.assertEqual(len(stays), 2)
 
+    def test_what_an_old_name_leads_to_stays(self):
+        self.make("Cottage/IMG_1.jpg", "Trip/deep/a talk.mov", "Trip/b notes.pdf", "Trip/c menu.txt")
+        os.symlink("Cottage", self.root / "old cottage")  # left by the renaming, so projects still open
+        os.symlink("Trip/deep/a talk.mov", self.root / "talk")
+        moves, stays = arrange.plan_moves(self.root, self.preview("Photos: 1-9"))
+        self.assertEqual({path for path, _why in stays}, {"Cottage", "Trip/deep"})
+        self.assertEqual({one["from"] for one in moves}, {"Trip/b notes.pdf", "Trip/c menu.txt"})
+        os.symlink("Trip", self.root / "old trip")
+        moves, _stays = arrange.plan_moves(self.root, self.preview("Photos: 1-9"))
+        self.assertEqual(moves, [])
+
     def test_a_folder_with_a_shortcut_out_of_it_stays(self):
         self.make("Cottage/IMG_1.jpg", "notes.txt")
         os.symlink("../notes.txt", self.root / "Cottage/link")
         moves, stays = arrange.plan_moves(self.root, self.preview("Photos: 1, 2"))
-        self.assertEqual([path for path, _why in stays], ["Cottage"])
+        self.assertEqual({path for path, _why in stays}, {"Cottage", "notes.txt"})  # both ends of the shortcut
 
     def test_a_record_cannot_reach_outside(self):
         self.make("a.txt")

@@ -38,7 +38,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 
 
 def typed_command(link: str = "/usr/local/bin/drive-tunnel") -> str:
@@ -61,6 +61,7 @@ BLOCK = 4 * 1024 * 1024  # size of one disk read
 READ_AHEAD = 4  # blocks buffered per upload, so the disk and the network overlap
 DEFAULT_JOBS = 4  # files uploaded at once by sync
 MAX_JOBS = 16
+FOLDER_JOBS = 8  # folders looked up or created in Drive at once
 MAX_ATTEMPTS = 8
 FOLDER_MIME = "application/vnd.google-apps.folder"
 DAILY_LIMIT = 750 * 10**9  # Google's upload cap per user per 24 hours
@@ -594,7 +595,8 @@ class Auth:
             if transient and patient and attempt < MAX_ATTEMPTS and not STOP.is_set():
                 attempt += 1
                 backoff(attempt)
-                continue
+                if not STOP.is_set():
+                    continue
             return status, response_headers, payload
 
 
@@ -723,7 +725,7 @@ def index_children(auth: Auth, parent_id: str) -> dict:
     return index
 
 
-def create_folder(auth: Auth, parent_id: str, name: str) -> str:
+def create_folder(auth: Auth, parent_id: str, name: str, quiet: bool = False) -> str:
     status, _headers, payload = auth.call(
         f"{API}/files?supportsAllDrives=true",
         method="POST",
@@ -731,7 +733,8 @@ def create_folder(auth: Auth, parent_id: str, name: str) -> str:
     )
     if status not in (200, 201):
         raise SystemExit(explain_google_error(status, payload))
-    say(f"Created folder {name}", "green")
+    if not quiet:
+        say(f"Created folder {name}", "green")
     return json.loads(payload.decode())["id"]
 
 
@@ -1780,29 +1783,60 @@ def put(args) -> None:
             conflict = {"c": "copy", "r": "replace"}.get(answer.strip().lower(), "skip")
 
 
+def make_folders(auth: Auth, wanted: set, parent_id: str) -> tuple:
+    """(Drive id, what is in it) for each folder, made where it is missing.
+
+    Several at once, one level at a time: a folder is there before what goes in it, and none is made twice.
+    """
+    folder_ids = {Path("."): parent_id}
+    listings = {parent_id: index_children(auth, parent_id)}
+    levels: dict = {}
+    for folder in {above for path in wanted for above in (path, *path.parents)} - {Path(".")}:
+        levels.setdefault(len(folder.parts), []).append(folder)
+    total, ready = sum(map(len, levels.values())), 0
+
+    def one(folder: Path) -> tuple:
+        if STOP.is_set():
+            raise KeyboardInterrupt
+        above = folder_ids[folder.parent]
+        found = [item for item in listings[above].get(folder.name, []) if item.get("mimeType") == FOLDER_MIME]
+        try:
+            if found:
+                return folder, found[0]["id"], index_children(auth, found[0]["id"])
+            return folder, create_folder(auth, above, folder.name, quiet=True), {}
+        except SystemExit:
+            if STOP.is_set():  # paused while waiting to try again: not something Drive refused
+                raise KeyboardInterrupt from None
+            raise
+
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=FOLDER_JOBS)
+    try:
+        for _depth, folders in sorted(levels.items()):
+            for done in concurrent.futures.as_completed([pool.submit(one, folder) for folder in sorted(folders)]):
+                folder, folder_id, inside = done.result()
+                folder_ids[folder], listings[folder_id] = folder_id, inside
+                ready += 1
+                told = f"Getting folders ready in Drive: {ready} of {total}"
+                if SINK:
+                    SINK.message = told
+                elif sys.stderr.isatty():
+                    show_progress(told)
+    except BaseException as exc:
+        if isinstance(exc, KeyboardInterrupt):
+            STOP.set()  # before waiting, so nothing is still trying again
+        pool.shutdown(cancel_futures=True)  # the ones not started are left out
+        raise
+    pool.shutdown()
+    if total and not SINK:
+        say(f"{plural(total, 'folder')} ready in Drive", "green")
+    return folder_ids, listings
+
+
 def sync_tree(
     auth: Auth, root: Path, files: list, parent_id: str, jobs: int, verify: bool,
     recheck: frozenset = frozenset(), conflict: str = "", approved: frozenset | None = None,
 ) -> dict:
-    # Folders first, one at a time, so two workers never create the same one.
-    folder_ids = {Path("."): parent_id}
-    listings = {parent_id: index_children(auth, parent_id)}
-    for path in files:
-        cursor = Path(".")
-        for part in path.parent.relative_to(root).parts:
-            above = folder_ids[cursor]
-            cursor = cursor / part
-            if cursor in folder_ids:
-                continue
-            if STOP.is_set():
-                raise KeyboardInterrupt
-            found = [item for item in listings[above].get(part, []) if item.get("mimeType") == FOLDER_MIME]
-            if found:
-                folder_ids[cursor] = found[0]["id"]
-                listings[found[0]["id"]] = index_children(auth, found[0]["id"])
-            else:
-                folder_ids[cursor] = create_folder(auth, above, part)
-                listings[folder_ids[cursor]] = {}
+    folder_ids, listings = make_folders(auth, {path.parent.relative_to(root) for path in files}, parent_id)
 
     progress = Progress(sum(path.stat().st_size for path in files))
     counts = {"uploaded": 0, "skipped": 0}
@@ -3522,7 +3556,13 @@ class Browser:
         if now["done"]:
             lines.append(paint(clip(f"Done. Moved {plural(now['done'], 'item')} in {name}. Press U to put them back.", width), "green"))
         elif moves:
-            lines.append(clip(f"A clearer layout for {name}: {plural(moves, 'item')} would move. Nothing has moved yet.", width))
+            lines.append(clip(f"A clearer layout for {name}. Nothing has moved yet.", width))
+            accept = clip(f"Press Y to accept and move {plural(moves, 'item')}. You can put them back.", width)
+            self.clicks[len(lines) + 1] = ("organize", ("accept", columns(accept)))
+            lines.append(paint(accept, "green"))
+            if tidy.edit_projects(now["result"]):
+                lines += [paint(row, "yellow") for row in wrap(
+                    "There are edit projects here. If footage they use moves, they may ask you to find it again.", width)]
         else:
             lines.append(clip(f"{name} is fine as it is. Nothing needs to move.", width))
         lines.append(f"\033[1m{'BEFORE' if self.sorted_before else 'AFTER'}\033[0m")
@@ -3530,13 +3570,12 @@ class Browser:
         if now.get("fitted", ("", 0))[:2] != (side, width):
             now["fitted"] = (side, width, [row for line in seen[side] for row in whole_line(line, width)])
         body = list(now["fitted"][2])
-        for title, color in (("questions", "yellow"), ("notes", "gray")):
-            if seen[title]:
-                body += ["", f"\033[1m{title.capitalize()}\033[0m"]
-                body += [paint(row, color) for line in seen[title] for row in wrap(f"  {printable(line)}", width)]
+        if seen["notes"]:
+            body += ["", "\033[1mNotes\033[0m"]
+            body += [paint(row, "gray") for line in seen["notes"] for row in wrap(f"  {printable(line)}", width)]
         body += ["", paint(f"Cost of asking Ergo: {seen['cost']}.", "gray")]
         below = [""]
-        action = ("U", "put them back") if now["done"] else ("M", "move these") if moves else None
+        action = ("U", "put them back") if now["done"] else ("Y", "accept") if moves else None
         if self.note:
             below += painted(self.note, width)
         below += legend([*([action] if action else []), ("\u2191\u2193", "scroll"), ("Space", "next page"),
@@ -3544,6 +3583,9 @@ class Browser:
         self.sorted_page = page = max(3, height - len(lines) - len(below))
         self.sorted_top = max(0, min(self.sorted_top, len(body) - page))
         screen(lines + body[self.sorted_top:self.sorted_top + page] + below)
+        if not now.get("shown") and not self.sorted_before and height - len(lines) >= 3:  # a Y or a click from before the preview was on screen accepts nothing
+            self.keyboard.discard_keys()
+            now["shown"] = True
 
     def sorted_key(self, value: str) -> None:
         value = value.lower() if len(value) == 1 else value
@@ -3551,7 +3593,7 @@ class Browser:
             self.sorted_top += {"UP": -1, "DOWN": 1, " ": self.sorted_page}[value]
         elif value == "b":
             self.sorted_before, self.sorted_top = not self.sorted_before, 0
-        elif value == "m":
+        elif value == "y":  # the preview is the question, so nothing else is asked
             self.sorted_move()
         elif value == "u":
             self.sorted_undo(self.sorted["root"])
@@ -3561,14 +3603,11 @@ class Browser:
     def sorted_move(self) -> None:
         now = self.sorted
         root, moves = now["root"], now["moves"]
+        if not now.get("shown"):
+            self.note = "Make this window taller to see the layout first."
+            return
         if now["done"] or not moves:
             self.note = "There is nothing to move."
-            return
-        warning = ("There are edit projects here. If footage they use moves, they may ask you to find it again.",) \
-            if tidy.edit_projects(now["result"]) else ()
-        if not self.yes_no(f"Move {plural(len(moves), 'item')} in {root.name}?",
-                           ("No files are deleted or replaced. You can put them back.", *warning)):
-            self.note = "Cancelled. Nothing was moved."
             return
         if not self.hold_uploads([root]):
             return
@@ -4005,6 +4044,8 @@ class Browser:
             self.back()
         elif kind == "zip":
             self.organize_zip()
+        elif kind == "accept":
+            self.sorted_move()
         elif kind == "rename":
             self.organize_apply()
         elif kind == "undo":
@@ -4371,7 +4412,8 @@ class Browser:
             return
         action, item = self.clicks.get(row, ("", None))
         if action == "organize":
-            self.organize_click(item)
+            if item[0] != "accept" or column <= item[1]:  # on the words, not the empty space beside them
+                self.organize_click(item)
             return
         with self.uploads.lock:
             listed = self.uploads.listed()

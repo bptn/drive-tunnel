@@ -105,6 +105,8 @@ def plan_moves(root: Path, result: dict) -> tuple:
         names[target.casefold()] = names.get(target.casefold(), 0) + 1
         parts = target.casefold().split("/")
         folders.update("/".join(parts[:depth]) for depth in range(1, len(parts)))
+    leads = {path.casefold() for path in result.get("shortcuts", ())}
+    beyond = {"/".join(parts[:depth]) for parts in (path.split("/") for path in leads) for depth in range(1, len(parts))}
     moves = []
     for source, target, known, item in wanted:
         if source == target:
@@ -121,6 +123,8 @@ def plan_moves(root: Path, result: dict) -> tuple:
             why = "two things would have the same name"
         elif parent and within(parent, kept):
             why = "it would go inside a folder that is kept whole"
+        elif within(source, leads) or source.casefold() in beyond:
+            why = "a shortcut leads there, such as an old name that a project still uses"
         elif item.get("holds_private"):
             why = "something inside looks private"
         elif known[0] and not item.get("held"):

@@ -177,6 +177,78 @@ class DailyLimit(Base):
         root = self.folder("a", "b", "c")
         d.sync_tree(None, root, list(d.iter_local_files(root)), "p", jobs, True)
 
+    def pretend_drive(self, wait=0.01, broken=""):
+        """Folders in a made-up Drive: {id: {name: id}}, and how many were being made at the same moment."""
+        d, lock = self.d, threading.Lock()
+        tree, made, now = {"top": {"old": "id-old"}, "id-old": {}}, [], {"open": 0, "most": 0}
+
+        def index(auth, parent):
+            return {name: [{"id": key, "name": name, "mimeType": d.FOLDER_MIME}] for name, key in tree[parent].items()}
+
+        def create(auth, parent, name, quiet=False):
+            with lock:
+                now["open"] += 1
+                now["most"] = max(now["most"], now["open"])
+            time.sleep(wait)
+            with lock:
+                now["open"] -= 1
+                if name == broken:
+                    raise SystemExit("Google said no")
+                self.assertNotIn(name, tree[parent])  # never the same folder twice
+                key = f"id{len(made)}"
+                tree[parent][name], tree[key] = key, {}
+                made.append(name)
+            return key
+        d.index_children, d.create_folder = index, create
+        return tree, made, now
+
+    def test_drive_folders_are_made_several_at_once_and_only_once(self):
+        tree, made, now = self.pretend_drive()
+        wanted = {Path(f"new{a}/sub{b}") for a in range(5) for b in range(5)} | {Path("old/more"), Path("old"), Path(".")}
+        ids, listings = self.d.make_folders(None, wanted, "top")
+        self.assertEqual(len(made), 5 + 25 + 1)  # "old" was there
+        self.assertGreater(now["most"], 1)
+        self.assertLessEqual(now["most"], self.d.FOLDER_JOBS)
+        for path in wanted - {Path(".")}:
+            place = "top"
+            for part in path.parts:
+                place = tree[place][part]
+            self.assertEqual(ids[path], place)
+            self.assertIn(place, listings)
+
+    def test_a_folder_drive_refuses_stops_the_rest(self):
+        _tree, made, _now = self.pretend_drive(broken="a00")
+        with self.assertRaises(SystemExit):
+            self.d.make_folders(None, {Path(f"a{n:02}/in") for n in range(60)}, "top")
+        self.assertLess(len(made), 40)
+        self.assertNotIn("in", made)
+        self.d.STOP.set()
+        self.addCleanup(self.d.STOP.clear)
+        with self.assertRaises(KeyboardInterrupt):
+            self.d.make_folders(None, {Path("b")}, "top")
+
+    def test_ctrl_c_stops_folders_that_are_waiting_to_try_again(self):
+        self.pretend_drive()
+        waited = []
+
+        def create(auth, parent, name, quiet=False):
+            if name == "a":
+                raise KeyboardInterrupt
+            waited.append(self.d.STOP.wait(10))
+        self.d.create_folder = create
+        self.addCleanup(self.d.STOP.clear)
+
+        def paused(auth, parent, name, quiet=False):
+            self.d.STOP.set()
+            raise SystemExit("Drive said there were too many requests")
+        with self.assertRaises(KeyboardInterrupt):
+            self.d.make_folders(None, {Path("a"), Path("b")}, "top")
+        self.assertNotIn(False, waited)
+        self.d.STOP.clear()
+        self.d.create_folder = paused
+        with self.assertRaises(KeyboardInterrupt):  # a pause, and not a problem with Drive
+            self.d.make_folders(None, {Path("a")}, "top")
+
     def test_a_folder_stops_before_the_limit(self):
         d = self.d
         d.DAILY_LIMIT, d.SINK = 1000, d.Uploads(None)
@@ -1953,17 +2025,20 @@ class OrganizeScreen(Base):
             self.assertEqual(config.get("ergo", False), keys[0] == "y")
             shutil.rmtree(root.parent)
 
-    def test_sorting_with_ai_moves_only_after_a_second_yes_and_goes_back(self):
-        browser, root, sent, frames, _config = self.sorting("y", "y", "n", "y", "y")
+    def test_sorting_with_ai_moves_only_after_it_is_accepted_and_goes_back(self):
+        browser, root, sent, frames, _config = self.sorting("y", "y", "y", answer="Papers: 1-9\n? Whose is this?")
         before = sorted(path.name for path in root.iterdir() if not path.name.startswith("._"))
         browser.handle("key", "a", [])
         self.assertEqual(len(sent), 1)
         self.assertNotIn("payroll", sent[0])
         browser.draw([])
-        self.assertIn("2 items would move. Nothing has moved yet", frames[-1])
-        browser.handle("key", "m", [])
+        self.assertIn("Nothing has moved yet", frames[-1])
+        self.assertIn("Press Y to accept and move 2 items", frames[-1])
+        self.assertNotIn("Whose is this", frames[-1])
+        for key in ("m", "n", "\n"):
+            browser.handle("key", key, [])
         self.assertEqual(sorted(path.name for path in root.iterdir() if not path.name.startswith("._")), before)
-        browser.handle("key", "M", [])
+        browser.handle("key", "Y", [])  # nothing else is asked
         self.assertEqual(sorted(path.name for path in root.iterdir() if not path.name.startswith("._")), ["Papers", "payroll 2025.xlsx"])
         browser.draw([])
         self.assertIn("Done. Moved 2 items", frames[-1])
@@ -1973,11 +2048,56 @@ class OrganizeScreen(Base):
         browser.handle("key", "u", [])
         self.assertEqual(sorted(path.name for path in root.iterdir() if not path.name.startswith("._")), before)
 
+    def test_a_yes_typed_before_the_preview_is_seen_is_forgotten(self):
+        browser, root, _sent, frames, _config = self.sorting("y", "y")
+        thrown = []
+        browser.keyboard.discard_keys = lambda: thrown.append("AFTER" in frames[-1] if frames else False)
+        browser.handle("key", "a", [])
+        browser.handle("key", "y", [])  # not drawn yet
+        self.assertTrue((root / "alpha plan.pdf").exists())
+        browser.draw([])
+        self.assertIs(thrown[-1], True)  # after the first frame, so nothing typed while it was made is left
+        count = len(thrown)
+        browser.draw([])
+        self.assertEqual(len(thrown), count)  # and only then
+        row, item = next((row, what[1]) for row, what in browser.clicks.items() if what[1][0] == "accept")
+        browser.handle("click", f"{item[1] + 1};{row}", [])  # the empty space beside the words
+        self.assertTrue((root / "alpha plan.pdf").exists())
+        browser.handle("click", f"5;{row}", [])
+        self.assertTrue((root / "Papers/alpha plan.pdf").exists())
+
+    def test_a_window_too_small_to_show_the_layout_accepts_nothing(self):
+        browser, root, _sent, _frames, _config = self.sorting("y", "y")
+        browser.handle("key", "a", [])
+        real = self.d.shutil.get_terminal_size
+        self.addCleanup(setattr, self.d.shutil, "get_terminal_size", real)
+        self.d.shutil.get_terminal_size = lambda *a: os.terminal_size((40, 8))
+        browser.draw([])
+        browser.handle("key", "y", [])
+        self.assertTrue((root / "alpha plan.pdf").exists())
+        self.assertIn("taller", browser.note)
+        browser.handle("key", "b", [])
+        self.d.shutil.get_terminal_size = lambda *a: os.terminal_size((100, 40))
+        browser.draw([])
+        browser.handle("key", "y", [])  # only how things are now has been on screen
+        self.assertTrue((root / "alpha plan.pdf").exists())
+
+    def test_the_edit_project_warning_is_beside_accept(self):
+        browser, root, _sent, frames, _config = self.sorting("y", "y")
+        (root / "Film").mkdir()
+        (root / "Film/film.prproj").write_text("x")
+        browser.handle("key", "a", [])
+        browser.draw([])
+        rows = frames[-1].split("\n")
+        accept = next(n for n, row in enumerate(rows) if "Press Y to accept" in row)
+        self.assertIn("edit projects", rows[accept + 1])
+
     def test_files_do_not_move_while_they_are_being_uploaded(self):
         browser, root, _sent, _frames, _config = self.sorting("y", "y", "y")
         browser.handle("key", "a", [])
+        browser.draw([])
         browser.uploads.current = {"path": str(root)}
-        browser.handle("key", "m", [])
+        browser.handle("key", "y", [])
         self.assertIn("An upload is running", browser.note)
         self.assertTrue((root / "alpha plan.pdf").exists())
 
@@ -2048,11 +2168,12 @@ class OrganizeScreen(Base):
         self.assertEqual((browser.trail, browser.highlighted_folder()), ([root.parent, root], root.resolve()))
 
     def test_sorting_can_be_put_back_after_the_folder_is_dropped_in_again(self):
-        browser, root, _sent, frames, _config = self.sorting("y", "y", "y", "y")
+        browser, root, _sent, frames, _config = self.sorting("y", "y", "y")
         self.rules()
         before = sorted(path.name for path in root.iterdir() if not path.name.startswith("._"))
         browser.handle("key", "a", [])
-        browser.handle("key", "m", [])
+        browser.draw([])
+        browser.handle("key", "y", [])
         self.assertTrue((root / "Papers").is_dir())
         browser.handle("key", "ESC", [])
         browser.handle("drop", str(root), [])
