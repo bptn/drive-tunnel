@@ -2516,13 +2516,14 @@ class Uploads:
 
     def toggle_all(self) -> None:
         with self.lock:
-            if self.paused:
-                self.resume_all()
-            else:
-                self.hold_all()
-                if self.current:
-                    self.current["status"] = "paused"
-                    STOP.set()
+            self.resume_all() if self.paused else self.pause_all()
+
+    def pause_all(self) -> None:
+        with self.lock:
+            self.hold_all()
+            if self.current:
+                self.current["status"] = "paused"
+                STOP.set()
             self.save()
         self.wake.set()
 
@@ -2601,7 +2602,7 @@ class Uploads:
                 why = f'"{folder}" already has files with some of these names.'
             else:
                 why = f'"{folder}" already has a file with this name.'
-            state = f"Needs attention · {why}. Enter to fix"
+            state = f"Needs attention · {why} {VIEW_OPTIONS}"
         elif item["detail"]:
             if state == "done" and item.get("unchecked"):
                 state = "done (not checked)"  # said first, so a narrow window cannot cut it off
@@ -3404,6 +3405,9 @@ class Browser:
         lines += legend([*([] if ready else [("A", "sort with AI")]), ("C", "compress"),
                          ("U", "upload"), ("Z", "put back"), ("Esc", "choose another"),
                          ("Q", "quit")], width)
+        if answers > height:  # No stays on screen. Yes waits until the plan has been.
+            lines = [*head, *wrap("Make this window taller to see the plan first.", width - 1), ANSWERS]
+            self.clicks, self.plan_shown = {len(lines): ("organize", ("answer", len(lines)))}, False
         screen(lines)
         if ready and not self.plan_shown and answers <= height:
             self.keyboard.discard_keys()  # a Y from before the plan was on screen renames nothing
@@ -3533,7 +3537,7 @@ class Browser:
             return
         _label, path, plan_it = rows[max(0, min(self.cursor, len(rows) - 1))]
         if plan_it:
-            self.use_disk(path)
+            self.sort_unified()
         elif not path.is_dir():
             self.note = "That is a file. Press C to compress it." if path.is_file() else f"{path.name} is no longer there."
         else:
@@ -4334,7 +4338,7 @@ class Browser:
 
     def draw_folders(self, head: list, rows: list, width: int, height: int) -> None:
         uploads = self.uploads
-        if self.setup:
+        if self.setup and not self.sending:
             head = head + [*(painted(self.note, width - 1) if self.note else [""]), "",
                            "\033[1mStep 3 of 3: Choose your upload folder\033[0m",
                            *wrap("Where in Google Drive should your files go? You can change this any time.", min(79, width - 1)),
@@ -4345,7 +4349,7 @@ class Browser:
             below = [*chosen, "", *legend([("\u2191\u2193", "move"), *use, ("Enter", "open"), *back, ("Q", "quit")], width)]
             self.draw_drive_rows(head, rows, below, {}, width, height, use=1 if self.stack else 0)
             return
-        below = ["", paint_counts(uploads.summary()[:width])]
+        below = ["", paint_counts(f"Uploads: {uploads.summary()}"[:width])]
         asking_rows: dict = {}
         with uploads.lock:  # what is running and how the latest ones went, without leaving this screen
             running = [item for item in uploads.items if item["status"] == "uploading"]
@@ -4363,12 +4367,12 @@ class Browser:
         below.append("")
         if self.note:
             below += painted(self.note, width - 1)
-        keys = [("Enter", "open"), ("U", "upload here")]
+        keys = [("Enter", "open"), *([("U", "upload here")] if self.stack else [])]
         if self.sending:
             name = printable(self.sending.name)
             head = head + ["", f"\033[1mWhere should {name} go?\033[0m",
                            paint(f"Uploading into: {self.location()}", "blue")]
-            here = [("U", "upload here"), ("N", "new folder")] if self.stack else [("U", "upload here")]
+            here = [("U", "upload here"), ("N", "new folder")] if self.stack else []
             below += legend([*here, ("Enter", "open"), ("Esc", "cancel"), ("Tab", "switch"), ("Q", "quit")], width)
             self.draw_drive_rows(head, rows, below, asking_rows, width, height)
             return
@@ -4647,8 +4651,7 @@ class Browser:
             self.uploads.clear_done()
             self.note = Toned("Finished uploads were cleared from this list. Your files were not deleted.", "green")
         elif name == "/pause-all":
-            if not self.uploads.paused:
-                self.uploads.toggle_all()
+            self.uploads.pause_all()
         elif name == "/resume-all":
             count = self.uploads.resume_all()
             self.note = f"Resumed {plural(count, 'upload')}." if count else "Nothing is paused."
@@ -4657,14 +4660,10 @@ class Browser:
             self.note = (f"Naming rules: {path}" if path.exists()
                          else "No naming rules file yet. Drag one onto ORGANIZE.")
         elif name == "/undo":
-            root = self.sorted["root"] if self.sorted else self.highlighted_folder() if self.organizing else None
-            if root and arrange.find(root)[1]:
-                self.sorted_undo(root)
-            elif self.disk:
-                self.organize_undo()
+            if self.organizing:
+                self.handle("key", "z", [])  # the same folder and the same order as Z
             else:
-                self.note = ("There is nothing to put back in this folder." if self.organizing
-                             else "Open ORGANIZE and highlight the folder first.")
+                self.note = "Open ORGANIZE and highlight the folder first."
         elif name == "/help":
             self.show_help()
 
@@ -4745,6 +4744,9 @@ class Browser:
         if not name or not self.stack or not self.auth:
             self.note = "Open a drive first." if not self.stack else "Type a folder name first."
             return
+        if not self.yes_no(f"Create the folder {name}?", (f"In: {self.location()}",)):
+            self.note = "Cancelled. No folder was created."
+            return
         try:
             create_folder(self.auth, self.stack[-1]["id"], name)
         except (SystemExit, OSError) as exc:
@@ -4802,7 +4804,7 @@ class Browser:
             if kind == "click":
                 _column, row = (int(part) for part in value.split(";"))
                 value = options.get(row, "")
-            if kind not in ("key", "click") or value not in ("1", "2", "3", "4") or not self.keyboard.idle(0.1):
+            if value not in ("1", "2", "3", "4") or not (kind == "click" or kind == "key" and self.keyboard.idle(0.1)):
                 return
             if value == "4":
                 self.change_unlock_code()
@@ -4943,7 +4945,10 @@ class Browser:
         """True when this is the second click on the same thing, soon enough to count as a double click."""
         now = time.monotonic()
         last, self.last_click = self.last_click, (now, key)
-        return bool(last) and last[1] == key and now - last[0] <= 0.5
+        double = bool(last) and last[1] == key and now - last[0] <= 0.5
+        if double:
+            self.last_click = ()  # a third click starts again
+        return double
 
     def click(self, value: str) -> None:
         column, row = (int(part) for part in value.split(";"))
@@ -4964,7 +4969,8 @@ class Browser:
             return
         if action == "drive":
             self.index = item
-            if self.twice(("drive", item)) and getattr(self, "drive_rows", None):
+            rows = getattr(self, "drive_rows", None) or []
+            if item < len(rows) and self.twice(("drive", rows[item]["id"])):
                 self.open_drive_row(item, self.drive_rows)
             return
         if action == "organize":
@@ -4972,7 +4978,8 @@ class Browser:
                 item = ({"y": "accept", "n": "decline"}.get(clicked(item[1], value), ""),)
             elif item[0] == "place":
                 self.cursor = item[1]
-                if not self.twice(("place", item[1])):
+                rows = self.listing()
+                if item[1] >= len(rows) or not self.twice(("place", rows[item[1]][1], rows[item[1]][2])):
                     return
             self.organize_click(item)
             return
@@ -5112,10 +5119,10 @@ class Browser:
                 self.queue_key(value)
             return not self.signed_out
         inside = bool(rows) and rows[min(self.index, len(rows) - 1)].get("mimeType") == FOLDER_MIME
-        if self.setup and self.stack and (value == " " or value in ("\n", "\r") and not inside):
+        if self.setup and not self.sending and self.stack and (value == " " or value in ("\n", "\r") and not inside):
             self.finish_choosing()  # Enter opens the highlighted folder, as everywhere, when there is one
             return True
-        if value in ("n", "N") and not self.searching and self.stack and not self.setup:
+        if value in ("n", "N") and not self.searching and self.stack and (self.sending or not self.setup):
             self.new_folder = ""
             return True
         if value in ("/", "'"):  # a drop brings the rest at once

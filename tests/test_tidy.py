@@ -85,6 +85,16 @@ class Preview(unittest.TestCase):
         with self.assertRaises(tidy.Trouble):
             plan(card, ask=self.fail)
 
+    def test_a_card_among_hundreds_of_hidden_files_is_still_a_card(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "backup"
+            (root / "DCIM" / "100CANON").mkdir(parents=True)
+            (root / "DCIM" / "100CANON" / "A.MOV").write_text("x")
+            for number in range(401):
+                (root / f".m{number}").write_text("")
+            with self.assertRaises(tidy.Trouble):
+                tidy.refuse_one_piece(root)
+
     def test_a_large_camera_card_is_refused_without_stating_every_child(self):
         card = self.root.parent / "100CANON"
         card.mkdir()

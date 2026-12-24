@@ -12,7 +12,6 @@ import hashlib
 import json
 import os
 import re
-import stat
 import subprocess
 import sys
 import tempfile
@@ -786,21 +785,10 @@ def new_name(top: Path, items: list, leads: list = ()) -> str:
 def refuse_one_piece(root: Path) -> None:
     """The chosen folder can itself be a card or a website. Sorting its insides would break it."""
     def why_whole(folder: Path) -> str:
-        names = os.listdir(folder)
-        # Stating every child of a huge folder (a temp directory, a photo dump) freezes the screen.
-        # A card, package, project or website is still recognized from the names alone.
-        if len(names) > 400:
-            return whole_because(folder, [], names)
-
-        def real_dir(name: str) -> bool:
-            """A directory here, without following a link. A link to a stalled disk must not freeze the screen."""
-            try:
-                return stat.S_ISDIR((folder / name).lstat().st_mode)
-            except OSError:
-                return False
-
-        folders = [name for name in names if real_dir(name)]
-        return whole_because(folder, folders, [name for name in names if name not in folders])
+        # The listing says what each name is, so a huge folder is quick and a link is never followed.
+        with os.scandir(folder) as found:
+            kinds = {entry.name: entry.is_dir(follow_symlinks=False) for entry in found}
+        return whole_because(folder, [name for name in kinds if kinds[name]], [name for name in kinds if not kinds[name]])
 
     why = why_whole(root)
     if why == "edit project" and event_year(root.name):
