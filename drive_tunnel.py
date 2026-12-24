@@ -4892,12 +4892,14 @@ class Browser:
             question = f"Are you sure you want to replace {len(targets)} files in Drive with yours?"
         width = max(24, shutil.get_terminal_size().columns - 1)
         lines = wrap(question, width)
-        room = max(1, shutil.get_terminal_size().lines - 7)  # the two answers must stay on screen
-        if len(lines) > room:
-            lines = [*lines[: room - 1], clip(lines[room - 1], width - 1) + "…"]
+        height = shutil.get_terminal_size().lines
+        head = self.header_lines() if height >= 8 else []  # the two answers must stay on screen
+        fits = len(lines) <= height - len(head) - 3 and shutil.get_terminal_size().columns > width
+        if not fits:
+            lines = wrap("Make this window larger to read the question first.", width)[:max(1, height - len(head) - 3)]
         # The answers have a row to themselves: how wide a terminal draws a file name is not
         # certain, and it must never move "Yes" under a click meant for something else.
-        lines = [*self.header_lines(), *lines, ""]
+        lines = [*head, *lines, ""]
         if len(lines) + 1 == came_from:  # "Replace" was clicked on that row: a double click must not land on Yes
             lines.append("")
         answers = len(lines) + 1
@@ -4913,7 +4915,7 @@ class Browser:
                 return False
             if kind != "key" or not (by_click or self.keyboard.idle(0.1)):
                 continue
-            if value in ("y", "Y"):
+            if value in ("y", "Y") and fits:
                 return True
             if value in ("n", "N", "ESC"):
                 return False

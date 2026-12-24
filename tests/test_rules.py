@@ -2895,6 +2895,19 @@ class OrganizeScreen(Base):
             with mock.patch.object(self.d.shutil, "get_terminal_size", return_value=os.terminal_size((width, 24))):
                 self.assertEqual(browser.choose("Create the folder A long name here?", ("In: My Drive",), True)[0], answer)
 
+    def test_replace_needs_the_whole_question_on_screen(self):
+        browser, _root, _added, frames = self.sending(*["y", "n"] * 60)
+        for name in ("clip.mov", "long name " * 20):
+            for height in range(3, 16):
+                for came_from in (0, 5):
+                    with mock.patch.object(self.d.shutil, "get_terminal_size", return_value=os.terminal_size((60, height))):
+                        said = browser.sure_to_replace([{"targets": [f"{name}|f|id"]}], came_from)
+                    shown = " ".join(frames[-1].split("\n")[:height])
+                    self.assertEqual(said, "Are you sure" in shown and "with yours?" in shown and self.d.ANSWERS in shown, (name, height))
+                    if said:
+                        browser.keyboard.next()  # the N meant for a question that takes no Y
+        self.assertTrue(said)
+
     def test_the_replace_question_has_the_header(self):
         browser, _root, _added, frames = self.sending("n")
         self.assertFalse(browser.sure_to_replace([{"targets": ["clip.mov|f|id"]}]))

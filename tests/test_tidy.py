@@ -114,7 +114,7 @@ class Preview(unittest.TestCase):
         for answer, whole in (([PermissionError("locked")], True), ([OSError("gone")], False)):
             with tempfile.TemporaryDirectory() as folder, mock.patch.object(tidy.os, "scandir") as listing:
                 listing.return_value.__enter__.side_effect = lambda answer=answer: iter(
-                    [entry("DCIM", [True]), entry("PRIVATE", list(answer))])
+                    [entry("DCIM", [True]), entry("PRIVATE", list(answer)), entry(".shortcut", [PermissionError("locked")])])
                 root = Path(folder) / "backup"
                 with mock.patch.object(tidy.os.path, "ismount", return_value=True):
                     if whole:
