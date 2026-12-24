@@ -715,6 +715,43 @@ def keep_apart(items: list, root: str = "", top: Path | None = None) -> None:
             item["lands"] = f"{new_place(above, item, kinds_in(item))}/{own}"
 
 
+def new_name(top: Path, items: list, leads: list = ()) -> str:
+    """The chosen folder's own new name, if it clearly is one event. Nothing if it keeps the name it has.
+
+    Its name has to say the event already. A folder of mixed things, a drive, or Downloads keeps its name.
+    """
+    try:
+        if os.path.ismount(top) or top.parent == Path.home() or leads or not os.access(top.parent, os.W_OK):
+            return ""
+        here = os.path.realpath(top)
+        if any(path.is_symlink() and f"{os.path.realpath(path)}/".startswith(f"{here}/") for path in top.parent.iterdir()):
+            return ""  # an old name that a project may still use
+    except OSError:
+        return ""
+    name = re.sub(r"\s+", "_", top.name.strip())
+    if not event_year(top.name):
+        votes: dict = {}
+        for item in items:
+            if not item["private"]:
+                _path, head, _below = split_event(item["folder_to"] or "")
+                votes[head] = votes.get(head, 0) + item["count"]
+        name = max(votes, key=lambda head: votes[head], default="")
+        said = set(re.split(r"[^\w]+|_", top.name.casefold()))
+        title = re.split(r"_(?=(?:19|20)\d\d(?:_|$))", name.casefold())[0].split("_")
+        if not name or len([head for head in votes if head]) > 1 or votes[name] * 2 < sum(votes.values()) or not set(title) <= said:
+            return ""
+        if top.name.casefold() != name.casefold() and os.path.lexists(top / name):
+            return ""  # that event has its own folder in here
+    if name == top.name:
+        return ""
+    try:
+        if not os.path.samestat(os.lstat(top), os.lstat(top.with_name(name))):  # it is itself, with other capitals, or it is taken
+            return ""
+    except FileNotFoundError:
+        pass
+    return name
+
+
 def refuse_one_piece(root: Path) -> None:
     """The chosen folder can itself be a card or a website. Sorting its insides would break it."""
     def why_whole(folder: Path) -> str:
@@ -814,8 +851,13 @@ def finish(result: dict, ask=ask_ergo, tell=lambda done, total: None, send: bool
             item["folder_to"], item["by"] = folder, "ergo"
             if folder not in made:
                 made.append(folder)
-    name_events(items, result["name"])
-    keep_apart(items, result["name"], result["path"])
+    result["new_name"] = new_name(result["path"], items, result["shortcuts"])
+    result["inside"] = arrange.held(result["path"]) if result["new_name"] else ""
+    if not result["inside"]:  # part of it could not be read
+        result["new_name"] = ""
+    called = result["new_name"] or result["name"]
+    name_events(items, called)
+    keep_apart(items, called, result["path"])
     everything = "\n".join([result["name"]] + [text for item in items for text in [item["where"], *item["names"]]])
     result["years"] = sorted({item["folder_to"] for item in items if invented_years(item["folder_to"], everything)})
     return result
@@ -858,8 +900,9 @@ def edit_projects(result: dict) -> bool:
                for item in result["items"])
 
 
-def sections(result: dict, stays: list = ()) -> dict:
+def sections(result: dict, stays: list = (), moves: list = ()) -> dict:
     """Lines for a screen: how things are now, how they would be, and what to know. `stays` is (path, why)."""
+    renames = [one for one in moves if one.get("rename")]
     staying = {path for path, _why in stays}
     before: dict = {}
     after: dict = {}
@@ -875,13 +918,17 @@ def sections(result: dict, stays: list = ()) -> dict:
                     + (f", {item['links']} shortcuts inside" if item.get("links") else "") + ")")
             now = f"{item['where']}/{item['names'][0]}".strip("/")
             before.setdefault(now, []).append(text)
-            after.setdefault(target(item["folder_to"], item) if names else now, []).append(text)
+            after.setdefault(arrange.after(renames, target(item["folder_to"], item) if names else now), []).append(text)
             continue
         before.setdefault(item["where"], []).append(contents(item))
         for some, folder in ((names, item["folder_to"]), (still, item["where"])):
             if some:
-                after.setdefault(folder, []).append(contents({**item, "names": some}))
+                after.setdefault(arrange.after(renames, folder), []).append(contents({**item, "names": some}))
     notes = []
+    named = ([f"{one_line(result['name'])} becomes {one_line(result['new_name'])}"] if result.get("new_name") else []) + [
+        f"{one_line(one['at'])} becomes {one_line(one['to'])}" for one in renames]
+    if named:
+        notes.append("Folders that get a new name: " + "; ".join(named[:6]) + (f"; and {len(named) - 6} more" if len(named) > 6 else ""))
     private = [name for item in result["items"] if item["private"] for name in item["names"]]
     if private:
         notes.append(f"{len(private)} look private, so their names were not sent and they stay where they are: "
@@ -907,8 +954,8 @@ def sections(result: dict, stays: list = ()) -> dict:
 
 
 def render(root: Path, result: dict) -> str:
-    _moves, stays = arrange.plan_moves(root, result)
-    seen = sections(result, stays)
+    moves, stays = arrange.plan_moves(root, result)
+    seen = sections(result, stays, moves)
     lines = [f"PREVIEW of {one_line(root.name)}: {seen['files']} files. Nothing has been moved or renamed.",
              "", "BEFORE", *seen["before"], "", "AFTER", *seen["after"]]
     if edit_projects(result):

@@ -1,6 +1,7 @@
 import json
 import os
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,9 +18,9 @@ class Moving(unittest.TestCase):
     place = None  # another disk, for the exFAT round
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir=self.place)
-        self.addCleanup(self.temp.cleanup)
-        base = Path(self.temp.name).resolve()
+        # On exFAT a Mac cannot always delete a folder with an accent in its name, whoever made it. That disk is thrown away.
+        base = Path(tempfile.mkdtemp(dir=self.place)).resolve()
+        self.addCleanup(shutil.rmtree, base, ignore_errors=bool(self.place))
         self.root = base / "Work"
         self.root.mkdir()
         for module, name, value in ((arrange, "RECORDS", base / "records"), (tidy, "SAVED", base / "saved.json")):
@@ -153,27 +154,250 @@ class Moving(unittest.TestCase):
         tidy.keep_apart(items, name, root)
         self.assertEqual([item["folder_to"] for item in items], [f"{name}_Video_Card_A", f"{name}_Video_Card_B"])
 
-    def test_random_layouts_lose_nothing(self):
-        rolls = random.Random(7)
-        folders = ["", "a", "b", "a/Selects", "b/Selects", "Northstar 2025 Baycity", "Northstar 2025 Baycity/Day 1", "c/Card 1", "d/Card 1", "Photos"]
-        for turn in range(12 if self.place else 60):
-            top = self.root / f"round {turn}"
-            self.make(*{f"round {turn}/{rolls.choice(folders)}/{rolls.choice(['C1.MP4', 'C1.XML', 'P1.jpg', 'plan.pdf', 'x.wav'])}"
-                        for _ in range(25)})
+    def sort(self, root, *places):
+        """A preview where these patterns decide, as Ergo would. Returns (result, moves, stays)."""
+        result = tidy.prepare(root)
+        for item in result["items"]:
+            if item["folder_to"] is None:
+                path = f"{item['where']}/{item['names'][0]}".strip("/")
+                item["by"], item["folder_to"] = "ergo", next((to for part, to in places if part in path), "To Sort")
+        result["new_name"] = tidy.new_name(root, result["items"], result["shortcuts"])
+        result["inside"] = arrange.held(root)
+        called = result["new_name"] or result["name"]
+        tidy.name_events(result["items"], called)
+        tidy.keep_apart(result["items"], called, root)
+        moves, stays = arrange.plan_moves(root, result)
+        return result, moves, stays
+
+    EVENT_FILES = ("Day 1/C0001.MP4", "Day 2/C0001.MP4", "Photos/P1.jpg", "Photos/plan.docx", "run of show.pdf")
+    EVENT = "Northstar_2025_Baycity"
+    PLACES = (("Day 1", f"{EVENT}/Video/Day 1"), ("Day 2", f"{EVENT}/Video/Day 2"), ("Photos", f"{EVENT}/Photos"), ("", f"{EVENT}/Documents"))
+
+    def test_the_folders_that_are_there_get_the_new_names(self):
+        self.make(*(f"SSD/Northstar 2025 Baycity/{name}" for name in (*self.EVENT_FILES, "passport scan.pdf")))
+        before, files, top = self.tree(), self.files(), self.root / "SSD"
+        kept = {name: (top / "Northstar 2025 Baycity" / name).stat().st_ino for name in ("", "Photos", "Day 1")}
+        result, moves, stays = self.sort(top, *self.PLACES)
+        self.assertEqual(stays, [])
+        self.assertIn("Northstar 2025 Baycity becomes Northstar_2025_Baycity", " ".join(tidy.sections(result, stays, moves)["notes"]))
+        self.assertNotIn("Northstar 2025 Baycity/", "\n".join(tidy.sections(result, stays, moves)["after"]))
+        arrange.apply(top, moves, result["root_mark"])
+        self.assertEqual(self.seen(top), [self.EVENT])
+        if not self.place:  # exFAT can give out new numbers
+            for name, now in (("", ""), ("Photos", f"{self.EVENT}_Photos"), ("Day 1", f"{self.EVENT}_Video/{self.EVENT}_Video_Day1")):
+                self.assertEqual((top / self.EVENT / now).stat().st_ino, kept[name], now)
+        self.assertTrue((top / self.EVENT / "passport scan.pdf").is_file())  # private: it was not touched
+        self.assertEqual(arrange.undo(top), [])
+        self.assertEqual((self.tree(), self.files()), (before, files))
+
+    def test_the_chosen_folder_gets_its_name_too_if_it_is_the_event(self):
+        for name, new in (("Northstar 2025 Baycity", self.EVENT), ("Northstar footage", self.EVENT), ("MISC", ""), (self.EVENT, "")):
+            self.make(*(f"SSD/{name}/{file}" for file in self.EVENT_FILES))
+            before, files, top = self.tree(), self.files(), self.root / "SSD" / name
+            result, moves, stays = self.sort(top, *self.PLACES)
+            self.assertEqual((result["new_name"], stays), (new, []))
+            count = arrange.apply(top, moves, result["root_mark"], name=new, inside=result["inside"])
+            self.assertEqual(count, len(moves) + bool(new))
+            now = arrange.new_place(top, new)
+            self.assertEqual(self.seen(self.root / "SSD"), [new or name])
+            inside = now if new or name == self.EVENT else now / self.EVENT
+            self.assertEqual(self.seen(inside), [f"{self.EVENT}_{kind}" for kind in ("Documents", "Photos", "Video")])
+            self.assertEqual(sorted(self.files().values()), sorted(files.values()))
+            self.assertEqual(arrange.undo(now), [])
+            self.assertEqual((self.tree(), self.files()), (before, files))
+            shutil.rmtree(self.root / "SSD")
+
+    def test_a_chosen_folder_keeps_its_name_when_that_is_safer(self):
+        self.make(*(f"SSD/Northstar 2025 Baycity/{file}" for file in self.EVENT_FILES), f"SSD/{self.EVENT}/other.txt")
+        top = self.root / "SSD/Northstar 2025 Baycity"
+        self.assertEqual(self.sort(top, *self.PLACES)[0]["new_name"], "")  # that name is taken
+        shutil.rmtree(self.root / "SSD" / self.EVENT)
+        self.assertEqual(self.sort(top, *self.PLACES)[0]["new_name"], self.EVENT)
+        with mock.patch.object(Path, "home", return_value=self.root / "SSD"):
+            self.assertEqual(self.sort(top, *self.PLACES)[0]["new_name"], "")
+        try:
+            (self.root / "SSD/old name").symlink_to(top)
+        except OSError:
+            return  # no shortcuts on this disk
+        self.assertEqual(self.sort(top, *self.PLACES)[0]["new_name"], "")
+        (self.root / "SSD/old name").unlink()
+        (self.root / "SSD/latest").symlink_to(top / "Photos")
+        self.assertEqual(self.sort(top, *self.PLACES)[0]["new_name"], "")
+        (self.root / "SSD/latest").unlink()
+        (self.root / "SSD" / self.EVENT).symlink_to(self.root / "gone")
+        self.assertEqual(self.sort(top, *self.PLACES)[0]["new_name"], "")
+
+    def test_a_name_taken_meanwhile_leaves_the_folder_its_own(self):
+        self.make(*(f"SSD/Northstar 2025 Baycity/{file}" for file in self.EVENT_FILES))
+        before, top = self.tree(), self.root / "SSD/Northstar 2025 Baycity"
+        result, moves, _stays = self.sort(top, *self.PLACES)
+        (self.root / "SSD" / self.EVENT).mkdir()
+        self.assertEqual(arrange.apply(top, moves, result["root_mark"], name=self.EVENT, inside=result["inside"]), len(moves))
+        self.assertEqual(arrange.new_place(top, self.EVENT), top)
+        self.assertEqual(arrange.undo(top), [])
+        (self.root / "SSD" / self.EVENT).rmdir()
+        self.assertEqual(self.tree(), before)
+
+    def seen(self, folder):
+        return sorted(name for name in os.listdir(folder) if not name.startswith("._"))
+
+    def test_a_change_inside_a_folder_that_gets_a_new_name_stops_it(self):
+        for where, name in (("SSD", "Northstar 2025 Baycity"), ("SSD/Northstar 2025 Baycity", "")):
+            for change in ("new", "other"):
+                self.make(*(f"SSD/Northstar 2025 Baycity/{file}" for file in self.EVENT_FILES))
+                top = self.root / where
+                result, moves, _stays = self.sort(top, *self.PLACES)
+                if change == "new":
+                    (top / name / "Photos/late.jpg").write_text("late")
+                else:
+                    (top / name / "Photos/P1.jpg").write_text("another picture")
+                before = self.tree()
+                with self.assertRaisesRegex(SystemExit, "changed since the preview"):
+                    arrange.apply(top, moves, result["root_mark"], name=result["new_name"], inside=result["inside"])
+                self.assertEqual((self.tree(), arrange.find(top)), (before, (None, None)))
+                shutil.rmtree(self.root / "SSD")
+
+    def test_a_failed_last_save_puts_the_chosen_folders_name_back_too(self):
+        self.make(*(f"SSD/Northstar 2025 Baycity/{file}" for file in self.EVENT_FILES))
+        before, top, real, count = self.tree(), self.root / "SSD/Northstar 2025 Baycity", arrange.save, [0]
+        result, moves, _stays = self.sort(top, *self.PLACES)
+
+        def fails(record, data):
+            count[0] += 1
+            if count[0] == 3:  # after the rename of the chosen folder
+                raise OSError(28, "No space left on device")
+            real(record, data)
+        with mock.patch.object(arrange, "save", fails), self.assertRaisesRegex(SystemExit, "Everything was put back"):
+            arrange.apply(top, moves, result["root_mark"], name=self.EVENT, inside=result["inside"])
+        self.assertEqual((self.tree(), arrange.find(top)), (before, (None, None)))
+
+    def test_an_old_name_that_is_taken_keeps_the_way_back(self):
+        self.make(*(f"SSD/Northstar 2025 Baycity/{file}" for file in self.EVENT_FILES))
+        before, top = self.tree(), self.root / "SSD/Northstar 2025 Baycity"
+        result, moves, _stays = self.sort(top, *self.PLACES)
+        arrange.apply(top, moves, result["root_mark"], name=self.EVENT, inside=result["inside"])
+        top.mkdir()
+        sorted_now = self.tree()
+        with self.assertRaisesRegex(SystemExit, "Something else is called"):
+            arrange.undo(self.root / "SSD" / self.EVENT)
+        self.assertEqual(self.tree(), sorted_now)
+        top.rmdir()
+        self.assertEqual(arrange.undo(self.root / "SSD" / self.EVENT), [])
+        self.assertEqual(self.tree(), before)
+
+    def test_a_strangers_folder_is_never_renamed_on_the_way_back(self):
+        self.make(f"SSD/Northstar 2025 Baycity/{self.EVENT}_Photos/P1.jpg")
+        top, other = self.root / "SSD/Northstar 2025 Baycity", self.root / "SSD" / self.EVENT
+        result, moves, _stays = self.sort(top)
+        real = arrange.rename_new
+
+        def swapped(source, target):
+            if source == top:  # moved away in the Finder, and another folder took the new name
+                top.rename(self.root / "elsewhere")
+                other.mkdir()
+            real(source, target)
+        with mock.patch.object(arrange, "rename_new", swapped), self.assertRaises((SystemExit, OSError)):
+            arrange.apply(top, moves, result["root_mark"], name=self.EVENT, inside=result["inside"])
+        self.assertTrue(other.is_dir())
+        self.assertFalse(top.exists())
+
+    def test_a_way_back_blocked_twice_leaves_nothing_extra(self):
+        self.make(*(f"SSD/Northstar 2025 Baycity/{file}" for file in self.EVENT_FILES))
+        before, top = self.tree(), self.root / "SSD"
+        result, moves, _stays = self.sort(top, *self.PLACES)
+        arrange.apply(top, moves, result["root_mark"])
+        extra = top / self.EVENT / f"{self.EVENT}_Documents/mine.txt"
+        extra.write_text("mine")
+        (top / "Northstar 2025 Baycity").mkdir()
+        self.assertNotEqual(arrange.undo(top), [])
+        self.assertTrue(extra.is_file())
+        extra.unlink()
+        (top / "Northstar 2025 Baycity").rmdir()
+        self.assertEqual(arrange.undo(top), [])
+        self.assertEqual(self.tree(), before)
+
+    def test_only_a_new_name_for_the_chosen_folder(self):
+        self.make(f"SSD/Northstar 2025 Baycity/{self.EVENT}_Photos/P1.jpg", f"SSD/Northstar 2025 Baycity/{self.EVENT}_Video/C1.MP4")
+        before, top = self.tree(), self.root / "SSD/Northstar 2025 Baycity"
+        result, moves, _stays = self.sort(top)
+        self.assertEqual((moves, result["new_name"]), ([], self.EVENT))
+        (self.root / "SSD" / self.EVENT).mkdir()
+        with self.assertRaisesRegex(SystemExit, "Something else is called"):
+            arrange.apply(top, moves, result["root_mark"], name=self.EVENT, inside=result["inside"])
+        self.assertEqual(arrange.find(top), (None, None))
+        (self.root / "SSD" / self.EVENT).rmdir()
+        self.assertEqual(arrange.apply(top, moves, result["root_mark"], name=self.EVENT, inside=result["inside"]), 1)
+        self.assertEqual(arrange.undo(self.root / "SSD" / self.EVENT), [])
+        self.assertEqual(self.tree(), before)
+
+    def test_another_city_is_another_event(self):
+        self.make("Northstar 2025 Baycity/hill.jpg", "Northstar 2025 Baycity/bay notes.docx", "Northstar 2025 Baycity/passport scan.pdf")
+        _result, moves, _stays = self.sort(self.root, ("hill", "Northstar_2025_Hilltown/Photos"), ("bay", "Northstar_2025_Hilltown/Documents"))
+        self.assertEqual([one for one in moves if one.get("rename")], [])
+
+    def test_a_folder_a_shortcut_leads_into_is_not_renamed(self):
+        self.make(*(f"Northstar 2025 Baycity/{file}" for file in self.EVENT_FILES))
+        try:
+            (self.root / "old").symlink_to(self.root / "Northstar 2025 Baycity/Day 1")
+        except OSError:
+            self.skipTest("no shortcuts on this disk")
+        _result, moves, stays = self.sort(self.root, *self.PLACES)
+        self.assertNotIn("Northstar 2025 Baycity", [one["from"] for one in moves if one.get("rename")])
+        self.assertIn("Northstar 2025 Baycity/Day 1", [path for path, _why in stays])
+
+    def test_random_layouts_come_back_even_after_a_crash(self):
+        class Crash(BaseException):
+            pass
+        rolls, real = random.Random(7), arrange.rename_new
+        folders = ["", "a", "b", "a/Selects", "b/Selects", "Northstar 2025 Baycity", "Northstar 2025 Baycity/Day 1", "c/Card 1", "d/Card 1",
+                   "Photos", "a/x/y", "docs", "docs/All", f"Northstar 2025 Baycity/{self.EVENT}_Photos", "b/passport scans"]
+        places = [f"{self.EVENT}/Photos", f"{self.EVENT}/Video", f"{self.EVENT}/Video/Day 1", self.EVENT, "Photos", "All", "a", "Papers/All", "Papers"]
+
+        def crashing(after):
+            left = [after]
+
+            def rename(source, target):
+                if not left[0]:
+                    raise Crash
+                left[0] -= 1
+                real(source, target)
+            return mock.patch.object(arrange, "rename_new", rename)
+        renamed = crashed = 0
+        for turn in range(15 if self.place else 120):
+            hold = self.root / f"round {turn}"
+            top = hold / rolls.choice(["Work", "Northstar 2025 Baycity", "Northstar stuff"])
+            self.make(*{f"{top.relative_to(self.root)}/{rolls.choice(folders)}/{rolls.choice(['C1.MP4', 'C1.XML', 'P1.jpg', 'plan.pdf', 'x.wav'])}"
+                        for _ in range(rolls.randint(2, 22))})
             before, files = self.tree(), self.files()
-            result = tidy.prepare(top)
+            few = rolls.sample(places, rolls.randint(1, 4))
+            with mock.patch.object(tidy, "obvious", lambda item, root="": None):
+                result = tidy.prepare(top)
             for item in result["items"]:
-                item["by"], item["folder_to"] = "ergo", rolls.choice(["Northstar_2025_Baycity/Photos", "Northstar_2025_Baycity/Video",
-                                                                      "Photos", "All", "a"])
-            tidy.name_events(result["items"], top.name)
-            tidy.keep_apart(result["items"], top.name)
+                if not item["private"]:
+                    item["by"], item["folder_to"] = "ergo", rolls.choice(few)
+            name = result["new_name"] = tidy.new_name(top, result["items"], result["shortcuts"])
+            tidy.name_events(result["items"], name or top.name)
+            tidy.keep_apart(result["items"], name or top.name, top)
             moves, stays = arrange.plan_moves(top, result)
             self.assertEqual([stay for stay in stays if "same name" in stay[1]], [], turn)
-            if moves:
-                arrange.apply(top, moves, result["root_mark"])
-                self.assertEqual(sorted(self.files().values()), sorted(files.values()))
-                self.assertEqual(arrange.undo(top), [])
-            self.assertEqual((self.tree(), self.files()), (before, files))
+            renamed += sum(bool(one.get("rename")) for one in moves)
+            if moves or name:
+                try:
+                    with crashing(rolls.randint(0, len(moves)) if turn % 2 else 9999), mock.patch.object(arrange, "put_back", lambda *a: []):
+                        arrange.apply(top, moves, result["root_mark"], name=name, inside=arrange.held(top))
+                except Crash:
+                    crashed += 1
+                self.assertEqual(sorted(self.files().values()), sorted(files.values()), turn)
+                for after in (rolls.randint(0, len(moves)), 9999):  # the way back can be cut off too
+                    try:
+                        with crashing(after):
+                            self.assertEqual(arrange.undo(next(path for path in hold.iterdir() if path.is_dir())), [], turn)
+                        break
+                    except Crash:
+                        crashed += 1
+            self.assertEqual((self.tree(), self.files()), (before, files), turn)
+        self.assertGreater(renamed, 10)
+        self.assertGreater(crashed, 5)
 
     def test_the_disk_itself_refuses_to_replace(self):
         self.make("a.txt", "b.txt")
@@ -277,7 +501,7 @@ class Moving(unittest.TestCase):
         with self.assertRaises(SystemExit):  # nothing new on top of a half-finished round
             again = self.preview("Other: 1-2")
             arrange.apply(self.root, [{"from": "stuff/beta notes.pdf", "to": "q/beta notes.pdf",
-                                       "mark": arrange.mark(self.root / "stuff/beta notes.pdf")}], again["root_mark"])
+                                       "mark": arrange.mark(next(self.root.rglob("beta notes.pdf")))}], again["root_mark"])
         self.assertEqual(arrange.undo(self.root), [])
         self.assertEqual(self.tree(), before)
 

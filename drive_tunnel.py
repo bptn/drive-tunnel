@@ -38,7 +38,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.4.1"
+VERSION = "1.4.2"
 
 
 def typed_command(link: str = "/usr/local/bin/drive-tunnel") -> str:
@@ -3611,13 +3611,18 @@ class Browser:
         except tidy.Trouble as trouble:
             self.note = str(trouble)
             return
-        moves, stays = arrange.plan_moves(root, finished)
-        self.sorted = {"root": root, "result": finished, "moves": moves, "seen": tidy.sections(finished, stays), "done": 0}
+        planned = self.wait_for("Working out the new layout\u2026", lambda tell: arrange.plan_moves(root, finished))
+        if planned is None:
+            self.note = "Stopped. Nothing was moved."
+            return
+        moves, stays = planned
+        self.sorted = {"root": root, "result": finished, "moves": moves, "seen": tidy.sections(finished, stays, moves), "done": 0,
+                       "name": finished["new_name"]}
         self.sorted_top, self.sorted_before = 0, False
 
     def draw_sorted(self, lines: list, width: int, height: int) -> None:
         now, seen = self.sorted, self.sorted["seen"]
-        name, moves = printable(now["root"].name), len(now["moves"])
+        name, moves = printable(now["root"].name), len(now["moves"]) + bool(now.get("name"))
         self.clicks[len(lines) + 1] = ("organize", ("back",))
         lines.append(paint("\u2190 Choose another folder (Esc)", "gray"))
         if now["done"]:
@@ -3673,7 +3678,7 @@ class Browser:
         if not now.get("shown"):
             self.note = "Make this window taller to see the layout first."
             return
-        if now["done"] or not moves:
+        if now["done"] or not (moves or now["name"]):
             self.note = "There is nothing to move."
             return
         if not self.hold_uploads([root]):
@@ -3687,7 +3692,9 @@ class Browser:
 
         try:
             self.working("Moving\u2026 Please wait.")
-            now["done"] = arrange.apply(root, moves, now["result"]["root_mark"], tell)
+            now["done"] = arrange.apply(root, moves, now["result"]["root_mark"], tell, now["name"], now["result"]["inside"])
+            now["root"] = arrange.new_place(root, now["name"])
+            self.trail = [now["root"] if path == root else path for path in self.trail]
             self.sorted_top, self.sorted_before, self.sizes = 0, False, {}
             self.disk, self.plan, self.only = None, None, ()  # a rename plan made before this is out of date
         except (SystemExit, OSError) as exc:
@@ -3700,7 +3707,10 @@ class Browser:
         if not record:
             self.note = "There is nothing to put back in this folder."
             return
-        moves = [printable(f"{one['to']}  ->  {one['from']}") for one in record["moves"]]
+        moves = [printable(f"{one['to']}  ->  {one.get('at', one['from'])}") for one in record["moves"]]
+        old = arrange.old_place(root, record)
+        if old != root:
+            moves.insert(0, printable(f"{root.name}  ->  {old.name}"))
         rest = [f"and {len(moves) - 8} more"] if len(moves) > 8 else []
         if not self.yes_no(f"Put {plural(len(moves), 'item')} back where they were in {root.name}?", (*moves[:8], *rest)):
             self.note = "Cancelled. Nothing was moved."
@@ -3710,6 +3720,8 @@ class Browser:
         try:
             self.working("Putting things back\u2026 Please wait.")
             blocked = arrange.undo(root)
+            if not root.exists():
+                self.trail = [old if path == root else path for path in self.trail]
             self.sorted, self.sizes = {}, {}
             self.disk, self.plan, self.only = None, None, ()  # a rename plan made before this is out of date
             self.note = arrange.blocked_message(blocked) if blocked else Toned("Done. Everything is back where it was.", "green")
