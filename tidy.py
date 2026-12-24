@@ -526,7 +526,8 @@ def split_event(path: str, root: str = "") -> tuple:
 
 def kinds_in(item: dict) -> set:
     if item["why"] == "camera card":
-        return {"card"}
+        found = {kind_of(name) for name in item.get("inside", [])} & {"video", "photo", "sound"}
+        return {"photo"} if found == {"photo"} else {"card"}  # a photographer's card has no footage on it
     note = f"{item['names'][0]}_README.txt"
     names = [name for name in item.get("inside", []) if Path(name).suffix and name != note] if item["folder"] else item["names"]
     return {kind_of(name) for name in names if Path(name).suffix.lower() not in HELPERS | {".aae"}}
@@ -619,7 +620,8 @@ def name_events(items: list, root: str = "") -> None:
             count(item, 1)
             continue
         if item["why"] and (own in organize.CARD_ROOTS or organize.CARD_NAME.fullmatch(own)):  # the camera's own name
-            name = full_name(head, [*below, "RawFootage"], {"card"})
+            photos = kinds_in(item) == {"photo"}
+            name = full_name(head, [*below, "Raw" if photos else "RawFootage"], {"photo"} if photos else {"card"})
             item["lands"] = f"{base}/{own}" if name == base.rpartition("/")[2] else f"{base}/{name}/{own}".strip("/")
             count(item, 1)
             continue
@@ -630,6 +632,8 @@ def name_events(items: list, root: str = "") -> None:
         if name not in (head, last):
             choices.append(f"{base}/{name}".strip("/"))
         # It becomes that folder only if nothing else goes there. A folder moves as one piece.
+        if item["why"]:  # a card whose name says no more than the folder it goes into
+            choices.append(f"{base}/{full_name(head, [*below, own, 'Card'], kinds_in(item))}".strip("/"))
         came = item["where"].rpartition("/")[2]
         if came and not event_year(came):  # Cam A/Selects and Cam B/Selects both want one name: the second says whose it is
             choices.append(f"{base}/{full_name(head, [*below, came, own], kinds_in(item))}".strip("/"))

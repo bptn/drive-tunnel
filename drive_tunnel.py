@@ -38,7 +38,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.4.2"
+VERSION = "1.4.3"
 
 
 def typed_command(link: str = "/usr/local/bin/drive-tunnel") -> str:

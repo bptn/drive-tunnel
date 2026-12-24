@@ -207,6 +207,28 @@ class Moving(unittest.TestCase):
             self.assertEqual((self.tree(), self.files()), (before, files))
             shutil.rmtree(self.root / "SSD")
 
+    def test_a_card_with_only_photos_is_not_called_video(self):
+        top = self.root / "SSD/Northstar 2025 Baycity"
+        for clip, name, empty in ((None, "Photos_Raw", True), ("C1.MP4", "Video_RawFootage", True), (None, "Photos_Raw_Card", False)):
+            card = "SSD/Northstar 2025 Baycity/Northstar 2025 Raw Photos/DCIM"
+            self.make(f"{card}/100CAM/_A1.CR3", f"{card}/100CAM/_A2.CR3", f"{card}/MSC/M1.CTG", *([f"{card}/100CAM/{clip}"] if clip else []),
+                      "SSD/Northstar 2025 Baycity/RAW & JPEG/_B1.RAF", "SSD/Northstar 2025 Baycity/RAW & JPEG/_B1.JPG")
+            if empty:  # beside DCIM, so DCIM is the card. Without it, the folder around DCIM is
+                (top / "Northstar 2025 Raw Photos/MISC").mkdir()
+            before = self.tree()
+            result, moves, stays = self.sort(top, ("", f"{self.EVENT}_Raw_Photos"))
+            self.assertEqual(stays, [])
+            arrange.apply(top, moves, result["root_mark"], name=self.EVENT, inside=result["inside"])
+            now = self.root / "SSD" / self.EVENT
+            place = next(path for path in now.rglob("DCIM"))
+            self.assertIn(name, place.parent.name)
+            self.assertTrue(place.parent.name.startswith(self.EVENT))
+            if not clip and empty:
+                self.assertEqual(place, now / f"{self.EVENT}_Photos_Raw/DCIM")
+            self.assertEqual(arrange.undo(now), [])
+            self.assertEqual(self.tree(), before)
+            shutil.rmtree(self.root / "SSD")
+
     def test_a_chosen_folder_keeps_its_name_when_that_is_safer(self):
         self.make(*(f"SSD/Northstar 2025 Baycity/{file}" for file in self.EVENT_FILES), f"SSD/{self.EVENT}/other.txt")
         top = self.root / "SSD/Northstar 2025 Baycity"
