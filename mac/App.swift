@@ -20,7 +20,11 @@ struct DriveTunnelApp: App {
                 Button("Choose Files to Upload\u{2026}") { engine.tab = .uploads; engine.chooseFiles(to: engine.state.destination) }
                     .keyboardShortcut("u").disabled(engine.state.destination.isEmpty)
                 Divider()
-                Button("Search & Commands\u{2026}") { engine.showCommands.toggle(); engine.showThemes = false }.keyboardShortcut("k")
+                Button("Search & Commands\u{2026}") {
+                    guard engine.question == nil, engine.fatal.isEmpty else { return }
+                    if engine.showThemes { engine.closeThemeSwitcher(apply: false) }
+                    engine.showCommands.toggle()
+                }.keyboardShortcut("k")
             }
             CommandGroup(replacing: .saveItem) {
                 Button("Close") { NSApp.keyWindow is NSPanel ? NSApp.keyWindow?.close() : NSApp.terminate(nil) }.keyboardShortcut("w")

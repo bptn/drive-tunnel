@@ -12,23 +12,27 @@ struct MainView: View {
             theme.background
 
             VStack(spacing: 0) {
-                header
-                Group {
-                    if engine.tab == .organize {
-                        OrganizeView()
-                    } else if !engine.signedIn {
-                        SetupView()
-                    } else if engine.tab == .drive || engine.state.step == "folder" {
-                        DriveView()
-                    } else {
-                        UploadsView()
+                VStack(spacing: 0) {
+                    header
+                    Group {
+                        if engine.tab == .organize {
+                            OrganizeView()
+                        } else if !engine.signedIn {
+                            SetupView()
+                        } else if engine.tab == .drive || engine.state.step == "folder" {
+                            DriveView()
+                        } else {
+                            UploadsView()
+                        }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .disabled(overlayOpen)
+
                 bottomBar
+                    .disabled(engine.question != nil || !engine.fatal.isEmpty || engine.showCommands)
             }
             .ignoresSafeArea(.container, edges: .top)
-            .disabled(overlayOpen)
 
             // Right-aligned toast sits above the pinned 42 pt bottom bar (never covers the counter).
             if let note = engine.note {
@@ -256,16 +260,17 @@ struct MainView: View {
     @ViewBuilder
     private var bottomKeys: some View {
         if engine.showThemes {
-            BottomKey(key: "\u{2191}\u{2193}", label: "Preview") {}
+            BottomKey(key: "\u{2191}\u{2193}", label: "Preview")
             BottomKey(key: "Enter", label: "Apply", accent: true) { engine.closeThemeSwitcher(apply: true) }
             BottomKey(key: "Esc", label: "Restore") { engine.closeThemeSwitcher(apply: false) }
             BottomKey(key: "/", label: "Search & commands") { engine.closeThemeSwitcher(apply: false); engine.showCommands = true }
         } else if engine.tab == .organize, let preview = engine.preview, preview.done == 0, preview.moves > 0 {
-            BottomKey(key: "Y", label: "Yes", accent: true) { engine.say("accept", ["id": preview.id]) }
+            // Only the confirm band's YesNo (with its 0.5 s delay) may accept a preview.
+            BottomKey(key: "\u{2318}Y", label: "Yes", accent: true)
             BottomKey(key: "N", label: "No") { engine.closePreview() }
             BottomKey(key: "Esc", label: "Back") { engine.closePreview() }
         } else if engine.tab == .organize, let plan = engine.plan, plan.ready > 0 {
-            BottomKey(key: "Y", label: "Yes", accent: true) { engine.say("accept", ["id": plan.id]) }
+            BottomKey(key: "\u{2318}Y", label: "Yes", accent: true)
             BottomKey(key: "N", label: "No") { engine.closePreview() }
             BottomKey(key: "Esc", label: "Back") { engine.closePreview() }
         } else if engine.tab == .organize {
@@ -274,6 +279,9 @@ struct MainView: View {
                 if let path = engine.target?.path ?? engine.trail.last { engine.send(path) }
             }
             BottomKey(key: "C", label: "Compress") { engine.act("compress") }
+            if engine.putBackPath != nil {
+                BottomKey(key: "\u{2318}Z", label: "Put back") { engine.act("put_back") }
+            }
             BottomKey(key: "O", label: "Finder") {
                 if let path = engine.picked ?? engine.trail.last {
                     NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
@@ -281,13 +289,21 @@ struct MainView: View {
             }
             BottomKey(key: "/", label: "Search & commands") { engine.showCommands = true }
         } else if engine.tab == .drive {
-            BottomKey(key: "Enter", label: "Open", accent: true) {}
+            BottomKey(key: "Enter", label: "Open", accent: true) {
+                if let id = engine.drivePicked, let row = engine.driveRows.first(where: { $0.id == id && $0.folder }) {
+                    engine.openDrive(engine.stack + [Place(id: row.id, name: row.name)])
+                }
+            }
             BottomKey(key: "U", label: "Upload here") {
                 if let path = engine.sending { engine.upload([path], to: engine.stack) }
                 else if !engine.stack.isEmpty { engine.chooseFiles(to: engine.stack) }
             }
-            BottomKey(key: "N", label: "New folder") {}
-            BottomKey(key: "\u{2318}F", label: "Find") {}
+            BottomKey(key: "N", label: "New folder") {
+                if !engine.stack.isEmpty { engine.driveNaming = true }
+            }
+            BottomKey(key: "\u{2318}F", label: "Find") {
+                engine.focusFilterTick += 1
+            }
             BottomKey(key: "/", label: "Search & commands") { engine.showCommands = true }
         } else {
             let selected = engine.state.uploads.first { $0.id == engine.pickedUpload }
@@ -396,6 +412,7 @@ struct MainView: View {
 struct ThemeSheet: View {
     @EnvironmentObject private var engine: Engine
     @Environment(\.theme) private var theme
+    @State private var arrowMonitor: Any?
 
     private var coreRows: [PickerRow] {
         engine.visiblePickerRows.dropFirst().filter { engine.themes[$0.id]?.pack == "core" }
@@ -406,7 +423,20 @@ struct ThemeSheet: View {
         return engine.visiblePickerRows.dropFirst().filter { engine.themes[$0.id]?.pack == "collector" }
     }
 
+    private var orderedIds: [String] {
+        let auto = engine.visiblePickerRows.first(where: { $0.id == "auto" }).map { [$0.id] } ?? []
+        return auto + coreRows.map(\.id) + collectorRows.map(\.id)
+    }
+
     private var selectedId: String { engine.trying ?? engine.state.theme }
+
+    private func moveSelection(by delta: Int) {
+        let ids = orderedIds
+        guard !ids.isEmpty else { return }
+        let currentIndex = ids.firstIndex(of: selectedId) ?? 0
+        let next = (currentIndex + delta + ids.count) % ids.count
+        engine.trying = ids[next]
+    }
 
     var body: some View {
         let sheetHeight: Double = collectorRows.isEmpty ? 280 : 520
@@ -506,6 +536,20 @@ struct ThemeSheet: View {
                 Button("") { engine.closeThemeSwitcher(apply: false) }.keyboardShortcut(.cancelAction).opacity(0)
                 Button("") { engine.closeThemeSwitcher(apply: true) }.keyboardShortcut(.defaultAction).opacity(0)
             }
+            .onAppear {
+                arrowMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                    switch event.keyCode {
+                    case 123: moveSelection(by: -1); return nil // left
+                    case 124: moveSelection(by: 1); return nil  // right
+                    case 125: moveSelection(by: 1); return nil  // down
+                    case 126: moveSelection(by: -1); return nil // up
+                    default: return event
+                    }
+                }
+            }
+            .onDisappear {
+                if let arrowMonitor { NSEvent.removeMonitor(arrowMonitor); self.arrowMonitor = nil }
+            }
         }
         .accessibilityAddTraits(.isModal)
     }
@@ -584,6 +628,11 @@ struct CommandBar: View {
                 engine.showCommands = false; engine.tab = .organize; engine.chooseFolder()
             },
         ]
+        if engine.putBackPath != nil {
+            all.append(Action(id: "undo", label: "/undo \u{2014} Put back last sort", hint: "\u{2318}Z", symbol: "arrow.uturn.backward") {
+                engine.showCommands = false; engine.tab = .organize; engine.act("put_back")
+            })
+        }
         if engine.signedIn {
             all.append(Action(id: "choose-files", label: "Choose files to upload\u{2026}", hint: "\u{2318}U", symbol: "arrow.up") {
                 engine.showCommands = false; engine.chooseFiles(to: engine.state.destination)

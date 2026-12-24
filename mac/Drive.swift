@@ -3,8 +3,6 @@ import SwiftUI
 struct DriveView: View {
     @EnvironmentObject private var engine: Engine
     @Environment(\.theme) private var theme
-    @State private var picked: String?
-    @State private var naming = false
     @State private var newName = ""
     @State private var filter = ""
 
@@ -70,7 +68,7 @@ struct DriveView: View {
                 }
             }
         }
-        .onChange(of: engine.stack) { _ in picked = nil; naming = false; filter = "" }
+        .onChange(of: engine.stack) { _ in engine.drivePicked = nil; engine.driveNaming = false; filter = "" }
     }
 
     // MARK: - Flat Tinted Handoff Band (54 pt, no gradient outline)
@@ -186,7 +184,7 @@ struct DriveView: View {
                     engine.openDrive(engine.stack)
                     engine.listDrives()
                 }
-                Button { newName = ""; naming = true } label: {
+                Button { newName = ""; engine.driveNaming = true } label: {
                     Label("New folder", systemImage: "plus")
                 }
                 .buttonStyle(QuietButton(small: true))
@@ -196,7 +194,7 @@ struct DriveView: View {
 
             ListHeader()
 
-            if naming {
+            if engine.driveNaming {
                 HStack(spacing: 10) {
                     Image(systemName: "folder")
                         .foregroundStyle(theme.color("primary"))
@@ -205,7 +203,7 @@ struct DriveView: View {
                         .font(.system(size: 13))
                         .foregroundStyle(theme.color("textPrimary"))
                         .onSubmit(create)
-                    Button("Cancel") { naming = false }
+                    Button("Cancel") { engine.driveNaming = false }
                         .buttonStyle(QuietButton(small: true))
                         .keyboardShortcut(.cancelAction)
                     Button("Create\u{2026}", action: create)
@@ -232,13 +230,13 @@ struct DriveView: View {
                 ScrollView {
                     LazyVStack(spacing: 1) {
                         ForEach(shown) { row in
-                            let isSelected = picked == row.id
+                            let isSelected = engine.drivePicked == row.id
                             Row(
                                 selected: isSelected,
                                 height: 34,
                                 horizontalPadding: 12,
                                 spacing: 10,
-                                pick: { picked = row.id },
+                                pick: { engine.drivePicked = row.id },
                                 open: { if row.folder { engine.openDrive(engine.stack + [Place(id: row.id, name: row.name)]) } }
                             ) {
                                 Image(systemName: symbol(for: row.name, folder: row.folder))
@@ -293,7 +291,8 @@ struct DriveView: View {
     private func create() {
         let name = newName.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return }
-        naming = false
+        engine.driveNaming = false
+        newName = ""
         engine.say("new_folder", ["stack": engine.placeInDrive(engine.stack), "name": name])
     }
 }

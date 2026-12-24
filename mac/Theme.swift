@@ -47,7 +47,7 @@ struct Theme: Codable, Equatable {
     // MARK: - Derived flat colors (computed from tokens, never hardcoded in views)
 
     /// Flat chrome fill for header and bottom bar:
-    /// dark = mix(bg, surface, 0.85); light = mix(surface, #FFFFFF, 0.25).
+    /// dark = mix(bg, surface, 0.85); light = mix(surface, white, 0.25).
     var chromeFill: Color {
         let a = RGB.parse(dark ? bg : surface)
         let b = dark ? RGB.parse(surface) : RGB(r: 1, g: 1, b: 1)
@@ -81,7 +81,7 @@ struct Theme: Codable, Equatable {
         return RGB.mix(RGB.parse(primary), RGB(r: 1, g: 1, b: 1), 0.10).color
     }
 
-    /// Text on a solid primary button: #FFFFFF or #0B0D12, whichever has higher WCAG contrast.
+    /// Text on a solid primary button: white or near-black, whichever has higher WCAG contrast.
     var onPrimary: Color {
         let p = RGB.parse(primary)
         let white = RGB(r: 1, g: 1, b: 1)

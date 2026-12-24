@@ -28,6 +28,14 @@ struct OrganizeView: View {
                             .frame(width: 250)
                     }
                 }
+                .background {
+                    if engine.putBackPath != nil, engine.busy.text.isEmpty {
+                        Button("") { engine.act("put_back") }
+                            .keyboardShortcut("z", modifiers: .command)
+                            .opacity(0)
+                            .accessibilityHidden(true)
+                    }
+                }
             }
         }
     }
@@ -402,33 +410,12 @@ struct ResultCard: View {
     }
 }
 
-// MARK: - AI Sort Preview (one linked NOW -> AFTER table)
+// MARK: - AI Sort Preview (flush side-by-side NOW / AFTER trees — exact Python plan)
 
 struct PreviewView: View {
     @EnvironmentObject private var engine: Engine
     @Environment(\.theme) private var theme
     let preview: Preview
-
-    private struct DiffRow: Identifiable {
-        let id: Int
-        let now: String
-        let after: String
-        let kind: String // "Moved", "Renamed", "Unchanged"
-    }
-
-    private var diffRows: [DiffRow] {
-        let count = max(preview.before.count, preview.after.count)
-        return (0..<count).map { i in
-            let b = i < preview.before.count ? preview.before[i].trimmingCharacters(in: .whitespaces) : ""
-            let a = i < preview.after.count ? preview.after[i].trimmingCharacters(in: .whitespaces) : ""
-            let kind: String
-            if b.isEmpty && !a.isEmpty { kind = "Moved" }
-            else if a.isEmpty || b == a { kind = "Unchanged" }
-            else if b.hasSuffix("/") && a.hasSuffix("/") { kind = "Renamed" }
-            else { kind = "Moved" }
-            return DiffRow(id: i, now: b.isEmpty ? "\u{2014}" : b, after: a.isEmpty ? "\u{2014}" : a, kind: kind)
-        }
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -455,76 +442,16 @@ struct PreviewView: View {
 
             Hairline()
 
-            // Linked column header
-            GeometryReader { geo in
-                let afterX = geo.size.width * 0.47
-                HStack(spacing: 0) {
-                    SectionTitle(preview.done > 0 ? "BEFORE" : "NOW")
-                        .frame(width: afterX - 24, alignment: .leading)
-                    SectionTitle("AFTER")
-                        .foregroundStyle(theme.color("ai"))
-                    Spacer()
-                    SectionTitle("CHANGE")
-                }
-                .padding(.horizontal, 24)
-                .frame(height: 28)
+            // Side-by-side exact tree columns (never zipped by line index).
+            HStack(spacing: 0) {
+                treeColumn(title: preview.done > 0 ? "BEFORE" : "NOW", role: "primary", lines: preview.before)
+                Hairline(vertical: true)
+                treeColumn(title: "AFTER", role: "ai", lines: preview.after)
             }
-            .frame(height: 28)
-
-            Hairline()
-
-            // Single linked hairline table
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(diffRows) { row in
-                        GeometryReader { geo in
-                            let role = row.kind == "Renamed" ? "ai" : row.kind == "Unchanged" ? "attention" : "primary"
-                            let leftWidth = max(120, geo.size.width * 0.47 - 70)
-                            HStack(spacing: 0) {
-                                HStack(spacing: 8) {
-                                    Image(systemName: row.kind == "Unchanged" ? "lock" : (row.now.hasSuffix("/") ? "folder" : "doc"))
-                                        .font(.system(size: 13, weight: .medium))
-                                        .foregroundStyle(theme.color(row.kind == "Unchanged" ? "attention" : "textSecondary"))
-                                        .frame(width: 16)
-                                    Text(row.now)
-                                        .font(.system(size: 12.5, weight: .medium, design: .monospaced))
-                                        .foregroundStyle(theme.color("textPrimary"))
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                }
-                                .frame(width: leftWidth, alignment: .leading)
-
-                                Image(systemName: "arrow.right")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(theme.color(row.kind == "Unchanged" ? "textSecondary" : "ai"))
-                                    .frame(width: 46)
-
-                                HStack(spacing: 8) {
-                                    Image(systemName: row.kind == "Unchanged" ? "lock" : (row.after.hasSuffix("/") ? "folder" : "doc"))
-                                        .font(.system(size: 13, weight: .medium))
-                                        .foregroundStyle(theme.color(row.kind == "Unchanged" ? "attention" : "ai"))
-                                        .frame(width: 16)
-                                    Text(row.after)
-                                        .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(theme.color(row.kind == "Unchanged" ? "textSecondary" : "textPrimary"))
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                }
-
-                                Spacer(minLength: 12)
-
-                                Badge(text: row.kind, role: role)
-                            }
-                            .padding(.horizontal, 24)
-                            .frame(height: 40)
-                        }
-                        .frame(height: 40)
-                        Hairline()
-                    }
-                }
-            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if !preview.notes.isEmpty {
+                Hairline()
                 ScrollView(.horizontal, showsIndicators: false) {
                     Text(preview.notes.joined(separator: "  \u{00B7}  "))
                         .font(.system(size: 11.5))
@@ -533,8 +460,9 @@ struct PreviewView: View {
                         .padding(.vertical, 9)
                 }
                 .background(Color(token: theme.surface).opacity(0.45))
-                Hairline()
             }
+
+            Hairline()
 
             // Flush 66 pt confirm band
             HStack(spacing: 14) {
@@ -584,6 +512,43 @@ struct PreviewView: View {
             .background(theme.bandFill)
         }
     }
+
+    private func treeColumn(title: String, role: String, lines: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Badge(text: title, role: role)
+                Spacer()
+            }
+            .padding(.horizontal, 20)
+            .frame(height: 36)
+            Hairline()
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 5) {
+                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                        let text = line.trimmingCharacters(in: .whitespaces)
+                        let folder = text.hasSuffix("/")
+                        let depth = line.prefix { $0 == " " }.count
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Image(systemName: folder ? "folder" : "doc")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(theme.color(folder ? (role == "ai" ? "ai" : "primary") : "textSecondary"))
+                                .frame(width: 14)
+                            Text(folder ? String(text.dropLast()) : text)
+                                .font(.system(size: 12.5, weight: folder ? .semibold : .regular, design: .monospaced))
+                                .foregroundStyle(theme.color(folder ? "textPrimary" : "textSecondary"))
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.leading, Double(depth) * 8)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
 }
 
 // MARK: - Rename Plan (same linked NOW -> AFTER hairline table)
@@ -624,7 +589,7 @@ struct PlanView: View {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(plan.rows.enumerated()), id: \.offset) { _, row in
-                        let badgeText = row.kind == "skip" ? "Unchanged" : row.kind == "move" ? "Moved" : "Renamed"
+                        let badgeText = row.kind == "skip" ? "Left as is" : row.kind == "move" ? "Moved" : "Renamed"
                         let role = row.kind == "skip" ? "attention" : row.kind == "move" ? "primary" : "ai"
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 10) {

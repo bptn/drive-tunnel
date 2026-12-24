@@ -104,6 +104,15 @@ final class Engine: ObservableObject {
     @Published var showCommands = false
     @Published var themeBeforePreview: String?
     @Published var pickedUpload: String?
+    @Published var drivePicked: String?
+    @Published var driveNaming = false
+    @Published var focusFilterTick = 0
+
+    /// The path eligible for Put back (highlighted row or open folder), if any.
+    var putBackPath: String? {
+        guard let path = target?.path ?? trail.last, canPutBack.contains(path) else { return nil }
+        return path
+    }
 
     // ORGANIZE
     @Published var disks: [FileRow] = []

@@ -97,26 +97,31 @@ struct KeyCap: View {
 }
 
 /// Clickable key chip + mono label pair for the pinned bottom bar.
+/// When `action` is nil, renders as a non-interactive hint chip (never fires an action on click).
 struct BottomKey: View {
     @Environment(\.theme) private var theme
     @State private var over = false
     let key, label: String
     var accent = false
-    let action: () -> Void
+    var action: (() -> Void)? = nil
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 7) {
-                KeyCap(key: key, accent: accent)
-                Text(label)
-                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(theme.color(over ? "textPrimary" : "textSecondary"))
-                    .fixedSize()
-            }
-            .contentShape(Rectangle())
+        let content = HStack(spacing: 7) {
+            KeyCap(key: key, accent: accent)
+            Text(label)
+                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(theme.color(action != nil && over ? "textPrimary" : "textSecondary"))
+                .fixedSize()
         }
-        .buttonStyle(.plain)
-        .onHover { over = $0 }
+        .contentShape(Rectangle())
+
+        if let action {
+            Button(action: action) { content }
+                .buttonStyle(.plain)
+                .onHover { over = $0 }
+        } else {
+            content
+        }
     }
 }
 
@@ -247,6 +252,7 @@ struct Crumbs: View {
 
 /// "Find a name  ⌘F" field: 28 pt tall, radius 6 pt.
 struct Filter: View {
+    @EnvironmentObject private var engine: Engine
     @Environment(\.theme) private var theme
     @FocusState private var typing: Bool
     @Binding var text: String
@@ -282,6 +288,7 @@ struct Filter: View {
         .background(Color(token: theme.chipBg), in: RoundedRectangle(cornerRadius: 6))
         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(typing ? theme.color("primary") : Color(token: theme.border), lineWidth: 1))
         .background { Button("") { typing = true }.keyboardShortcut("f").opacity(0).accessibilityHidden(true) }
+        .onChange(of: engine.focusFilterTick) { _ in typing = true }
     }
 }
 

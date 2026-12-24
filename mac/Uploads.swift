@@ -191,7 +191,8 @@ struct UploadRow: View {
                 Spacer(minLength: 10)
 
                 if item.status == "done" {
-                    Badge(text: "\u{2713} Byte-verified", role: "verified")
+                    let verified = item.detail.localizedCaseInsensitiveContains("matches") || item.detail.localizedCaseInsensitiveContains("verified")
+                    Badge(text: verified ? "\u{2713} Byte-verified" : "Done", role: "verified")
                 }
 
                 if mine {

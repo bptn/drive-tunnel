@@ -71,8 +71,8 @@ enum Live {
         engine.answer("y")
         until("uploaded") { engine.state.uploads.first?.status == "done" }
         until("shown on UPLOADS") { engine.tab == .uploads }
-        engine.say("theme", ["theme": "solar-dark"])
-        until("theme changed") { engine.theme.id == "solar-dark" }
+        engine.say("theme", ["theme": "cyber-dark"])
+        until("theme changed") { engine.theme.id == "cyber-dark" }
         Pictures.draw(nil, NSSize(width: 1120, height: 720), to: picture)
         var closed = false
         engine.quit { closed = true }
