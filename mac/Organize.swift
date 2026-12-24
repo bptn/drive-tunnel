@@ -380,33 +380,36 @@ struct ResultCard: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            let good = engine.result[0].hasPrefix("Done")
-            Image(systemName: good ? "checkmark.circle" : "exclamationmark.circle")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(theme.color(good ? "verified" : "attention"))
-            VStack(alignment: .leading, spacing: 3) {
-                Text(engine.result[0])
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(theme.color("textPrimary"))
-                ForEach(Array(engine.result.dropFirst().prefix(6).enumerated()), id: \.offset) { _, line in
-                    Text(line)
-                        .font(.system(size: 12))
-                        .foregroundStyle(theme.color("textSecondary"))
+        if let first = engine.result.first {
+            let rest = Array(engine.result.dropFirst())
+            HStack(alignment: .top, spacing: 10) {
+                let good = first.hasPrefix("Done")
+                Image(systemName: good ? "checkmark.circle" : "exclamationmark.circle")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(theme.color(good ? "verified" : "attention"))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(first)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(theme.color("textPrimary"))
+                    ForEach(Array(rest.prefix(6).enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.system(size: 12))
+                            .foregroundStyle(theme.color("textSecondary"))
+                    }
+                    if rest.count > 6 {
+                        Text("and \(rest.count - 6) more")
+                            .font(.system(size: 12))
+                            .foregroundStyle(theme.color("textSecondary"))
+                    }
                 }
-                if engine.result.count > 7 {
-                    Text("and \(engine.result.count - 7) more")
-                        .font(.system(size: 12))
-                        .foregroundStyle(theme.color("textSecondary"))
-                }
+                Spacer()
+                IconButton(name: "Close", symbol: "xmark", size: 22) { engine.result = [] }
             }
-            Spacer()
-            IconButton(name: "Close", symbol: "xmark", size: 22) { engine.result = [] }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(Color(token: theme.chipBg))
+            .overlay(alignment: .bottom) { Hairline() }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(Color(token: theme.chipBg))
-        .overlay(alignment: .bottom) { Hairline() }
     }
 }
 
