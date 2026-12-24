@@ -20,6 +20,7 @@ struct MainView: View {
                 .padding(18).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .ignoresSafeArea(.container, edges: .top)  // the header is the title bar
+            .disabled(engine.question != nil || !engine.fatal.isEmpty)  // Y, N and Esc belong to what is on top
             VStack(spacing: 10) {
                 Spacer()
                 if let note = engine.note { NoteView(note: note) }
@@ -249,8 +250,10 @@ struct QuestionView: View {
                         }
                     }
                 }
-                ForEach(Array(question.lines.filter { !$0.isEmpty }.enumerated()), id: \.offset) { _, line in
-                    Text(line).font(.system(size: 13)).foregroundStyle(theme.color("textSecondary")).fixedSize(horizontal: false, vertical: true)
+                if question.lines.reduce(0, { $0 + $1.count / 70 + 1 }) > 11 {
+                    ScrollView { VStack(alignment: .leading, spacing: 8) { lines }.frame(maxWidth: .infinity, alignment: .leading) }.frame(height: 220)
+                } else {
+                    lines
                 }
                 if !question.warning.isEmpty { Text(question.warning).font(.system(size: 13)).foregroundStyle(theme.color("attention")) }
                 if !question.list.isEmpty {
@@ -272,6 +275,12 @@ struct QuestionView: View {
         }
         .task { try? await Task.sleep(for: .seconds(0.5)); ready = true }
         .accessibilityAddTraits(.isModal)
+    }
+
+    private var lines: some View {
+        ForEach(Array(question.lines.filter { !$0.isEmpty }.enumerated()), id: \.offset) { _, line in
+            Text(line).font(.system(size: 13)).foregroundStyle(theme.color("textSecondary")).fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private func listed(_ count: Int, @ViewBuilder _ rows: () -> some View) -> some View {

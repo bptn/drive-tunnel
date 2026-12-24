@@ -10,8 +10,10 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
+import desktop  # noqa: E402
 import fake_drive  # noqa: E402
 import themes  # noqa: E402
 
@@ -179,7 +181,9 @@ class SignedIn(App):
         self.assertIn("Every byte", " ".join(said))
         self.assertTrue((self.ssd / "Harbor.zip").exists() and (folder / "a.txt").exists())
         self.say("compress", path=str(self.ssd), trail=[])  # never a whole disk by accident
-        self.wait("note", lambda message: "Open a drive or folder" in message["text"])
+        self.wait("note", lambda message: "inside it" in message["text"])
+        self.say("compress", path=str(folder), trail=[str(self.ssd), str(folder)])  # the open folder itself, which stays open
+        self.wait("organize", lambda message: message["trail"] == [str(self.ssd), str(folder)])
 
     def test_folders_and_drives_are_listed(self):
         (self.ssd / "Films").mkdir()
@@ -190,7 +194,8 @@ class SignedIn(App):
         self.say("folder", path=str(self.ssd))
         self.assertEqual([(row["name"], row["folder"], row["size"]) for row in self.wait("folder")["rows"]],
                          [("Films", True, "\u2026"), ("notes.txt", False, "2 B")])
-        self.assertEqual(self.wait("size")["size"], "2.0 KB")
+        self.say("folder", path="")  # a disk came or went: the open folder is still measured
+        self.assertEqual(self.wait("sizes")["sizes"], {str(self.ssd / "Films"): "2.0 KB"})
         self.say("drive", id="")
         self.assertEqual([(row["name"], row["mine"]) for row in self.wait("drive")["rows"]], [("My Drive", True), ("Team drive", False)])
         self.say("new_folder", stack=[MY_DRIVE], name="Raw")
@@ -282,6 +287,41 @@ class Wording(unittest.TestCase):
                      "Open a drive or folder, then highlight what to compress and press C.",
                      desktop.d.try_again(desktop.d.CANCELLED), desktop.d.try_again(desktop.d.OFFLINE + "."), desktop.d.try_again(desktop.d.REFUSED)):
             self.assertIsNone(re.search(r"[Pp]ress |highlight", desktop.words(text)), desktop.words(text))
+
+
+
+class Account(unittest.TestCase):
+    """Nothing about the account happens without its question, even when an upload ends at that moment."""
+
+    def app(self, uploading):
+        sent = []
+        app = desktop.Desktop(object(), "t@example.com", sent.append)
+        app.uploads.current = uploading
+        app.account_menu = mock.Mock(side_effect=AssertionError("went ahead"))
+        return app, sent
+
+    def test_an_upload_stops_it_before_anything_is_asked(self):
+        for choice in ("out", "switch"):
+            app, _sent = self.app({"id": "1"})
+            app.do_account({"choice": choice})
+            app.account_menu.assert_not_called()
+            self.assertIn("Pause your uploads", app.note)
+
+    def test_closing_during_the_sharing_question_saves_no_answer(self):
+        app, _sent = self.app(None)
+        app.leaving = True
+        with mock.patch.object(desktop.d, "set_sharing") as saved:
+            app.ask_to_share()
+            saved.assert_not_called()
+            self.assertFalse(app.yes_no("Anything?"))
+
+    def test_an_unexpected_error_lets_the_next_action_start(self):
+        app, sent = self.app(None)
+        over = mock.Mock()
+        app.do_rules = mock.Mock(side_effect=RuntimeError("odd"))
+        app.act({"do": "rules"}, over)
+        over.assert_called_once()
+        self.assertIn("odd", [one["text"] for one in sent if one["type"] == "note"])
 
 
 if __name__ == "__main__":

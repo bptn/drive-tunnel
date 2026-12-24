@@ -115,6 +115,7 @@ final class Engine: ObservableObject {
     @Published var stack: [Place] = []
     @Published var driveRows: [DriveRow] = []
     @Published var driveError = ""
+    @Published var drivesError = ""  // the list at the side
     @Published var loadingDrive = false
     @Published var sending: String?  // chosen on ORGANIZE, waiting for its place
 
@@ -133,7 +134,7 @@ final class Engine: ObservableObject {
     }
 
     var signedIn: Bool { !state.account.isEmpty }
-    var uploading: Bool { state.uploads.contains { $0.status == "uploading" && $0.computer.isEmpty } }
+    var uploading: Bool { process != nil && state.uploads.contains { $0.status == "uploading" && $0.computer.isEmpty } }
 
     // MARK: starting and stopping
 
@@ -234,17 +235,22 @@ final class Engine: ObservableObject {
             if let picked, !rows.contains(where: { $0.path == picked }) { self.picked = nil }
         case "back":
             if text("id") == trail.last { canPutBack = Set(raw["paths"] as? [String] ?? []) }
-        case "size":
-            if text("id") == trail.last, let at = rows.firstIndex(where: { $0.path == text("path") }) { rows[at].size = text("size") }
+        case "sizes":
+            guard text("id") == trail.last, let sizes = raw["sizes"] as? [String: String] else { return }
+            rows = rows.map { row in
+                var row = row
+                row.size = sizes[row.path] ?? row.size
+                return row
+            }
         case "drive":
             guard let listing = made(Listing<DriveRow>.self) else { return }
-            if listing.id.isEmpty { drives = listing.rows }
+            if listing.id.isEmpty { (drives, drivesError) = (listing.rows, listing.error) }
             guard listing.id == (stack.last?.id ?? "") else { return }
             (driveRows, driveError, loadingDrive) = (listing.rows, listing.error, false)
         case "organize":
             guard let now = made(Organized.self) else { return }
             (preview, plan, result) = (now.preview, now.plan, now.result)
-            trail = now.trail
+            if now.trail != trail { (trail, rows, picked, filter, loadingRows) = (now.trail, [], nil, "", !now.trail.isEmpty) }
         case "refresh":
             lookAgain()
         case "show":
@@ -274,7 +280,13 @@ final class Engine: ObservableObject {
 
     private func lookAgain() {
         if !trail.isEmpty { say("folder", ["path": trail.last!]) } else { say("folder", ["path": ""]) }
-        if signedIn { say("drive", ["id": stack.last?.id ?? ""]) }
+        guard signedIn else { return }
+        if let here = stack.last { say("drive", ["id": here.id]) }
+        listDrives()
+    }
+
+    func listDrives() {
+        if signedIn { say("drive", ["id": ""]) }
     }
 
     private func disksChanged() {
@@ -290,15 +302,20 @@ final class Engine: ObservableObject {
         self.question = nil
     }
 
+    /// A preview can't be closed while it is being carried out, or while a question is open.
+    private var held: Bool { question != nil || (preview != nil || plan != nil) && !busy.text.isEmpty }
+
     func openFolder(_ path: [String]) {
+        guard !held else { return }
         (trail, picked, rows, rowsError, result, canPutBack) = (path, nil, [], "", [], [])
         loadingRows = !path.isEmpty
         filter = ""
         if preview != nil || plan != nil { (preview, plan) = (nil, nil); say("close_preview") }
-        say("folder", ["path": path.last ?? ""])
+        say("folder", ["path": path.last ?? "", "leave": path.isEmpty])
     }
 
     func closePreview() {
+        guard !held else { return }
         (preview, plan, result) = (nil, nil, [])
         say("close_preview")
         say("folder", ["path": trail.last ?? ""])
@@ -314,13 +331,13 @@ final class Engine: ObservableObject {
         } else if what == "sort" {
             say(what, ["path": here, "trail": trail, "inside": true])
         } else {
-            say(what, ["path": here, "trail": Array(trail.dropLast())])
+            say(what, ["path": here, "trail": trail])
         }
     }
 
     func receive(_ urls: [URL]) {
         let paths = urls.filter(\.isFileURL).map(\.path)
-        guard let first = paths.first else { return }
+        guard let first = paths.first, question == nil else { return }
         var folder: ObjCBool = false
         FileManager.default.fileExists(atPath: first, isDirectory: &folder)
         if folder.boolValue {
@@ -341,7 +358,7 @@ final class Engine: ObservableObject {
     func placeInDrive(_ stack: [Place]) -> [[String: String]] { stack.map { ["id": $0.id, "name": $0.name] } }
 
     func upload(_ paths: [String], to stack: [Place]) {
-        guard !paths.isEmpty else { return }
+        guard !paths.isEmpty, question == nil else { return }
         guard !stack.isEmpty else { note = Note(text: "Open a drive first, then drag it in again.", color: "attention"); return }
         say("upload", ["paths": paths, "stack": placeInDrive(stack)])
     }
@@ -353,6 +370,7 @@ final class Engine: ObservableObject {
     }
 
     func chooseFiles(to stack: [Place]) {
+        guard question == nil else { return }
         let panel = NSOpenPanel()
         (panel.canChooseFiles, panel.canChooseDirectories, panel.allowsMultipleSelection) = (true, true, true)
         panel.message = "Choose files or folders to upload."
@@ -361,6 +379,7 @@ final class Engine: ObservableObject {
     }
 
     func chooseFolder() {
+        guard !held else { return }
         let panel = NSOpenPanel()
         (panel.canChooseFiles, panel.canChooseDirectories) = (false, true)
         panel.message = "Choose the folder to organize."

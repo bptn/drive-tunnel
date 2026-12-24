@@ -232,7 +232,10 @@ class Desktop(d.Browser):
                 self.asking.notify_all()
 
     def choose(self, title: str, more: tuple = (), whole: bool = False) -> tuple:
-        answer = "y" if self.question(title, more) == "y" else "n"
+        said = self.question(title, more)
+        if not said:
+            return "", ("key", "q")  # the app is closing: not a no to remember
+        answer = "y" if said == "y" else "n"
         return answer, ("key", answer)
 
     def may_send(self, result: dict) -> bool:
@@ -351,13 +354,15 @@ class Desktop(d.Browser):
         self.sorted, self.disk, self.plan, self.only, self.result = {}, None, None, (), []
 
     def do_put_back(self, message: dict) -> None:
-        trail = message.get("trail", [])
         self.point_at(message)
         self.put_back_highlighted()
-        self.trail = [path for path in self.trail if path.is_dir()] if trail else []
+        self.trail = [path for path in self.trail if path.is_dir()]
 
     def do_compress(self, message: dict) -> None:
-        self.point_at(message)
+        path = self.point_at(message)
+        if path in (*d.connected_disks(), *d.my_folders(), Path.home()) or path.parent in (Path("/"), Path("/Volumes")):
+            self.note = "Choose a folder or file inside it to compress."
+            return
         self.compress_highlighted()
 
     def do_zip_events(self, message: dict) -> None:
@@ -476,7 +481,10 @@ class Desktop(d.Browser):
         choice = {"switch": "1", "out": "2", "share": "3", "code": "4"}.get(message.get("choice"))
         if not choice:
             return
-        if choice in "12" and not self.uploads.current and not self.yes_no(
+        if choice in "12" and self.uploads.current:
+            self.note = d.Toned("Pause your uploads first.", "attention")
+            return
+        if choice in "12" and not self.yes_no(
                 "Switch to another Google account?" if choice == "1" else "Sign out of Drive Tunnel?",
                 (d.leaving_warning(0, False),)):
             return
@@ -491,10 +499,11 @@ class Desktop(d.Browser):
         name = message["do"]
         try:
             getattr(self, f"do_{name}")(message)
-        except TROUBLE as exc:
+        except (Exception, SystemExit) as exc:  # the app must be able to go on after anything
             self.note = d.Toned(d.scrub(str(exc) or type(exc).__name__), "error")
-        self.keyboard.fresh()
-        over()
+        finally:
+            self.keyboard.fresh()
+            over()
         self.send("busy", text="")
         if name in ("sort", "accept", "close_preview", "put_back", "compress", "zip_events"):
             self.tell_organize()
@@ -531,17 +540,20 @@ class Lists:
 
     def __init__(self, desktop: Desktop):
         self.desktop = desktop
-        self.wanted = {"folder": 0, "drive": 0}
-        self.locks = {"folder": threading.Lock(), "drive": threading.Lock()}
+        kinds = ("folder", "drive", "folder list", "drive list")  # the lists at the side never cancel the open folder
+        self.wanted = dict.fromkeys(kinds, 0)
+        self.locks = {kind: threading.Lock() for kind in kinds}
 
     def ask(self, kind: str, message: dict) -> None:
-        self.wanted[kind] += 1
-        number = self.wanted[kind]
-        threading.Thread(target=self.work, args=(kind, message, number), daemon=True).start()
+        which = kind if message.get("path") or message.get("id") else f"{kind} list"
+        if message.get("leave"):
+            self.wanted[kind] += 1  # nothing is open now: stop measuring, so the disk can be ejected
+        self.wanted[which] += 1
+        threading.Thread(target=self.work, args=(kind, which, message, self.wanted[which]), daemon=True).start()
 
-    def work(self, kind: str, message: dict, number: int) -> None:
-        with self.locks[kind]:
-            if number != self.wanted[kind]:
+    def work(self, kind: str, which: str, message: dict, number: int) -> None:
+        with self.locks[which]:
+            if number != self.wanted[which]:
                 return
             try:
                 getattr(self, kind)(message, number)
@@ -569,11 +581,17 @@ class Lists:
             if arrange.find(path)[1] or organize.last_round(path)[0]:
                 back.append(str(path))
         send("back", id=here, paths=back)
+        sizes, told = {}, time.monotonic()  # several at once: a folder can hold thousands
         for path in folders:
             size = compress.folder_size(path, gone)
             if gone():
                 return
-            send("size", id=here, path=str(path), size="" if size is None else d.human(size))
+            sizes[str(path)] = "" if size is None else d.human(size)
+            if time.monotonic() - told > 0.25:
+                send("sizes", id=here, sizes=sizes)
+                sizes, told = {}, time.monotonic()
+        if sizes:
+            send("sizes", id=here, sizes=sizes)
 
     def drive(self, message: dict, _number: int) -> None:
         auth, here = self.desktop.auth, message.get("id") or ""
@@ -611,6 +629,7 @@ def run(lines, send) -> None:
     desktop = LIVE = Desktop(None, "not signed in", send)
     d.SINK = desktop.uploads
     lists, todo, doing = Lists(desktop), queue.Queue(), threading.Event()
+    starting = threading.Lock()
     shared_asked = []
 
     def work() -> None:
@@ -626,17 +645,20 @@ def run(lines, send) -> None:
                 send({"type": "refresh"})
             if (desktop.auth and d.sharing() is None and not shared_asked and not doing.is_set()
                     and any(item["status"] == "done" for item in list(uploads.items))):
-                shared_asked.append(True)
-                start({"do": "share"})
+                if start({"do": "share"}, quiet=True):
+                    shared_asked.append(True)
             time.sleep(0.4)
 
-    def start(message: dict) -> None:
-        if doing.is_set():
+    def start(message: dict, quiet: bool = False) -> bool:
+        with starting:
+            if not doing.is_set():
+                doing.set()
+                desktop.keyboard.fresh()
+                todo.put(message)
+                return True
+        if not quiet:
             send({"type": "note", "text": "Finish what is open first.", "color": "attention"})
-            return
-        doing.set()
-        desktop.keyboard.fresh()
-        todo.put(message)
+        return False
 
     WORKER = threading.Thread(target=work, daemon=True)
     WORKER.start()

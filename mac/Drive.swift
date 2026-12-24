@@ -59,7 +59,10 @@ struct DriveView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 4) {
                 let mine = engine.drives.filter(\.mine), shared = engine.drives.filter { !$0.mine }
-                if engine.drives.isEmpty { ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(20) }
+                if !engine.drivesError.isEmpty {
+                    Text(engine.drivesError).font(.system(size: 12)).foregroundStyle(theme.color("attention")).fixedSize(horizontal: false, vertical: true)
+                    Button("Try again") { engine.listDrives() }.buttonStyle(QuietButton(small: true))
+                } else if engine.drives.isEmpty { ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(20) }
                 if !mine.isEmpty { SectionTitle("PERSONAL").padding(.leading, 6).padding(.vertical, 4) }
                 ForEach(mine) { drive($0, "person.crop.circle.fill", "personal") }
                 if !shared.isEmpty { SectionTitle("SHARED DRIVES").padding(.leading, 6).padding(.top, 14).padding(.bottom, 4) }
