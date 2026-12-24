@@ -1064,7 +1064,7 @@ class Progress:
             self.positions[path] = position
             self.moved += sent
             now = time.time()
-            if now - self.drawn < 0.5 or not sys.stderr.isatty():
+            if now - self.drawn < 0.5 or (not SINK and not sys.stderr.isatty()):
                 return
             self.drawn = now
             done = sum(self.positions.values())
