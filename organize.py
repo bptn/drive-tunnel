@@ -751,8 +751,9 @@ def identity(path: Path) -> list:
 MADE_UP = 2 ** 63  # exFAT gives an empty file a number from here up, and a new one now and then
 
 
-def same_identity(now: list, known: list) -> bool:
-    return now == known or (len(known) == 2 and now[1] == known[1] and min(now[0], known[0]) >= MADE_UP)
+def same_identity(now: list, known: list | None) -> bool:
+    """`known` is empty if a round stopped before it was written down. Then nothing matches."""
+    return now == known or (bool(known) and len(known) == 2 and now[1] == known[1] and min(now[0], known[0]) >= MADE_UP)
 
 
 def digest(text: str) -> str:

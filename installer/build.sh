@@ -38,8 +38,8 @@ tar -xzf "$WORK/python.tar.gz" -C "$INSIDE"
 )
 
 echo "Building the app..."
-cp drive_tunnel.py compress.py organize.py filetypes.py tidy.py arrange.py LICENSE installer/third-party-licenses.txt "installer/Drive Tunnel.command" "$INSIDE/"
-chmod 755 "$INSIDE/Drive Tunnel.command"
+cp drive_tunnel.py compress.py organize.py filetypes.py tidy.py arrange.py LICENSE installer/third-party-licenses.txt "installer/Drive Tunnel.command" installer/drive-tunnel "$INSIDE/"
+chmod 755 "$INSIDE/Drive Tunnel.command" "$INSIDE/drive-tunnel"
 [ -z "$CONTACT" ] || printf '%s\n' "$CONTACT" > "$INSIDE/contact.txt"
 cp -R installer/pages installer/scripts "$WORK/"
 CONTACT="${CONTACT:-the person who manages Drive Tunnel}" "$INSIDE/python/bin/python3.14" -I -B -c '
@@ -67,7 +67,8 @@ codesign --force --sign - "$WORK/root/Drive Tunnel.app"  # not an Apple Develope
 
 echo "Checking it..."
 codesign --verify --strict "$WORK/root/Drive Tunnel.app"
-"$INSIDE/python/bin/python3.14" -I -B "$INSIDE/drive_tunnel.py" selftest
+ln -s "$INSIDE/drive-tunnel" "$WORK/drive-tunnel"  # the way the installer links it
+"$WORK/drive-tunnel" selftest
 
 echo "Making the installer..."
 pkgbuild --analyze --root "$WORK/root" "$WORK/app.plist" >/dev/null

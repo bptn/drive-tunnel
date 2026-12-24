@@ -2,7 +2,8 @@
 # Runs as an administrator before anything is copied. Never closes a running copy: it may be uploading.
 APP="/Applications/Drive Tunnel.app"
 running() {
-    /usr/bin/pgrep -qf '^python/bin/python3\.14 -I -B drive_tunnel\.py'
+    # Opened from Applications, or with `drive-tunnel` in Terminal.
+    /usr/bin/pgrep -qf '^(/Applications/Drive Tunnel\.app/Contents/Resources/)?python/bin/python3\.14 -I -B (/Applications/Drive Tunnel\.app/Contents/Resources/)?drive_tunnel\.py'
     case $? in 0) return 0 ;; 1) return 1 ;; *) exit 1 ;; esac  # can't tell: change nothing
 }
 

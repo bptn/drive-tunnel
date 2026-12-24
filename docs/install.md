@@ -18,13 +18,19 @@ You need two files:
 
 If macOS asks whether Terminal can use files on a removable volume, click **Allow**. Drive Tunnel runs in a Terminal window and needs this to read external drives.
 
+## Open it from Terminal
+
+Type `drive-tunnel` in any Terminal window. It is the same app, with the same sign-in and uploads list. `drive-tunnel --help` lists the commands for people who like to type, and `drive-tunnel selftest` checks that it works without signing in.
+
+If something on the Mac already used that name, the installer leaves it alone, and you open Drive Tunnel from Applications.
+
 ## Update
 
 When a newer version is out, the top of the window says so. Quit Drive Tunnel, download the new installer and run it. If Drive Tunnel is still open, the installer asks you to quit it and never closes it for you. After an update, open it from Applications. Your sign-in, settings and uploads list are kept.
 
 ## Remove
 
-Press `S` on the UPLOADS tab and sign out. Then drag Drive Tunnel from Applications to the Trash.
+Press `S` on the UPLOADS tab and sign out. Then drag Drive Tunnel from Applications to the Trash. To remove the Terminal command too, run `sudo rm /usr/local/bin/drive-tunnel`.
 
 ## For the person who manages the Macs
 

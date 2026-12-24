@@ -965,6 +965,7 @@ class SameThing(unittest.TestCase):
         self.assertFalse(organize.same_identity([high, 1.5], [high, 1.6]))
         self.assertFalse(organize.same_identity([7, 1.5], [8, 1.5]))
         self.assertFalse(organize.same_identity([7, 1.5], []))
+        self.assertFalse(organize.same_identity([7, 1.5], None))  # a round that stopped before it was written down
 
 
 if __name__ == "__main__":

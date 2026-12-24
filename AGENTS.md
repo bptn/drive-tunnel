@@ -43,7 +43,7 @@ Everything is in `drive_tunnel.py`.
 - Someone who skips a step can finish it by opening FOLDERS or UPLOADS: `Browser.finish_setup` leaves the view, runs `set_up`, and comes back.
 - `Latest` keeps only the newest message on screen during steps 1 and 2.
 - `Browser.ask_to_share` runs after the first upload finishes, never during setup.
-- `installer/build.sh` makes the Mac installer ([docs/install.md](docs/install.md)). The app only opens Terminal on `Drive Tunnel.command`, with its own Python. `DRIVE_TUNNEL_APP` marks that copy, and only that copy looks for a newer release (`newer_version`). A new `.py` file must be added to the `cp` line there. `installer/scripts` opens the app after a first install only, and refuses to replace a running copy. The help contact comes from `installer/contact.txt`, which git ignores. Never commit it, and never attach a `-private` installer to a release.
+- `installer/build.sh` makes the Mac installer ([docs/install.md](docs/install.md)). The app only opens Terminal on `Drive Tunnel.command`, with its own Python. `DRIVE_TUNNEL_APP` marks that copy, and only that copy looks for a newer release (`newer_version`). A new `.py` file must be added to the `cp` line there. `installer/drive-tunnel` starts it from Terminal, through a link in `/usr/local/bin`. `installer/scripts` opens the app after a first install only, and refuses to replace a running copy. The help contact comes from `installer/contact.txt`, which git ignores. Never commit it, and never attach a `-private` installer to a release.
 
 ## Behavior to know about
 

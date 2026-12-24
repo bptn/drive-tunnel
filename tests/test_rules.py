@@ -2043,9 +2043,9 @@ class OrganizeScreen(Base):
         self.assertEqual(browser.highlighted_folder(), root.resolve())
         browser.trail, browser.cursor = [root.parent], 2
         self.assertEqual(browser.highlighted_folder(), other.resolve())
-        browser.trail, browser.cursor = [root.parent, root], 0
-        browser.use_disk(root)  # Enter on the first row: the way back stays
-        self.assertEqual(browser.trail, [root.parent, root])
+        browser.trail, browser.cursor = [root.parent, root], 1
+        browser.use_disk(root)  # already open: the way back stays, and the keys act on this folder
+        self.assertEqual((browser.trail, browser.highlighted_folder()), ([root.parent, root], root.resolve()))
 
     def test_sorting_can_be_put_back_after_the_folder_is_dropped_in_again(self):
         browser, root, _sent, frames, _config = self.sorting("y", "y", "y", "y")

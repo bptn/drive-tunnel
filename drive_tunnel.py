@@ -39,6 +39,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
 VERSION = "1.3.0"
+COMMAND = "drive-tunnel" if os.environ.get("DRIVE_TUNNEL_APP") else "python3 drive_tunnel.py"  # what to type in Terminal
 RELEASES = "https://github.com/bptn/drive-tunnel/releases/latest"
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -402,14 +403,14 @@ def load_client() -> dict:
     if "client_id" in config and "client_secret" in config:
         return config
     raise SystemExit(
-        "Drive Tunnel isn't connected to Google yet. In your work account, create a Desktop OAuth client, then run:\n  python3 drive_tunnel.py auth --client ~/Downloads/client_secret.json\nFor step-by-step help, see docs/setup.md."
+        f"Drive Tunnel isn't connected to Google yet. In your work account, create a Desktop OAuth client, then run:\n  {COMMAND} auth --client ~/Downloads/client_secret.json\nFor step-by-step help, see docs/setup.md."
     )
 
 
 def saved_destination() -> dict:
     dest = load_config().get("destination") or {}
     if not dest.get("folder_id") or not dest.get("drive_name"):
-        raise SystemExit("You haven't chosen an upload folder yet. To choose one, run: python3 drive_tunnel.py dest")
+        raise SystemExit(f"You haven't chosen an upload folder yet. To choose one, run: {COMMAND} dest")
     return dest
 
 
@@ -530,7 +531,7 @@ class Auth:
         if token.get("access_token") and time.time() < token.get("expiry", 0) - 60:
             return token["access_token"]
         if not token.get("refresh_token"):
-            raise SystemExit("You're not signed in. To sign in, run: python3 drive_tunnel.py auth")
+            raise SystemExit(f"You're not signed in. To sign in, run: {COMMAND} auth")
         status, _headers, payload = post_form(
             TOKEN_URL,
             {
@@ -1690,7 +1691,7 @@ def command_auth(args) -> None:
     keep_sign_in(token, email)
     lock.close()
     eprint(tone(f"You're signed in as {email}. Your sign-in is saved on this computer, and other users can't read it.", "green"))
-    eprint("To get started, run: python3 drive_tunnel.py")
+    eprint(f"To get started, run: {COMMAND}")
 
 
 def command_logout(_args) -> None:
@@ -3629,8 +3630,8 @@ class Browser:
         if rules is None:
             self.disk, self.plan = path, None
             self.only = (only.name, organize.identity(only)) if only else ()
-            if not only and self.trail[-1:] != [path]:  # open it, so the keys act on the folder that was dropped in
-                self.trail, self.cursor = [path], 0
+            if not only:  # open it, so the keys act on the folder that was dropped in
+                self.trail, self.cursor = self.trail if self.trail[-1:] == [path] else [path], 0
             self.note = Toned("Add your naming steps file first. Then choose the folder again.", "yellow")
             return
         if not keep_note:
@@ -4985,6 +4986,7 @@ def job_count(value: str) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
+        prog="drive-tunnel" if os.environ.get("DRIVE_TUNNEL_APP") else None,
         description="Upload files and folders from your computer or an external drive to Google Drive."
     )
     parser.set_defaults(func=command_start)

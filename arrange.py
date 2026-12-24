@@ -161,6 +161,13 @@ def save(record: Path, data: dict) -> None:
     organize.write_text_safely(record, json.dumps(data))
 
 
+def is_mac_note(path: Path) -> bool:
+    if path.is_symlink() or not path.is_file():
+        return False
+    with path.open("rb") as file:
+        return file.read(4) == MAC_NOTE
+
+
 def drop_if_empty(folder: Path) -> bool:
     """Remove a folder with nothing in it. A Finder window note does not count as something."""
     try:
@@ -169,7 +176,7 @@ def drop_if_empty(folder: Path) -> bool:
         left = set(os.listdir(folder))
         notes = {FINDER_FILE}
         beside = folder / (BESIDE + FINDER_FILE)
-        if left == {FINDER_FILE, beside.name} and beside.is_file() and beside.read_bytes()[:4] == MAC_NOTE:
+        if left == {FINDER_FILE, beside.name} and is_mac_note(beside):
             notes.add(beside.name)  # really the Mac's note about the other one
         if left - notes or any((folder / name).is_dir() for name in left):
             return False
