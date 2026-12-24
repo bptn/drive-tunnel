@@ -663,6 +663,7 @@ class Themes(Base):
                     (0, "Dark\n", "", "midnight"),
                     (0, "Light\n", "", "daylight"),
                     (1, "", "The domain/default pair of (AppleInterfaceStyle) does not exist", "daylight"),
+                    (1, "", "Error: Could not find key 'AppleInterfaceStyle' in domain 'kCFPreferencesAnyApplication'.", "daylight"),
                     (1, "", "Permission denied", "midnight"),
                     (0, "Broken\n", "", "midnight"),
                 ]:
@@ -760,7 +761,7 @@ class Themes(Base):
         ]
         self.assertFalse(browser.yes_no("Upload these?"))
         self.assertEqual(browser.theme, "cyber-light")
-        self.assertEqual(frames[0], frames[-1])
+        self.assertEqual(*([d.SGR.sub("", row) for row in frame] for frame in (frames[0], frames[-1])))
         self.assertIn("Choose a theme", "\n".join(frames[1]))
         self.assertEqual(frames[-1][-1], d.ANSWERS)
 
@@ -809,10 +810,12 @@ class Themes(Base):
                 output.assert_called_once()
                 frame = output.call_args.args[0]
                 colors = d.theme_colors("midnight", True)
-                for base, text in (("chrome", " account"), ("canvas", " next"), ("selected", "")):
-                    self.assertIn("\033[0m" + colors[base, "text"] + text, frame)
-                self.assertIn("\n\033[0m" + colors["canvas", "text"] * 2 + "\033[K\n", frame)
-                self.assertTrue(frame.endswith("\033[5;1H\033[0m" + colors["canvas", "text"] + "\033[J"))
+                for base, ink, text in (("chrome", "text", " account"), ("canvas", "text", " next"), ("selected", "blue", "")):
+                    self.assertIn("\033[0m" + colors[base, ink] + text, frame)
+                painted = frame.split("\n")
+                self.assertEqual(len(painted), 24)  # every row of the window, to its edge, in the theme
+                self.assertTrue(all(len(d.re.sub(r"\033\[[0-9;]*[A-Za-z]", "", row)) == 80 for row in painted))
+                self.assertTrue(painted[-1].endswith(colors["canvas", "text"] + " " * 80))
                 self.assertIn("\033[38;2;238;242;247;48;2;13;16;23m", frame)
                 browser.apply_theme("daylight")
                 d.screen(rows)
@@ -829,9 +832,21 @@ class Themes(Base):
 
     def test_the_selected_row_has_an_edge_and_keeps_its_columns(self):
         d = self.d
-        row = d.themed_row(d.Selected(" \033[7m clip.mov \033[0m"), d.theme_colors("daylight", True))
-        self.assertEqual(d.SGR.sub("", row), "\u258c clip.mov \033[K")
+        row = d.themed_row(d.Selected(" \033[7m clip.mov \033[0m"), d.theme_colors("daylight", True), 20)
+        self.assertEqual(d.SGR.sub("", row), f"{'\u258c clip.mov ':<20}")
         self.assertIn(d.theme_colors("daylight", True)["selected", "blue"] + " clip.mov", row)
+
+    def test_keys_and_answers_are_drawn_as_buttons(self):
+        d, colors = self.d, self.d.theme_colors("cyber-light", True)
+        keys = d.themed_row(d.legend([("S", "sort"), ("Esc", "back")], 60)[0], colors, 60)
+        for cap in (" S ", " Esc "):
+            self.assertIn(colors["selected", "blue"] + cap, keys)
+        self.assertEqual(d.SGR.sub("", keys).rstrip(), " S sort   Esc back")
+        answers = d.themed_row(d.ANSWERS, colors, 60)
+        self.assertEqual(d.SGR.sub("", answers).rstrip(), d.ANSWERS)  # a click counts by column
+        self.assertIn(colors["selected", "green"] + "Y  Yes", answers)
+        self.assertIn(colors["selected", "red"] + "N  No", answers)
+        self.assertIn(colors["solid", "text"] + " ORGANIZE ", d.themed_row(d.Chrome("\033[1;7;34m ORGANIZE \033[0m"), colors, 60))
 
     def test_faint_colors_move_no_further_than_they_must(self):
         d = self.d
@@ -3643,7 +3658,7 @@ class OrganizeScreen(Base):
         browser.draw([])
         browser.measuring.join()
         browser.draw([])
-        rows = {line.strip(): line for line in frames[-1].splitlines()}
+        rows = {self.d.SGR.sub("", line).strip(): line for line in frames[-1].splitlines()}
         self.assertTrue(any("Northstar" in row and "3.0 KB" in row for row in rows))
         self.assertTrue(any("loose clip.mov" in row and "2.0 KB" in row for row in rows))
         self.assertTrue(any("$100 footage/" in row and "0 B" in row for row in rows))

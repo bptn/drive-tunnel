@@ -38,7 +38,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 
 
 def typed_command(link: str = "/usr/local/bin/drive-tunnel") -> str:
@@ -138,8 +138,7 @@ def auto_theme() -> str:
         return "midnight"
     if style.returncode == 0 and style.stdout.strip() == "Light":
         return "daylight"
-    missing = "AppleInterfaceStyle" in style.stderr and "does not exist" in style.stderr
-    if style.returncode == 1 and (missing or not style.stderr.strip()):
+    if style.returncode == 1 and ("AppleInterfaceStyle" in style.stderr or not style.stderr.strip()):  # each macOS words it differently
         return "daylight"  # macOS leaves AppleInterfaceStyle unset in Light mode
     return "midnight"
 
@@ -2255,6 +2254,10 @@ class Chrome(str):
     """A header or footer row."""
 
 
+class Keys(Chrome):
+    """The keys at the bottom. Each one is drawn as a key cap."""
+
+
 class Selected(str):
     """A selection whose background runs to the edge of the window."""
 
@@ -2297,37 +2300,44 @@ def theme_colors(theme: str, truecolor: bool) -> dict:
                 if contrast(light, behind) >= 4.5:
                     break
             colors[base, role] = f"\033[38;{ink};48;{ground}m"
+    accent = colors["canvas", "blue"][2:-1].split(";48;")[0].split(";", 1)[1]
+    colors["solid", "text"] = f"\033[38;{shown(shades['canvas'])[0]};48;{accent}m"  # the open tab
     return colors
 
 
-def themed_row(line: str, colors: dict) -> str:
+def themed_row(line: str, colors: dict, width: int) -> str:
     base = "selected" if isinstance(line, Selected) else "chrome" if isinstance(line, Chrome) or line == ANSWERS else "canvas"
-    background, ink = base, "text"
-    normal = colors[base, "text"]
-    if base == "selected" and line.startswith(" "):  # an edge, for whoever can't tell the background apart
-        line = f"\033[34m\u258c\033[39m{line[1:]}"
+    usual = "blue" if base == "selected" else "text"
+    background, ink = base, usual
+    if line == ANSWERS:  # two buttons, exactly as wide as what a click answers
+        line = "\033[7;32mY  Yes\033[0m       \033[7;31mN  No\033[0m"
+    elif base == "selected" and line.startswith(" "):  # an edge, for whoever can't tell the background apart
+        line = f"\u258c{line[1:]}"
+    elif isinstance(line, Keys):  # the spaces around a key become part of its cap
+        line = re.sub(r" \033\[1m(.+?)\033\[22m ", "\033[1m\033[7;34m \\1 \033[0m", " " + line)
 
     def style(match: re.Match) -> str:
         nonlocal background, ink
-        attributes, recolor = [], False
-        for code in match[1].split(";"):
+        codes, attributes, recolor = match[1].split(";"), [], False
+        for code in codes:
             if code in ("", "0"):
                 attributes.append("0")
-                background, ink, recolor = base, "text", True
+                background, ink, recolor = base, usual, True
             elif code == "7":
-                background, recolor = "selected", True
-                ink = "blue" if base == "selected" else ink
+                background, recolor = "solid" if codes == ["1", "7", "34"] else "selected", True
             elif code == "39":
-                ink, recolor = "text", True
+                ink, recolor = usual, True
             elif code == "2" or code in INK_ROLES:
                 ink, recolor = "gray" if code == "2" else INK_ROLES[code], True
             else:
                 attributes.append(code)
         sgr = "\033[" + ";".join(attributes) + "m" if attributes else ""
-        return sgr + (colors[background, ink] if recolor else "")
+        return sgr + (colors[background, "text" if background == "solid" else ink] if recolor else "")
 
-    # Clear the trailing cells in the row's own background, including on a blank row.
-    return "\033[0m" + normal + SGR.sub(style, line) + normal + "\033[K"
+    # Real spaces to the edge: not every terminal clears the rest of a row in the row's own color.
+    normal = colors[base, usual]
+    room = " " * max(0, width - columns(SGR.sub("", line)))
+    return "\033[0m" + normal + SGR.sub(style, line) + "\033[0m" + normal + room
 
 
 def screen(lines: list) -> None:
@@ -2338,9 +2348,8 @@ def screen(lines: list) -> None:
     if browser and not os.environ.get("NO_COLOR"):
         truecolor = os.environ.get("COLORTERM", "").lower() in ("truecolor", "24bit")
         colors = theme_colors(browser.shown_theme(), truecolor)
-        frame = "\033[H" + "\n".join(themed_row(line, colors) for line in lines)
-        if len(lines) < size.lines:
-            frame += f"\033[{len(lines) + 1};1H\033[0m" + colors["canvas", "text"] + "\033[J"
+        lines = [*lines, *[""] * (size.lines - len(lines))]
+        frame = "\033[H" + "\n".join(themed_row(line, colors, size.columns) for line in lines)
     else:
         if browser:  # NO_COLOR keeps bold, underlining and selection, in the terminal's own colors.
             def uncolored(match: re.Match) -> str:
@@ -3254,9 +3263,10 @@ class Browser:
         start = len(title) + columns(news) + len(gap) + 1
         self.theme_span = (start, start + len(button.rstrip()) - 1) if button else ()
         self.account_span = (start + len(button), width) if email and who else ()
-        theme = underline(button, button.rstrip()) if button else ""
+        theme = f"\033[7;34m{button.rstrip()}\033[0m{button[len(button.rstrip()):]}" if button else ""
         account = paint(underline(who, who), "blue") if email else f"\033[1m{who}\033[0m"
-        return [Chrome(f"\033[1m{title}\033[0m{paint(news, 'yellow')}{gap}{theme}{account}"), Chrome(self.tab_bar())]
+        shade = "1;34" if self.shown_theme().startswith("cyber") else "1"  # neon, on the neon themes
+        return [Chrome(f"\033[{shade}m{title}\033[0m{paint(news, 'yellow')}{gap}{theme}{account}"), Chrome(self.tab_bar())]
 
     def shown_theme(self) -> str:
         theme = self.theme_preview or self.theme
@@ -3291,7 +3301,7 @@ class Browser:
                     label = f"{number + 1}  {name}"
                     label = clip(label, max(1, width - len(active)))
                     if roomy:  # names, descriptions and the mark in columns
-                        label = f" {label:<25}{description:<40}{active.strip()}".rstrip()
+                        label = f" {label:<25}{paint(description, 'gray')}" + (" " * (40 - len(description)) + paint("Active", "green") if active else "")
                     else:
                         extra = clip(f"  {description}", max(0, width - len(label) - len(active)))
                         label = clip(label + extra.rstrip() + active, width)
@@ -3424,7 +3434,7 @@ class Browser:
         ]
         visible = "Tabs:  "
         width = shutil.get_terminal_size().columns - 1
-        rendered = clip(visible, width)
+        rendered = paint(clip(visible, width), "gray")
         self.tab_spans = []
         for key, name, here in specs:
             gap = "  " if self.tab_spans else ""
@@ -3499,7 +3509,7 @@ class Browser:
         if self.stack:
             lines += ["Files will upload to:", f"  {self.drive_label(self.location())}"]
             prompt = clip("  DRAG FILES OR FOLDERS HERE, OR PRESS O TO BROWSE  ", width)
-            lines += [f"\033[1;7m{prompt}\033[0m"]
+            lines += [f"\033[1;7;36m{prompt}\033[0m"]
             if not self.welcome:
                 lines.append(paint("You'll confirm before anything uploads.", "gray"))
         else:
@@ -3706,7 +3716,7 @@ class Browser:
         self.listed = (list(self.trail), rows)
         if self.trail:
             self.measure_folders([path for label, path, _plan_it in rows if label.endswith("/")])
-        lines.append(clip(printable(" / ".join(path.name for path in self.trail)), width)
+        lines.append(paint(f"\033[1m{clip(printable(' / '.join(path.name for path in self.trail)), width)}\033[22m", "blue")
                      if self.trail else "\033[1mWhich folder do you want to sort?\033[0m")
         lines += self.bar_lines(width, height)
         below = []
@@ -3740,7 +3750,9 @@ class Browser:
             text = clip(printable(label), max(1, width - 4))
             if self.trail and not plan_it:
                 text = clip(text, name_width)
-                text += " " * (name_width - columns(text)) + f"  {self.size_label(path, label.endswith('/')):>9}"
+                text += " " * (name_width - columns(text)) + "  " + paint(f"{self.size_label(path, label.endswith('/')):>9}", "gray")
+            elif plan_it:
+                text = paint(text, "ai")
             self.clicks[len(lines) + 1] = ("organize", ("place", index))
             if index == self.cursor:
                 lines.append(Selected(f" \033[7m {text} \033[0m"))
@@ -5621,7 +5633,7 @@ def legend(keys: list, width: int) -> list:
             used = 0
         lines[-1] += f"\033[1m{key}\033[22m " + paint(action, "gray") + "   "
         used += length
-    return [Chrome(line) for line in lines]
+    return [Keys(line) for line in lines]
 
 
 def upload_dropped(
