@@ -429,6 +429,10 @@ struct MainView: View {
 
             let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
             let isEnter = event.keyCode == 36 || event.keyCode == 76
+            let isLeft = event.keyCode == 123
+            let isRight = event.keyCode == 124
+            let isDown = event.keyCode == 125
+            let isUp = event.keyCode == 126
 
             // "/" opens Search & Commands on every list tab (never over an AI preview or rename plan).
             if key == "/" {
@@ -448,6 +452,31 @@ struct MainView: View {
             switch engine.tab {
             case .organize:
                 guard engine.preview == nil, engine.plan == nil else { return event }
+                if isUp || isDown {
+                    let source = engine.trail.isEmpty
+                        ? engine.disks
+                        : engine.rows.filter { engine.filter.isEmpty || $0.name.localizedCaseInsensitiveContains(engine.filter) }
+                    guard !source.isEmpty else { return nil }
+                    let idx = source.firstIndex { $0.path == engine.picked }
+                    let next = idx.map { ($0 + (isDown ? 1 : -1) + source.count) % source.count } ?? (isDown ? 0 : source.count - 1)
+                    engine.picked = source[next].path
+                    return nil
+                }
+                if isLeft, !engine.trail.isEmpty, engine.busy.text.isEmpty {
+                    engine.openFolder(Array(engine.trail.dropLast()))
+                    return nil
+                }
+                if isRight || isEnter {
+                    if engine.trail.isEmpty {
+                        if let place = engine.disks.first(where: { $0.path == engine.picked }) ?? engine.disks.first {
+                            engine.openFolder([place.path])
+                            return nil
+                        }
+                    } else if let target = engine.target, target.folder {
+                        engine.openFolder(engine.trail + [target.path])
+                        return nil
+                    }
+                }
                 switch key {
                 case "s":
                     if engine.target?.folder != false, engine.busy.text.isEmpty, !engine.trail.isEmpty {
@@ -484,6 +513,18 @@ struct MainView: View {
                 }
             case .drive:
                 guard engine.signedIn, !engine.driveNaming else { return event }
+                if isUp || isDown {
+                    let source = engine.stack.isEmpty ? engine.drives : engine.driveRows
+                    guard !source.isEmpty else { return nil }
+                    let idx = source.firstIndex { $0.id == engine.drivePicked }
+                    let next = idx.map { ($0 + (isDown ? 1 : -1) + source.count) % source.count } ?? (isDown ? 0 : source.count - 1)
+                    engine.drivePicked = source[next].id
+                    return nil
+                }
+                if isLeft, !engine.stack.isEmpty {
+                    engine.openDrive(Array(engine.stack.dropLast()))
+                    return nil
+                }
                 if key == "u" {
                     if let path = engine.sending {
                         engine.upload([path], to: engine.stack)
@@ -498,14 +539,27 @@ struct MainView: View {
                 } else if key == "f", !engine.stack.isEmpty {
                     engine.focusFilterTick += 1
                     return nil
-                } else if isEnter,
-                          let id = engine.drivePicked,
-                          let row = engine.driveRows.first(where: { $0.id == id && $0.folder }) {
-                    engine.openDrive(engine.stack + [Place(id: row.id, name: row.name)])
-                    return nil
+                } else if isRight || isEnter {
+                    if engine.stack.isEmpty,
+                       let drive = engine.drives.first(where: { $0.id == engine.drivePicked }) ?? engine.drives.first {
+                        engine.openDrive([Place(id: drive.id, name: drive.name)])
+                        return nil
+                    } else if let id = engine.drivePicked,
+                              let row = engine.driveRows.first(where: { $0.id == id && $0.folder }) {
+                        engine.openDrive(engine.stack + [Place(id: row.id, name: row.name)])
+                        return nil
+                    }
                 }
             case .uploads:
                 guard engine.signedIn else { return event }
+                if isUp || isDown {
+                    let source = engine.state.uploads
+                    guard !source.isEmpty else { return nil }
+                    let idx = source.firstIndex { $0.id == engine.pickedUpload }
+                    let next = idx.map { ($0 + (isDown ? 1 : -1) + source.count) % source.count } ?? (isDown ? 0 : source.count - 1)
+                    engine.pickedUpload = source[next].id
+                    return nil
+                }
                 let selected = engine.state.uploads.first { $0.id == engine.pickedUpload }
                 if event.keyCode == 49, let item = selected, item.computer.isEmpty,
                    ["uploading", "waiting", "paused"].contains(item.status) {
@@ -767,6 +821,18 @@ struct CommandBar: View {
             })
             all.append(Action(id: "clear", label: "/clear \u{2014} Clear finished uploads", hint: "Queue", symbol: "checkmark.circle") {
                 engine.showCommands = false; engine.say("clear_done")
+            })
+            all.append(Action(id: "account-switch", label: "/account \u{2014} Switch Google account\u{2026}", hint: "Account", symbol: "person.2") {
+                engine.showCommands = false; engine.say("account", ["choice": "switch"])
+            })
+            all.append(Action(id: "account-share", label: engine.state.sharing ? "One list on all your Macs: On" : "One list on all your Macs: Off", hint: "Account", symbol: "laptopcomputer.and.iphone") {
+                engine.showCommands = false; engine.say("account", ["choice": "share"])
+            })
+            all.append(Action(id: "account-code", label: "Enter or change unlock code\u{2026}", hint: "Account", symbol: "key") {
+                engine.showCommands = false; engine.say("account", ["choice": "code"])
+            })
+            all.append(Action(id: "account-out", label: "Sign out\u{2026}", hint: "Account", symbol: "rectangle.portrait.and.arrow.right") {
+                engine.showCommands = false; engine.say("account", ["choice": "out"])
             })
         }
         return all.filter { query.isEmpty || $0.label.localizedCaseInsensitiveContains(query) || $0.hint.localizedCaseInsensitiveContains(query) }
