@@ -2513,6 +2513,117 @@ class OrganizeScreen(Base):
             self.assertIn(self.d.ANSWERS, frames[-1], height)
             self.assertEqual(answer == "y", "one" in frames[-1], height)
 
+    def test_a_y_from_before_the_sent_list_appeared_sends_nothing(self):
+        browser, frames = self.browser(), []
+        self.d.screen = lambda lines: frames.append(lines)
+        waiting = [("key", "l"), ("key", "y")]
+
+        class Keys:
+            def discard_keys(self):
+                if frames and any("everything that would be sent" in line for line in frames[-1]):
+                    waiting[:] = [("key", "n")]
+
+            def next_action(self):
+                return waiting.pop(0)
+
+            def idle(self, _seconds):
+                return True
+
+        browser.keyboard = Keys()
+        self.assertFalse(browser.may_send({"rest": [1] * 11, "items": [], "text": "one\ntwo"}))
+
+    def test_z_on_the_folder_list_puts_old_names_back(self):
+        self.rules()
+        for by_folder in (True, False):
+            disk = self.event() if by_folder else self.tmp / "SSD"
+            before = sorted(path.name for path in disk.iterdir())
+            browser = self.browser()
+            browser.keyboard = mock.Mock()
+            browser.trail, browser.yes_no = [disk], lambda *_a, **_k: True
+            browser.use_disk(disk, only=disk / before[0])
+            browser.organize_apply(confirmed=True)
+            self.assertNotEqual(sorted(path.name for path in disk.iterdir()), before)
+            browser.back()
+            browser.trail, browser.cursor = [disk], int(by_folder)
+            browser.draw([])
+            self.assertIsNone(browser.plan)
+            browser.handle("key", "z", [])
+            self.assertEqual(sorted(path.name for path in disk.iterdir()), before)
+            self.assertEqual((browser.plan, browser.trail), (None, [disk]))
+
+    def test_z_leaves_the_new_name_of_another_folder(self):
+        self.rules()
+        disk = self.event()
+        (disk / "Other").mkdir()
+        browser = self.browser()
+        browser.keyboard, browser.trail = mock.Mock(), [disk]
+        browser.yes_no = lambda *_a, **_k: True
+        browser.use_disk(disk, only=disk / "Northstar 2024 Baycity footage")
+        browser.organize_apply(confirmed=True)
+        after = sorted(path.name for path in disk.iterdir())
+        browser.back()
+        browser.trail = [disk]
+        browser.draw([])
+        browser.cursor = next(n for n, row in enumerate(browser.listing()) if row[0] == "Other/")
+        browser.handle("key", "z", [])
+        self.assertIn("nothing to put back", browser.note)
+        self.assertEqual(sorted(path.name for path in disk.iterdir()), after)
+
+    def test_a_line_break_in_a_drive_name_moves_no_row(self):
+        browser, _root, _added, frames = self.sending()
+        browser.organizing, browser.stack = False, [{"id": "t", "name": "Te\nam"}]
+        rows = [{"id": str(n), "name": name, "mimeType": self.d.FOLDER_MIME} for n, name in enumerate(("a\nb", "second"))]
+        browser.draw(rows)
+        shown = frames[-1].split("\n")
+        row = next(at for at, what in browser.clicks.items() if what == ("drive", 1))
+        self.assertIn("second", shown[row - 1])
+
+    def test_a_drop_in_pieces_is_not_a_search(self):
+        browser, _root, _added, _frames = self.sending()
+        for organizing in (False, True):
+            browser.ready, browser.typed = False, ""
+            browser.organizing, browser.stack = organizing, [{"id": "t", "name": "Team"}]
+            browser.keyboard = mock.Mock()
+            browser.keyboard.idle.side_effect = lambda seconds: seconds < 0.4
+            browser.handle("key", "/", [])
+            browser.handle("piece", "/Volu", [])
+            browser.handle("key", "m", [])
+            self.assertEqual((browser.typed, browser.bar, browser.search), ("/Volum", "", ""))
+
+    def test_tab_leaves_the_search(self):
+        browser, _root, _added, _frames = self.sending()
+        browser.organizing, browser.stack = False, [{"id": "t", "name": "Team"}]
+        for key in ("/", "w", "\t"):
+            browser.handle("key", key, [])
+        self.assertEqual((browser.ready, browser.bar, browser.search), (True, "", ""))
+
+    def test_a_new_unlock_code_updates_the_running_connection(self):
+        browser, d = self.browser(), self.d
+        browser.auth = mock.Mock(client={"client_id": "c", "client_secret": "old"})
+        browser.keyboard = mock.Mock()
+        for problem, client, kept in (("Wrong code.", "c", "old"), ("", "other", "old"), ("", "c", "new")):
+            browser.keyboard.next_action.side_effect = [("key", "A"), ("key", "\n")]
+            with mock.patch.object(d.sealed, "bundle", return_value="x"), mock.patch.object(d, "unlock", return_value=problem), \
+                    mock.patch.object(d, "load_client", return_value={"client_id": client, "client_secret": "new"}):
+                browser.change_unlock_code()
+            self.assertEqual(browser.auth.client["client_secret"], kept)
+
+    def test_retry_stays_on_screen_below_a_long_error(self):
+        browser, _root, _added, frames = self.sending("1")
+        with mock.patch.object(self.d.shutil, "get_terminal_size", return_value=os.terminal_size((80, 10))):
+            browser.failed_actions(self.queued(self.big, status="failed", detail="long error " * 200))
+        self.assertIn("1  Retry", "\n".join(frames[-1].split("\n")[:10]))
+
+    def test_a_folder_search_keeps_upload_questions_clickable(self):
+        browser, _root, _added, _frames = self.sending()
+        browser.organizing, browser.stack, browser.search = False, [{"id": "t", "name": "Team"}], "zzz"
+        browser.uploads.items = [self.queued(self.big, status="failed", ask="differs", detail="Taken", ended_at=1)]
+        browser.draw([])
+        row = next(at for at, what in browser.clicks.items() if what[0] == "ask")
+        with mock.patch.object(browser, "ask") as asked:
+            browser.handle("click", f"4;{row}", [])
+        self.assertTrue(asked.called)
+
     def test_pause_all_never_resumes(self):
         browser = self.browser()
         browser.uploads_open = True

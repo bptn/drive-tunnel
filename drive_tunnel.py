@@ -3143,7 +3143,7 @@ class Browser:
         self.note = Toned("\u2713 Signed in.", "green")
 
     def location(self) -> str:
-        return " / ".join(part["name"] for part in self.stack) or "Drives"
+        return printable(" / ".join(part["name"] for part in self.stack)) or "Drives"
 
     def rows(self) -> list:
         key = self.stack[-1]["id"] if self.stack else ""
@@ -3643,13 +3643,17 @@ class Browser:
             problem = unlock(copied)
             if problem:
                 raise tidy.Trouble(problem)
-            client = load_client()
-            if self.auth and self.auth.client["client_id"] == client["client_id"]:  # a new secret works at once
-                self.auth.client = client  # another connection needs a new sign-in, at the next start
+            self.use_new_client()
         else:
             tidy.save_key(copied)
         subprocess.run(["pbcopy"], input="", text=True)
         return True
+
+    def use_new_client(self) -> None:
+        """After a new unlock code: a new secret works at once, and uploads carry on."""
+        client = load_client()
+        if self.auth and self.auth.client["client_id"] == client["client_id"]:
+            self.auth.client = client  # another connection needs a new sign-in, at the next start
 
     def may_send(self, result: dict) -> bool:
         """Y sends the list. Ten names or fewer are shown here. L opens a longer list, where Y and N still answer."""
@@ -3673,7 +3677,7 @@ class Browser:
                 return False
 
     def read_list(self, text: list) -> None:
-        top, rows, fitted = 0, [], 0
+        top, rows, fitted, seen = 0, [], 0, False
         while True:
             columns_, height = shutil.get_terminal_size()
             page = max(1, height - 10)
@@ -3691,6 +3695,9 @@ class Browser:
                 small = [*wrap("Make this window taller to read the list first.", columns_ - 1), ANSWERS]
                 small, answers = self.with_header(small, len(small))
                 screen(small)
+            if fits and not seen:
+                self.keyboard.discard_keys()  # a Y from before the list was on screen sends nothing
+            seen = fits
             kind, value = self.keyboard.next_action()
             if kind == "click":
                 answer = clicked(answers, value)
@@ -3919,6 +3926,28 @@ class Browser:
         finally:
             self.release_uploads()
 
+    def put_back_highlighted(self) -> None:
+        """Z on the folder list: the last thing done to this folder, sorting or new names."""
+        root = self.highlighted_folder()
+        if not root:
+            return
+        found = [(root, *organize.find_undo(root))]
+        if self.trail and root != self.trail[-1].resolve():  # one folder in a list: its own name was changed from above
+            above, (path, record) = root.parent, organize.find_undo(root.parent)
+            if record and any(place and (place == root or root in place.parents)
+                              for action in record["actions"] for place in organize.spots(above, action)):
+                found.append((above, path, record))
+        renames = [(path.stat().st_mtime, disk) for disk, path, _record in found if path]
+        moved = arrange.find(root)[1]
+        if not renames or moved and moved["when"] >= max(renames)[0]:
+            self.sorted_undo(root)
+            return
+        trail = list(self.trail)
+        self.disk, self.only = max(renames)[1], ()
+        self.organize_undo()
+        self.disk, self.plan, self.only, self.sizes = None, None, (), {}  # back to the list, not to a new plan
+        self.trail = trail
+
     def sorted_undo(self, root: Path) -> None:
         record = arrange.find(root)[1]
         if not record:
@@ -4026,6 +4055,7 @@ class Browser:
                 self.typed = ""
                 self.note = f"Could not find: {value.strip()[-60:]}"
             else:
+                self.close_bar()  # the rest of the path is no search
                 self.typed += value
                 # A drag arrives as a real path. Anything else must not stick and block quit.
                 if not self.typed.lstrip().startswith(("/", "~", "'", '"')):
@@ -4391,7 +4421,7 @@ class Browser:
             self.draw_drive_rows(head, rows, below, asking_rows, width, height)
             return
         if self.stack:
-            here = named(self.stack[-1]["name"])
+            here = named(printable(self.stack[-1]["name"]))
             below.append(f"\033[1mDrag files in to upload them to {here}, or press U.\033[0m")
             keys.append(("N", "new folder"))
         else:
@@ -4413,7 +4443,7 @@ class Browser:
         shared_started = False
         for number, item in enumerate(rows[start : start + window], start=start):
             folder = item.get("mimeType") == FOLDER_MIME
-            label = item["name"] + ("/" if folder else "")
+            label = printable(item["name"]) + ("/" if folder else "")
             if not folder and item.get("size"):
                 label += f"  ({human(int(item['size']))})"
             badge = ""
@@ -4525,7 +4555,10 @@ class Browser:
         """Enter on a failed upload: retry it, or copy the error, without learning a terminal shortcut."""
         detail = printable(item.get("detail") or "The upload failed.")
         width = max(20, shutil.get_terminal_size().columns - 1)
-        lines = [*self.header_lines(), "", *wrap(detail, width), "",
+        told, room = wrap(detail, width), max(1, shutil.get_terminal_size().lines - 8)  # the choices stay on screen
+        if len(told) > room:
+            told = [*told[:room - 1], paint("\u2026", "gray")]
+        lines = [*self.header_lines(), "", *told, "",
                  "\033[4m1  Retry\033[24m", *(["\033[4m2  Copy error\033[24m"] if shutil.which("pbcopy") else []), "", "Esc  back"]
         options = {}
         for index, row in enumerate(lines, start=1):
@@ -4656,6 +4689,8 @@ class Browser:
                 kind, value = "key", "\n"
             if value in ("\n", "\r") and kind == "key":
                 problem = unlock(code)
+                if not problem:
+                    self.use_new_client()
                 self.note = Toned(problem, "red") if problem else Toned("This Mac is unlocked.", "green")
                 return
             if kind == "key" and value in ("\x7f", "\b") and code:
@@ -5007,7 +5042,7 @@ class Browser:
             self.organize_click(item)
             return
         with self.uploads.lock:
-            listed = self.upload_items()
+            listed = self.upload_items() if self.ready else self.uploads.listed()  # a folder search hides no uploads
             if item not in listed:
                 return
             self.chosen, self.following = listed.index(item), False
@@ -5047,7 +5082,8 @@ class Browser:
                 self.note = Toned(f"Can't find {value.strip()[-60:]}", "red")
                 return True
             if not paths:
-                # Possibly only the first piece. Keep it and show it.
+                # Possibly only the first piece. Keep it and show it. The rest is no search.
+                self.close_bar()
                 self.typed += value
                 self.ready = bool(self.stack)
                 self.note = "" if self.stack else Toned("Open a drive first, then drag it in again.", "yellow")
@@ -5070,6 +5106,8 @@ class Browser:
                 return True
             return False
         self.quit_asked = False
+        if self.bar and value == "\t":
+            self.close_bar()
         if self.bar:
             going = self.bar_key(value)
             if not self.bar and self.organizing and (self.sorted or self.plan is not None):
@@ -5093,9 +5131,7 @@ class Browser:
                 self.send_to_drive(self.highlighted_folder() if self.plan is not None else
                                    listed[max(0, min(self.cursor, len(listed) - 1))][1] if listed else None)
             elif value in ("z", "Z") and self.plan is None:
-                root = self.highlighted_folder()
-                if root:
-                    self.sorted_undo(root)
+                self.put_back_highlighted()
             elif value in ("o", "O"):
                 self.organize_choose()
             elif value in ("c", "C"):
