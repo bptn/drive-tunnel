@@ -52,6 +52,8 @@ Everything is in `drive_tunnel.py`.
 - Replacing from the view takes `R` on the queue row, `2` on the choice screen, then `Y` on a second screen. No other key confirms. Keys are shown as capitals and work in either case. The answers have a row of their own, so a file name can never move what a click confirms.
 - A same-named file with different contents is never touched without asking (`Clash`): copy, replace or leave. After a failed check, replace is not offered.
 - Search starts with `/`; a `/` followed at once by more text is a dropped path.
+- Every yes/no question goes through `question()`: what is going on first, then the question, then `Y  Yes` and `N  No` on the last two rows, on screen at any window height. Do not put answers at the top or give them other words.
+- On ORGANIZE, `U` uploads and `Z` puts back. `Browser.sending` holds the file or folder while the person picks a place on FOLDERS. Nothing is queued, and the upload folder is not saved, before the `Y`.
 - `U`, `Q`, `Tab`, search and drag-and-drop share one keyboard handler, so test them together.
 
 ## Testing

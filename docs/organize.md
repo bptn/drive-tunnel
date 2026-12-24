@@ -17,9 +17,15 @@ Open Drive Tunnel. Click the **ORGANIZE** tab.
 3. Read the plan. `skip` means that folder is left alone.
 4. Click **Rename these folders**, then click **Yes**.
 
-Old names stay as hidden shortcuts. Click **Put the old names back**, then **Yes**, to undo. The undo record is kept on the computer that did the renaming, not on the disk, so undo on that computer. A drive can be organized again later; undo then goes back one round at a time, newest first. Undo only moves a folder that is the same one the organizer renamed. To upload, open **UPLOADS** and drop the folder.
+Old names stay as hidden shortcuts. Click **Put the old names back**, then **Yes**, to undo. The undo record is kept on the computer that did the renaming, not on the disk, so undo on that computer. A drive can be organized again later; undo then goes back one round at a time, newest first. Undo only moves a folder that is the same one the organizer renamed. To upload, see [Upload from this tab](#upload-from-this-tab).
 
 If this computer has no Google sign-in, Drive Tunnel opens on Organize. Uploads stay closed until you sign in.
+
+## Upload from this tab
+
+1. Highlight a file or folder and press `U`. After sorting, `U` uploads the sorted folder.
+2. Drive Tunnel opens your Drive folders, starting at the one you used last. Open the one you want and press `U` again. `Tab` cancels.
+3. Read what will be sent, then press `Y` for Yes or `N` for No.
 
 ## Compress
 
@@ -106,11 +112,11 @@ This works on any folder, not only event footage, and does not need the naming s
 4. **Folders are named so they make sense on their own.** Inside an event, every folder follows `Event_Year_City_ContentType_Component`, such as `Northstar_2025_Baycity_Video_Day1`. Python builds these names, so none is missed: the content type comes from the files, a recap or sizzle is `Video_Edited`, camera cards are `Video_RawFootage`, and cards with only photos on them are `Photos_Raw`. Folders inside a client or trip repeat its name too, such as `Harbor_Cafe_Invoices`. File names never change. Websites, edit projects and the folders editing programs look for on a card (`PRIVATE`, `AVCHD`) keep theirs, and the folder you put a card in gets the full name, such as `Northstar_2025_Baycity_Video_RawFootage_Day1_Card_1`. `DCIM` says nothing once it is off the card, so it gets that name too, with `_DCIM` at the end. The folders and files inside it stay as they are. Inside an event, folders that already say its event and year stay where they are with everything in them, and so does anything a shortcut leads to.
 5. **Folders that are there get the new names.** `Photos` becomes `Northstar_2025_Baycity_Photos`, instead of a new folder being made and the old one emptied. A new folder is only made when no folder here clearly becomes it. The chosen folder gets a new name too when its own name already says the event, such as `Northstar footage`. A drive, a folder straight in your home folder (such as Downloads), a mixed folder such as `MISC`, and a folder a shortcut leads to keep their names. The preview lists every new folder name under Notes.
 6. **You see the before and after.** `B` switches between them. Nothing has moved yet.
-7. **`Y` accepts and moves the files.** Nothing else is asked. What Ergo is unsure about goes into `To Sort`. `U` puts everything back, then or later.
+7. **`Y` accepts and moves the files.** What Ergo is unsure about goes into `To Sort`. `N` goes back without moving anything. `Z` puts everything back, then or later.
 
 If two things would get the same name, both still move and keep apart by the folder they came from: `C0001.MP4` from two cards goes into `..._Video_Card_A` and `..._Video_Card_B`, along with the other files from that card. File names do not change.
 
-Moving never replaces or deletes a file. If a name is still taken, or a folder would go into a camera card, that item stays where it is and the screen says so. Folders left empty are removed, along with the Finder's `.DS_Store` note in them, and come back with `U`. If anything goes wrong part way, everything goes back. If a file changed after the preview, or something was added to a folder that would move, nothing moves.
+Moving never replaces or deletes a file. If a name is still taken, or a folder would go into a camera card, that item stays where it is and the screen says so. Folders left empty are removed, along with the Finder's `.DS_Store` note in them, and come back with `Z`. If anything goes wrong part way, everything goes back. If a file changed after the preview, or something was added to a folder that would move, nothing moves.
 
 If an edit project uses footage that moves, it may ask you to find it again. The screen says so when there is a project in the folder.
 

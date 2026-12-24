@@ -412,7 +412,7 @@ def apply(root: Path, moves: list, root_mark: list, tell=lambda done, total: Non
             try:
                 rename_new(root.with_name(name), root)
             except OSError:
-                raise SystemExit(f"Moving stopped part way. The folder is called {name} now. Press U to put everything back.") from error
+                raise SystemExit(f"Moving stopped part way. The folder is called {name} now. Press Z to put everything back.") from error
         data = {**{key: value for key, value in data.items() if key != "was"}, "root": str(root)}
         blocked = put_back(root, record, data)
         if blocked:
