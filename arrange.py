@@ -343,7 +343,7 @@ def apply(root: Path, moves: list, root_mark: list, tell=lambda done, total: Non
             raise SystemExit(f"{at} changed since the preview. Nothing was moved. Make a new preview.")
     if name and held(root) != inside:
         raise SystemExit(f"Something in {root.name} changed since the preview. Nothing was moved. Make a new preview.")
-    if name and not moves and os.path.lexists(root.with_name(name)) and not same(root.with_name(name), mark(root)):
+    if name and not moves and os.path.lexists(root.with_name(name)) and not os.path.samestat(os.lstat(root), os.lstat(root.with_name(name))):
         raise SystemExit(f"Something else is called {name} now. Nothing was changed.")
     waiting = find(root)[1]
     if waiting and waiting["state"] != "done":
@@ -359,6 +359,7 @@ def apply(root: Path, moves: list, root_mark: list, tell=lambda done, total: Non
     RECORDS.mkdir(mode=0o700, parents=True, exist_ok=True)
     record = RECORDS / f"{secrets.token_hex(8)}.json"
     save(record, data)
+    named = False  # whether the chosen folder has its new name
     try:
         waiting_for = set(made)
         for number, one in enumerate(moves, 1):
@@ -380,15 +381,17 @@ def apply(root: Path, moves: list, root_mark: list, tell=lambda done, total: Non
         if name:
             save(record, {**data, "was": root.name})
             try:
+                named = True
                 rename_new(root, root.with_name(name))
                 data.update(was=root.name, root=str(root.with_name(name)))
             except OSError as error:  # everything in it is sorted all the same
+                named = False
                 if not moves:
                     raise SystemExit(f"{root.name} could not get its new name ({error.strerror}).") from None
                 name = ""
         save(record, data)
     except BaseException as error:  # Ctrl-C too
-        if name and not os.path.lexists(root) and os.path.lexists(root.with_name(name)):
+        if named and not os.path.lexists(root) and same(root.with_name(name), root_mark):
             try:
                 rename_new(root.with_name(name), root)
             except OSError:
@@ -428,6 +431,11 @@ def find(root: Path) -> tuple:
     return best
 
 
+def is_back(path: Path, target: Path, known: list) -> bool:
+    """True if this is the one that moved, and not another made in the same second while that one is still at the target."""
+    return same(path, known) and (mark(path)[1] == known[1] or not same(target, known))
+
+
 def places_back(renames: list, one: dict) -> list:
     """Where this one can be once it is back: some of the folders above it may still have their new names."""
     path, found = one["from"], [one["from"]]
@@ -454,7 +462,7 @@ def put_back(root: Path, record: Path, data: dict) -> list:
         home = os.path.dirname(one["from"])
         inner = [folder for folder in (*data["made"], *data["emptied"])
                  if one.get("rename") and folder not in done and f"{folder}/".startswith(f"{one['to']}/")]
-        if any(organize.settled(root, os.path.dirname(path)) is not None and same(root / path, one["mark"])
+        if any(organize.settled(root, os.path.dirname(path)) is not None and is_back(root / path, target, one["mark"])
                for path in places_back(renames, one)):
             done.update(inner)
             continue  # never moved, or already back
@@ -468,7 +476,6 @@ def put_back(root: Path, record: Path, data: dict) -> list:
             for folder in reversed(data["emptied"]):
                 if folder in inner:
                     fill_gap(root, folder)
-            done.update(inner)
         try:
             here = root
             for part in Path(home).parts:  # a folder that was removed because it was empty
@@ -476,6 +483,7 @@ def put_back(root: Path, record: Path, data: dict) -> list:
                 if not os.path.lexists(here):
                     here.mkdir()
             move(root, one["to"], one["from"], one["mark"])
+            done.update(inner)  # not before: if this folder cannot go back yet, what is in it is looked at again next time
         except (SystemExit, OSError):
             blocked.append(one)
     for folder in data["made"]:

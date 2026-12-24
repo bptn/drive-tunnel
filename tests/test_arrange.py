@@ -285,6 +285,37 @@ class Moving(unittest.TestCase):
         self.assertEqual(arrange.undo(self.root / "SSD" / self.EVENT), [])
         self.assertEqual(self.tree(), before)
 
+    def test_a_strangers_folder_is_never_renamed_on_the_way_back(self):
+        self.make(f"SSD/Northstar 2025 Baycity/{self.EVENT}_Photos/P1.jpg")
+        top, other = self.root / "SSD/Northstar 2025 Baycity", self.root / "SSD" / self.EVENT
+        result, moves, _stays = self.sort(top)
+        real = arrange.rename_new
+
+        def swapped(source, target):
+            if source == top:  # moved away in the Finder, and another folder took the new name
+                top.rename(self.root / "elsewhere")
+                other.mkdir()
+            real(source, target)
+        with mock.patch.object(arrange, "rename_new", swapped), self.assertRaises((SystemExit, OSError)):
+            arrange.apply(top, moves, result["root_mark"], name=self.EVENT, inside=result["inside"])
+        self.assertTrue(other.is_dir())
+        self.assertFalse(top.exists())
+
+    def test_a_way_back_blocked_twice_leaves_nothing_extra(self):
+        self.make(*(f"SSD/Northstar 2025 Baycity/{file}" for file in self.EVENT_FILES))
+        before, top = self.tree(), self.root / "SSD"
+        result, moves, _stays = self.sort(top, *self.PLACES)
+        arrange.apply(top, moves, result["root_mark"])
+        extra = top / self.EVENT / f"{self.EVENT}_Documents/mine.txt"
+        extra.write_text("mine")
+        (top / "Northstar 2025 Baycity").mkdir()
+        self.assertNotEqual(arrange.undo(top), [])
+        self.assertTrue(extra.is_file())
+        extra.unlink()
+        (top / "Northstar 2025 Baycity").rmdir()
+        self.assertEqual(arrange.undo(top), [])
+        self.assertEqual(self.tree(), before)
+
     def test_only_a_new_name_for_the_chosen_folder(self):
         self.make(f"SSD/Northstar 2025 Baycity/{self.EVENT}_Photos/P1.jpg", f"SSD/Northstar 2025 Baycity/{self.EVENT}_Video/C1.MP4")
         before, top = self.tree(), self.root / "SSD/Northstar 2025 Baycity"
