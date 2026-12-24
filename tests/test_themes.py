@@ -17,7 +17,7 @@ import themes  # noqa: E402
 EXPECTED_CORE = {
     "midnight": {
         "name": "Midnight", "mode": "dark", "pack": "core",
-        "bg": "#0D1017", "surface": "#151A25", "surfaceHover": "#1D2536",
+        "bg": "#0D1017", "surface": "#151A25", "surfaceHover": "#102536",
         "chipBg": "#242D40", "border": "#2B3548", "hairline": "#232C3D",
         "textPrimary": "#EEF2F7", "textSecondary": "#94A0B8", "textMuted": "#5E6B82",
         "primary": "#5B9CF6", "primaryBg": "#1B293F",
@@ -174,7 +174,7 @@ class RenderingAndBehaviorTests(unittest.TestCase):
             frame = out.call_args.args[0]
             self.assertIn("48;2;13;16;23", frame)   # Midnight bg #0D1017
             self.assertIn("48;2;21;26;37", frame)   # Midnight surface #151A25
-            self.assertIn("48;2;29;37;54", frame)   # Midnight surfaceHover #1D2536
+            self.assertIn("48;2;16;37;54", frame)   # Midnight surfaceHover #102536
             self.assertIn("48;2;36;45;64", frame)   # Midnight chipBg #242D40 on [Theme]
             # Parse every SGR escape and ensure no 16-color ANSI code (30-37, 39, 40-47, 49, 90-97, 100-107) appears.
             forbidden = set(range(30, 38)) | {39} | set(range(40, 48)) | {49} | set(range(90, 98)) | set(range(100, 108))
