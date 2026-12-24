@@ -275,11 +275,11 @@ struct MainView: View {
             BottomKey(key: "/", label: "Search & commands") { engine.closeThemeSwitcher(apply: false); engine.showCommands = true }
         } else if engine.tab == .organize, let preview = engine.preview, preview.done == 0, preview.moves > 0 {
             // Only the confirm band's YesNo (with its 0.5 s delay) may accept a preview.
-            BottomKey(key: "Y", label: "Yes", accent: true)
+            BottomKey(key: "Enter", label: "Yes", accent: true)
             BottomKey(key: "N", label: "No") { engine.closePreview() }
             BottomKey(key: "Esc", label: "Back") { engine.closePreview() }
         } else if engine.tab == .organize, let plan = engine.plan, plan.ready > 0 {
-            BottomKey(key: "Y", label: "Yes", accent: true)
+            BottomKey(key: "Enter", label: "Yes", accent: true)
             BottomKey(key: "N", label: "No") { engine.closePreview() }
             BottomKey(key: "Esc", label: "Back") { engine.closePreview() }
         } else if engine.tab == .organize {
@@ -467,6 +467,7 @@ struct MainView: View {
                     return nil
                 }
                 if isRight || isEnter {
+                    guard engine.busy.text.isEmpty else { return nil }
                     if engine.trail.isEmpty {
                         if let place = engine.disks.first(where: { $0.path == engine.picked }) ?? engine.disks.first {
                             engine.openFolder([place.path])
@@ -513,15 +514,18 @@ struct MainView: View {
                 }
             case .drive:
                 guard engine.signedIn, !engine.driveNaming else { return event }
+                let visibleDriveRows = engine.driveRows.filter {
+                    engine.driveFilter.isEmpty || $0.name.localizedCaseInsensitiveContains(engine.driveFilter)
+                }
                 if isUp || isDown {
-                    let source = engine.stack.isEmpty ? engine.drives : engine.driveRows
+                    let source = engine.stack.isEmpty ? engine.drives : visibleDriveRows
                     guard !source.isEmpty else { return nil }
                     let idx = source.firstIndex { $0.id == engine.drivePicked }
                     let next = idx.map { ($0 + (isDown ? 1 : -1) + source.count) % source.count } ?? (isDown ? 0 : source.count - 1)
                     engine.drivePicked = source[next].id
                     return nil
                 }
-                if isLeft, !engine.stack.isEmpty {
+                if isLeft, !engine.stack.isEmpty, engine.busy.text.isEmpty {
                     engine.openDrive(Array(engine.stack.dropLast()))
                     return nil
                 }
@@ -540,12 +544,13 @@ struct MainView: View {
                     engine.focusFilterTick += 1
                     return nil
                 } else if isRight || isEnter {
+                    guard engine.busy.text.isEmpty else { return nil }
                     if engine.stack.isEmpty,
                        let drive = engine.drives.first(where: { $0.id == engine.drivePicked }) ?? engine.drives.first {
                         engine.openDrive([Place(id: drive.id, name: drive.name)])
                         return nil
                     } else if let id = engine.drivePicked,
-                              let row = engine.driveRows.first(where: { $0.id == id && $0.folder }) {
+                              let row = visibleDriveRows.first(where: { $0.id == id && $0.folder }) {
                         engine.openDrive(engine.stack + [Place(id: row.id, name: row.name)])
                         return nil
                     }
@@ -1018,7 +1023,7 @@ struct YesNo: View {
             Button(action: yes) {
                 HStack(spacing: 6) {
                     Text("Yes")
-                    Text("Y").font(.system(size: 10.5, weight: .medium, design: .monospaced)).opacity(0.85)
+                    Text("Enter").font(.system(size: 10.5, weight: .medium, design: .monospaced)).opacity(0.85)
                 }
             }
             .buttonStyle(MainButton(danger: danger))

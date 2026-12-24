@@ -106,6 +106,7 @@ final class Engine: ObservableObject {
     @Published var pickedUpload: String?
     @Published var drivePicked: String?
     @Published var driveNaming = false
+    @Published var driveFilter = ""
     @Published var focusFilterTick = 0
 
     /// The path eligible for Put back (highlighted row or open folder), if any.

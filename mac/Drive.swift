@@ -4,11 +4,10 @@ struct DriveView: View {
     @EnvironmentObject private var engine: Engine
     @Environment(\.theme) private var theme
     @State private var newName = ""
-    @State private var filter = ""
     @FocusState private var namingFocused: Bool
 
     private var shown: [DriveRow] {
-        engine.driveRows.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) }
+        engine.driveRows.filter { engine.driveFilter.isEmpty || $0.name.localizedCaseInsensitiveContains(engine.driveFilter) }
     }
 
     private var choosing: Bool {
@@ -69,7 +68,7 @@ struct DriveView: View {
                 }
             }
         }
-        .onChange(of: engine.stack) { _ in engine.drivePicked = nil; engine.driveNaming = false; filter = "" }
+        .onChange(of: engine.stack) { _ in engine.drivePicked = nil; engine.driveNaming = false; engine.driveFilter = "" }
     }
 
     // MARK: - Flat Tinted Handoff Band (54 pt, no gradient outline)
@@ -180,7 +179,7 @@ struct DriveView: View {
                     engine.openDrive(Array(engine.stack.prefix($0 + 1)))
                 }
                 Spacer()
-                Filter(text: $filter)
+                Filter(text: $engine.driveFilter)
                 IconButton(name: "Look again", symbol: "arrow.clockwise") {
                     engine.openDrive(engine.stack)
                     engine.listDrives()

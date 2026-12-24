@@ -3569,6 +3569,16 @@ class OrganizeScreen(Base):
         browser.uploads.current = {"path": str(other)}
         self.assertTrue(browser.hold_uploads([root]))
         browser.release_uploads()
+        # A symlink inside root pointing elsewhere must still block sorting root.
+        link = root / "link.mov"
+        target = other / "real.mov"
+        target.write_bytes(b"ok")
+        link.symlink_to(target)
+        browser.uploads.current = {"path": str(link)}
+        self.assertFalse(browser.hold_uploads([root]))
+        # A running upload with no path must fail safe and block sorting.
+        browser.uploads.current = {}
+        self.assertFalse(browser.hold_uploads([root]))
 
     def test_a_refused_key_can_be_replaced(self):
         browser, _root, _sent, _frames, _config = self.sorting("y", "y", "y")

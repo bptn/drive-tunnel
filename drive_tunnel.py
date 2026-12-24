@@ -4607,10 +4607,10 @@ class Browser:
             touched = [Path(self.disk) / name for name in (self.only[0], *homes)]
         if not self.hold_uploads(touched):
             return
-        name = self.organizing_what()
-        self.result = []
-        self.working(f"{organize.counted(ready, 'Renaming', 'moving').capitalize()} in {printable(name)}\u2026 Please wait.")
         try:
+            name = self.organizing_what()
+            self.result = []
+            self.working(f"{organize.counted(ready, 'Renaming', 'moving').capitalize()} in {printable(name)}\u2026 Please wait.")
             done = organize.apply_plan(Path(self.disk), self.plan)
         except (SystemExit, OSError) as exc:
             self.note = str(exc)[:180]
@@ -4641,10 +4641,10 @@ class Browser:
             return
         if not self.hold_uploads([Path(self.disk)]):
             return
-        name = Path(self.disk).name
-        self.result = []
-        self.working(f"Putting the old names back in {printable(name)}\u2026 Please wait.")
         try:
+            name = Path(self.disk).name
+            self.result = []
+            self.working(f"Putting the old names back in {printable(name)}\u2026 Please wait.")
             blocked = organize.undo(Path(self.disk))
         except (SystemExit, OSError) as exc:
             self.note = str(exc)[:180]
@@ -4776,17 +4776,25 @@ class Browser:
     def hold_uploads(self, folders: list) -> bool:
         """Folders must not move while one of them is being read for an upload."""
         with self.uploads.lock:
-            places = [folder.resolve() for folder in folders]
+            places = set()
+            for folder in folders:
+                places.add(Path(os.path.abspath(str(folder))))
+                places.add(folder.resolve())
 
             def overlaps(path_text: str) -> bool:
-                source = Path(path_text).resolve()
+                # Check both lexical and resolved paths so symlinks inside a folder are caught.
+                sources = {Path(os.path.abspath(path_text)), Path(path_text).resolve()}
                 return any(
-                    source == place or place in source.parents or source in place.parents for place in places
+                    source == place or place in source.parents or source in place.parents
+                    for source in sources
+                    for place in places
                 )
 
-            if self.uploads.current and "path" in self.uploads.current and overlaps(self.uploads.current["path"]):
-                self.note = "An upload is running from this folder. Pause it on the Uploads tab first."
-                return False
+            if self.uploads.current is not None:
+                current_path = self.uploads.current.get("path")
+                if not current_path or overlaps(current_path):
+                    self.note = "An upload is running from this folder. Pause it on the Uploads tab first."
+                    return False
             for item in self.uploads.items:  # paused or failed ones would resume on the old names
                 if item["status"] != "done" and overlaps(item["path"]):
                     self.note = "Uploads from this folder are not finished. Finish or remove them first."
