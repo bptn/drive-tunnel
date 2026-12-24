@@ -866,12 +866,16 @@ class Themes(Base):
             self.assertIn(d.themes.sgr(cyber_light.textPrimary, cyber_light.chipBg, True, bold=True) + " S ", keys)
             self.assertIn(d.themes.sgr(cyber_light.textPrimary, cyber_light.chipBg, True, bold=True) + " Esc ", keys)
             self.assertEqual(d.SGR.sub("", keys).rstrip(), "\033[K S sort   Esc back")
+            def drawn(role, ground):  # the theme's color, darkened only as far as it takes to read it
+                ink = d.themes.readable(getattr(cyber_light, role), getattr(cyber_light, ground), cyber_light.textPrimary, True)
+                return d.themes.sgr_rgb(ink, d.themes.hex_to_rgb(getattr(cyber_light, ground)), True, bold=True)
+
             answers = d.themed_row(d.ANSWERS, cyber_light, True, 60)
             self.assertEqual(d.SGR.sub("", answers).rstrip(), "\033[K" + d.ANSWERS)  # a click counts by column
-            self.assertIn(d.themes.sgr(cyber_light.verified, cyber_light.chipBg, True, bold=True) + "Y  Yes", answers)
-            self.assertIn(d.themes.sgr(cyber_light.error, cyber_light.chipBg, True, bold=True) + "N  No", answers)
+            self.assertIn(drawn("verified", "chipBg") + "Y  Yes", answers)
+            self.assertIn(drawn("error", "chipBg") + "N  No", answers)
             active_tab = d.paint(" ORGANIZE ", "primary", bg="primaryBg", bold=True)
-            self.assertIn(d.themes.sgr(cyber_light.primary, cyber_light.primaryBg, True, bold=True) + " ORGANIZE ",
+            self.assertIn(drawn("primary", "primaryBg") + " ORGANIZE ",
                           d.themed_row(d.Chrome(active_tab), cyber_light, True, 60))
 
     def roomy(self, width=120, height=36):
@@ -1615,7 +1619,7 @@ class ChoosingTheUploadFolder(Base):
 
     def test_setup_fits_in_80_columns(self):
         d, browser = self.d, self.browser()
-        browser.note = d.Toned("\u2713 Signed in as a@x.test", "green")
+        browser.note = d.Toned("\u2713 Signed in as a@x.test", "verified")
         with mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((80, 24))):
             browser.draw([])
             browser.stack = [{"id": "t", "name": "Team"}]
@@ -2423,7 +2427,12 @@ class ShortWindows(Base):
         uploads.items = [self.queued(self.big, status="failed", ask="differs", detail="x " * 200),
                          self.queued(self.file("b.bin", b"1"), status="failed", ask="differs", detail="x", id="2")]
         keys.next_action.return_value = ("key", "n")
-        for height in range(8, 30):
+        for height in range(4, 30):
+            with mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((80, height))):
+                self.assertFalse(d.Browser(None, "a", keys, uploads).sure_to_replace([{"targets": ["b.bin|f|1"]}], height))
+            self.assertLessEqual(len(frames[-1]), height)
+            self.assertEqual(frames[-1][-1], d.ANSWERS)
+        for height in range(5, 30):
             with mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((26, height))):
                 d.Browser(None, "a", keys, uploads).ask(uploads.items[0])
             self.assertLess(len(frames[-1]), height)

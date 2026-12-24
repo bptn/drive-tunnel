@@ -776,6 +776,31 @@ def token_hex(theme: ThemeTokens, role: str) -> str:
     return getattr(theme, role)
 
 
+def luminance(rgb: Tuple[int, int, int]) -> float:
+    linear = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in (part / 255 for part in rgb)]
+    return sum(value * weight for value, weight in zip(linear, (0.2126, 0.7152, 0.0722)))
+
+
+def contrast(first: Tuple[int, int, int], second: Tuple[int, int, int]) -> float:
+    light, dark = sorted((luminance(first), luminance(second)), reverse=True)
+    return (light + 0.05) / (dark + 0.05)
+
+
+@functools.lru_cache(maxsize=512)
+def readable(fg_hex: str, bg_hex: str, text_hex: str, truecolor: bool) -> Tuple[int, int, int]:
+    """The token's color, or the nearest shade toward the text color that reads at 4.5:1 as the terminal shows it."""
+    fg, bg, text = hex_to_rgb(fg_hex), hex_to_rgb(bg_hex), hex_to_rgb(text_hex)
+
+    def shown(rgb: Tuple[int, int, int]) -> Tuple[int, int, int]:
+        return rgb if truecolor else XTERM_256[rgb_to_xterm256(rgb) - 16]
+
+    for step in range(21):
+        shade = tuple(round(a + (b - a) * step / 20) for a, b in zip(fg, text))
+        if contrast(shown(shade), shown(bg)) >= 4.5:
+            return shade
+    return text
+
+
 def style(
     text: str,
     fg_role: str,
@@ -788,7 +813,9 @@ def style(
 ) -> str:
     if not text or not fg_role or no_color():
         return text
-    return f"{sgr(token_hex(theme, fg_role), token_hex(theme, bg_role), truecolor, bold=bold, underline=underline)}{text}\033[0m"
+    ground = token_hex(theme, bg_role)
+    ink = readable(token_hex(theme, fg_role), ground, theme.textPrimary, truecolor)
+    return f"{sgr_rgb(ink, hex_to_rgb(ground), truecolor, bold=bold, underline=underline)}{text}\033[0m"
 
 
 def badge(

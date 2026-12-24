@@ -204,6 +204,7 @@ class Sealed(unittest.TestCase):
         browser = d.Browser.__new__(d.Browser)
         browser.auth, browser.account = mock.Mock(client={"client_id": "old"}, token={"refresh_token": "old"}), "a@x.test"
         browser.keyboard, browser.uploads = mock.Mock(), mock.MagicMock()
+        browser.header_lines = lambda: []
         d.unlock(self.codes[0])
         with mock.patch.object(d, "screen"), mock.patch.object(d, "account_of", return_value="a@x.test"), \
                 mock.patch.object(d, "keep_sign_in"), mock.patch.object(d, "sign_in", return_value={"refresh_token": "new"}) as signing:

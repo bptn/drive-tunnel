@@ -105,6 +105,7 @@ COUNT_COLORS = {"uploading": "primary", "done": "verified", "failed": "error", "
 
 THEMES = themes.CORE_PICKER
 THEME_NAMES = themes.CORE_IDS
+CLI_THEME: list = []  # what Auto means outside the full-screen view, and when that was asked
 
 
 def auto_theme() -> str:
@@ -117,7 +118,11 @@ def active_theme_id() -> str:
         return browser.shown_theme()
     cfg = load_config()
     saved = themes.resolve_saved(cfg.get("theme"), themes.collector_enabled(cfg))
-    return auto_theme() if saved == "auto" else saved
+    if saved != "auto":
+        return saved
+    if not CLI_THEME or time.monotonic() - CLI_THEME[1] > 2:  # a command can print thousands of lines
+        CLI_THEME[:] = [auto_theme(), time.monotonic()]
+    return CLI_THEME[0]
 
 
 themes.set_theme_resolver(active_theme_id)
@@ -4942,13 +4947,14 @@ class Browser:
         told += wrap(printable(f"If you keep both, yours will be saved as {copy}."), width)
         scope = wrap(f"Your choice also applies to {len(others)} more with the same problem.", width) if others else []
         head = [f"\033[1m{row}\033[0m" for row in wrap("What would you like to do?", width)]
-        header = self.header_lines() if view_size().lines >= 10 else [self.header_lines()[0]]
+        header = self.header_lines() if view_size().lines >= 10 else [self.header_lines()[0]] if view_size().lines >= 6 else []
         room = max(1, view_size().lines - 1 - len(header) - len(choices))  # every choice stays on screen
         extra = wrap("Click an option or press its number.", width)
         if len(scope) + len(head) + len(extra) + 2 > room:
             extra = []
         if len(scope) + len(head) > room:
-            scope = [clip(f"For all {len(others) + 1} like this:", width)]
+            scope = [clip(f"For all {len(others) + 1} like this:", width)] if others else []
+            head = head[:max(0, room - len(scope))]  # how many files it covers matters more than the question
         body = [*scope, *([""] if extra else []), *head, *extra][-room:]
         body = told[:room - len(body)] + body
         lines = [*header, *body]
@@ -5001,7 +5007,7 @@ class Browser:
             width = max(24, view_size().columns - 1)
             lines = wrap(question, width)
             height = view_size().lines
-            head = self.header_lines() if height >= 8 else [self.header_lines()[0]]  # keep title + [Theme] and both answers on screen
+            head = self.header_lines() if height >= 8 else [self.header_lines()[0]] if height >= 5 else []  # keep title + [Theme] and both answers on screen
             fits = len(lines) <= height - len(head) - 3 and view_size().columns > width
             if not fits:
                 lines = wrap("Make this window larger to read the question first.", width)[:max(1, height - len(head) - 3)]

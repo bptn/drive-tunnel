@@ -203,6 +203,28 @@ class RenderingAndBehaviorTests(unittest.TestCase):
             self.assertNotIn("38;2;", bar_256)
             self.assertIsNone(re.search(r"\033\[3[0-7]m", bar_256))
 
+    def test_painted_text_is_readable_in_every_theme(self):
+        roles = ("textPrimary", "textSecondary", "textMuted", "primary", "personal", "ai", "verified", "attention", "error")
+        grounds = ("bg", "surface", "surfaceHover", "chipBg", "attentionBg", "primaryBg", "personalBg", "aiBg")
+        for name, theme in themes.THEMES.items():
+            for truecolor in (True, False):
+                for role in roles:
+                    for ground in grounds:
+                        ink, behind = (themes.readable(getattr(theme, role), getattr(theme, ground), theme.textPrimary, truecolor),
+                                       themes.hex_to_rgb(getattr(theme, ground)))
+                        if not truecolor:
+                            ink, behind = (themes.XTERM_256[themes.rgb_to_xterm256(each) - 16] for each in (ink, behind))
+                        self.assertGreaterEqual(themes.contrast(ink, behind), 4.5, (name, role, ground, truecolor))
+        midnight = themes.THEMES["midnight"]  # a color that already reads is left as the spec has it
+        self.assertIn(themes.sgr(midnight.primary, midnight.bg, True), themes.style("x", "primary", "bg", midnight, True))
+
+    def test_a_command_asks_the_mac_for_its_appearance_once(self):
+        with mock.patch.object(drive_tunnel, "load_config", return_value={}), mock.patch.object(drive_tunnel, "CLI_THEME", []), \
+                mock.patch.object(drive_tunnel.LOCAL, "browser", None, create=True), \
+                mock.patch.object(drive_tunnel, "auto_theme", return_value="daylight") as asked:
+            self.assertEqual({drive_tunnel.active_theme_id() for _ in range(50)}, {"daylight"})
+        self.assertEqual(asked.call_count, 1)
+
     def test_theme_button_changes_style_when_picker_is_open(self):
         d = self.d
         with mock.patch.object(d, "auto_theme", return_value="midnight"), \
