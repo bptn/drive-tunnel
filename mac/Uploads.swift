@@ -234,7 +234,15 @@ struct UploadRow: View {
 
     private var about: String {
         let state = ["uploading": "Starting", "waiting": "Waiting", "paused": "Paused", "done": "Done", "failed": "Failed"][item.status] ?? item.status
-        let detail = item.detail.isEmpty ? state : (item.status == "uploading" || item.ask || item.detail == state ? item.detail : "\(state): \(item.detail)")
+        let detail: String
+        if item.detail.isEmpty {
+            detail = state
+        } else if item.status == "uploading" || item.ask || item.detail == state {
+            detail = item.detail
+        } else {
+            let clean = item.detail.prefix(1).uppercased() + item.detail.dropFirst()
+            detail = "\(state): \(clean)"
+        }
         return mine ? detail : "\(detail) on \(item.computer)"
     }
 

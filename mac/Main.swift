@@ -88,53 +88,47 @@ struct MainView: View {
             // Zone 1: 1.5 pt horizontal accentLine energy hairline along top edge.
             theme.accent.frame(height: 1.5)
 
-            HStack(spacing: 0) {
-                // Space for macOS traffic lights (wordmark starts at x = 84).
-                Color.clear.frame(width: 84, height: 1)
-
-                // Wordmark: solid primary mono 13 pt weight 800, tracking 1.2 (never a gradient).
-                Text("DRIVE TUNNEL")
-                    .font(.system(size: 13, weight: .heavy, design: .monospaced))
-                    .tracking(1.2)
-                    .foregroundStyle(theme.color("primary"))
-                    .fixedSize()
-
-                // Tabs start 32 pt after wordmark.
+            ZStack {
+                // Centered three navigation tabs with breathing room beside macOS traffic lights.
                 HStack(spacing: 6) {
-                    tab(.organize, "ORGANIZE", "1")
-                    tab(.drive, "GOOGLE DRIVE", "2")
+                    tab(.organize, "Local Drive", "1")
+                    tab(.drive, "Google Drive", "2")
                     tab(.uploads, uploadsTabLabel, "3")
                 }
-                .padding(.leading, 32)
 
-                Spacer(minLength: 16)
+                HStack(spacing: 0) {
+                    // Leave clean breathing room next to the macOS traffic lights.
+                    Color.clear.frame(width: 80, height: 1)
 
-                // Right cluster laid out toward right edge (W - 18).
-                if !engine.state.update.isEmpty {
-                    IconButton(
-                        name: "Version \(engine.state.update) is out",
-                        symbol: "arrow.down.circle",
-                        color: "attention",
-                        size: 24,
-                        action: engine.showUpdate
-                    )
-                    .padding(.trailing, 8)
+                    Spacer(minLength: 16)
+
+                    // Right cluster laid out toward right edge (W - 18).
+                    if !engine.state.update.isEmpty {
+                        IconButton(
+                            name: "Version \(engine.state.update) is out",
+                            symbol: "arrow.down.circle",
+                            color: "attention",
+                            size: 24,
+                            action: engine.showUpdate
+                        )
+                        .padding(.trailing, 8)
+                    }
+
+                    // Compact search + ⌘K pill.
+                    commandPill
+                        .padding(.trailing, 8)
+
+                    // Labelled Theme pill.
+                    themePill
+                        .padding(.trailing, 16)
+
+                    // Account email (mono 11.5 pt textSecondary).
+                    if engine.signedIn {
+                        account
+                    }
                 }
-
-                // Compact search + ⌘K pill.
-                commandPill
-                    .padding(.trailing, 8)
-
-                // Labelled [Theme] pill (replaces unlabelled palette icon).
-                themePill
-                    .padding(.trailing, 16)
-
-                // Account email (mono 11.5 pt textSecondary).
-                if engine.signedIn {
-                    account
-                }
+                .padding(.trailing, 18)
             }
-            .padding(.trailing, 18)
             .frame(height: 43.5)
 
             Hairline()
@@ -145,7 +139,7 @@ struct MainView: View {
 
     private var uploadsTabLabel: String {
         let active = engine.state.uploads.filter { ["uploading", "waiting"].contains($0.status) || $0.ask }.count
-        return active > 0 ? "UPLOADS (\(active))" : "UPLOADS"
+        return active > 0 ? "Uploads (\(active))" : "Uploads"
     }
 
     private func tab(_ which: Tab, _ label: String, _ key: KeyEquivalent) -> some View {
@@ -153,11 +147,10 @@ struct MainView: View {
         let active = engine.tab == which
         return Button { engine.tab = which } label: {
             Text(label)
-                .font(.system(size: 11.5, weight: active ? .bold : .medium, design: .monospaced))
-                .tracking(active ? 0.3 : 0.4)
+                .font(.system(size: 12, weight: active ? .semibold : .medium))
                 .foregroundStyle(active ? theme.activeTabLabel : theme.color("textSecondary"))
-                .padding(.horizontal, 10)
-                .frame(height: 24)
+                .padding(.horizontal, 12)
+                .frame(height: 25)
                 .background(active ? Color(token: theme.primaryBg) : .clear, in: RoundedRectangle(cornerRadius: 5))
                 .overlay {
                     if active {
@@ -205,10 +198,10 @@ struct MainView: View {
                 engine.openThemeSwitcher()
             }
         } label: {
-            Text("[Theme]")
-                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+            Text("Theme")
+                .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(engine.showThemes ? theme.activeTabLabel : theme.color("textPrimary"))
-                .padding(.horizontal, 9)
+                .padding(.horizontal, 10)
                 .frame(height: 24)
                 .background(engine.showThemes ? Color(token: theme.primaryBg) : Color(token: theme.chipBg), in: RoundedRectangle(cornerRadius: 5))
                 .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(engine.showThemes ? theme.color("primary") : Color(token: theme.border), lineWidth: 1))
@@ -249,6 +242,10 @@ struct MainView: View {
                 }
                 Spacer(minLength: 16)
                 bottomStatus
+                Color(token: theme.border)
+                    .frame(width: 1, height: 18)
+                    .padding(.horizontal, 10)
+                DTLogoMark(height: 18)
             }
             .padding(.horizontal, 16)
             .frame(height: 41)
@@ -457,7 +454,7 @@ struct ThemeSheet: View {
                             Text("Choose a theme")
                                 .font(.system(size: 17, weight: .bold))
                                 .foregroundStyle(theme.color("textPrimary"))
-                            Text("Opened from [Theme] or /themes \u{00B7} \u{2191}\u{2193} previews live \u{00B7} Esc restores")
+                            Text("Opened from Theme or /themes \u{00B7} \u{2191}\u{2193} previews live \u{00B7} Esc restores")
                                 .font(.system(size: 11.5, design: .monospaced))
                                 .foregroundStyle(theme.color("textSecondary"))
                         }
@@ -615,13 +612,13 @@ struct CommandBar: View {
             Action(id: "themes", label: "/themes \u{2014} Choose a theme", hint: "Appearance", symbol: "paintpalette") {
                 engine.openThemeSwitcher()
             },
-            Action(id: "organize", label: "Go to ORGANIZE", hint: "\u{2318}1", symbol: "folder") {
+            Action(id: "organize", label: "Go to Local Drive", hint: "\u{2318}1", symbol: "folder") {
                 engine.tab = .organize; engine.showCommands = false
             },
-            Action(id: "drive", label: "Go to GOOGLE DRIVE", hint: "\u{2318}2", symbol: "externaldrive") {
+            Action(id: "drive", label: "Go to Google Drive", hint: "\u{2318}2", symbol: "externaldrive") {
                 engine.tab = .drive; engine.showCommands = false
             },
-            Action(id: "uploads", label: "Go to UPLOADS", hint: "\u{2318}3", symbol: "arrow.up.circle") {
+            Action(id: "uploads", label: "Go to Uploads", hint: "\u{2318}3", symbol: "arrow.up.circle") {
                 engine.tab = .uploads; engine.showCommands = false
             },
             Action(id: "choose-folder", label: "Choose a folder to organize\u{2026}", hint: "\u{2318}O", symbol: "folder.badge.plus") {

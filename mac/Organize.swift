@@ -516,7 +516,8 @@ struct PreviewView: View {
     private func treeColumn(title: String, role: String, lines: [String]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Badge(text: title, role: role)
+                SectionTitle(title)
+                    .foregroundStyle(theme.color(role))
                 Spacer()
             }
             .padding(.horizontal, 20)

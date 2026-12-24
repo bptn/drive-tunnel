@@ -391,6 +391,84 @@ func symbol(for name: String, folder: Bool) -> String {
     }
 }
 
+/// Unboxed DT monogram vector mark matching the Drive Tunnel app icon.
+/// Theme-adaptive: tinted dynamically with the active skin's `primary` token (no hardcoded colors).
+struct DTLogoMark: View {
+    @Environment(\.theme) private var theme
+    var height: CGFloat = 18
+
+    var body: some View {
+        let width = height * 1.62
+        Canvas { context, size in
+            let w = size.width
+            let h = size.height
+            let r = h * 0.08
+            let stroke = h * 0.24
+
+            // "D" glyph (solid primary)
+            var d = Path()
+            let dLeft = w * 0.02
+            let dBar = w * 0.165
+            let dCurveEnd = w * 0.56
+            d.addRoundedRect(in: CGRect(x: dLeft, y: 0, width: dBar, height: h), cornerSize: CGSize(width: r, height: r))
+            d.move(to: CGPoint(x: dLeft + r, y: 0))
+            d.addLine(to: CGPoint(x: w * 0.28, y: 0))
+            d.addCurve(
+                to: CGPoint(x: dCurveEnd, y: h * 0.5),
+                control1: CGPoint(x: w * 0.48, y: 0),
+                control2: CGPoint(x: dCurveEnd, y: h * 0.22)
+            )
+            d.addCurve(
+                to: CGPoint(x: w * 0.28, y: h),
+                control1: CGPoint(x: dCurveEnd, y: h * 0.78),
+                control2: CGPoint(x: w * 0.48, y: h)
+            )
+            d.addLine(to: CGPoint(x: dLeft + r, y: h))
+            d.addLine(to: CGPoint(x: dLeft + r, y: h - stroke))
+            d.addLine(to: CGPoint(x: w * 0.26, y: h - stroke))
+            d.addCurve(
+                to: CGPoint(x: dCurveEnd - stroke * 0.96, y: h * 0.5),
+                control1: CGPoint(x: w * 0.365, y: h - stroke),
+                control2: CGPoint(x: dCurveEnd - stroke * 0.96, y: h * 0.67)
+            )
+            d.addCurve(
+                to: CGPoint(x: w * 0.26, y: stroke),
+                control1: CGPoint(x: dCurveEnd - stroke * 0.96, y: h * 0.33),
+                control2: CGPoint(x: w * 0.365, y: stroke)
+            )
+            d.addLine(to: CGPoint(x: dLeft + r, y: stroke))
+            d.closeSubpath()
+
+            // "T" glyph (subtle curved notch hugging the D, softer primary opacity)
+            var t = Path()
+            let tLeft = w * 0.525
+            let tRight = w * 0.985
+            let tTopH = stroke * 0.92
+            let tStemW = w * 0.165
+            let tStemX = w * 0.68
+            t.move(to: CGPoint(x: tLeft, y: 0))
+            t.addLine(to: CGPoint(x: tRight - r, y: 0))
+            t.addQuadCurve(to: CGPoint(x: tRight, y: r), control: CGPoint(x: tRight, y: 0))
+            t.addLine(to: CGPoint(x: tRight, y: tTopH - r))
+            t.addQuadCurve(to: CGPoint(x: tRight - r, y: tTopH), control: CGPoint(x: tRight, y: tTopH))
+            t.addLine(to: CGPoint(x: tStemX + tStemW, y: tTopH))
+            t.addLine(to: CGPoint(x: tStemX + tStemW, y: h - r))
+            t.addQuadCurve(to: CGPoint(x: tStemX + tStemW - r, y: h), control: CGPoint(x: tStemX + tStemW, y: h))
+            t.addLine(to: CGPoint(x: tStemX + r, y: h))
+            t.addQuadCurve(to: CGPoint(x: tStemX, y: h - r), control: CGPoint(x: tStemX, y: h))
+            t.addLine(to: CGPoint(x: tStemX, y: tTopH + h * 0.02))
+            t.addQuadCurve(to: CGPoint(x: tLeft, y: 0), control: CGPoint(x: w * 0.60, y: h * 0.12))
+            t.closeSubpath()
+
+            let primary = theme.color("primary")
+            context.fill(d, with: .color(primary))
+            context.fill(t, with: .color(primary.opacity(0.62)))
+        }
+        .frame(width: width, height: height)
+        .accessibilityLabel("Drive Tunnel")
+    }
+}
+
 /// Column header row (NAME / SIZE) used in Organize and Google Drive lists.
 struct ListHeader: View {
     var body: some View {
