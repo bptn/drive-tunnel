@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
@@ -939,7 +940,7 @@ def with_gradient(row: str, theme: ThemeTokens, truecolor: bool, width: int, kin
     if theme.pack != "collector" or not truecolor or kind == "attention":
         return row  # 256 colors would show it as stripes
     flat = "48;" + color_code(row_ground(theme, kind), True)
-    out, column, on_ground, drawn, joined = [], 0, False, None, False
+    out, column, on_ground, drawn, joined, half_flag = [], 0, False, None, False, False
     for part in re.split(r"(\033\[[0-9;]*[A-Za-z])", row):
         if part.startswith("\033["):
             out.append(part)
@@ -952,8 +953,12 @@ def with_gradient(row: str, theme: ThemeTokens, truecolor: bool, width: int, kin
             continue
         for char in part:
             wide = 1 if " " <= char <= "~" else cell_width(char)
-            # Never inside a character that is made of several, such as an emoji with a skin tone.
-            whole = wide and not joined and char not in "\u200d\ufe0f" and not "\U0001f3fb" <= char <= "\U0001f3ff"
+            # Never inside a character that is made of several, such as a flag or an emoji with a skin tone.
+            second = half_flag  # a flag is two letters
+            half_flag = "\U0001f1e6" <= char <= "\U0001f1ff" and not second
+            whole = wide and not joined and (" " <= char <= "~" or not (
+                second and "\U0001f1e6" <= char <= "\U0001f1ff" or "\U0001f3fb" <= char <= "\U0001f3ff"
+                or "\U000e0020" <= char <= "\U000e007f" or unicodedata.category(char)[0] == "M" or char == "\u200d"))
             if on_ground and whole:
                 color = blended(theme, kind, min(1.0, column / max(width - 1, 1)), down)
                 if color != drawn:

@@ -86,8 +86,8 @@ EXPECTED_COLLECTOR = {
 
 
 class RegistryTests(unittest.TestCase):
-    def test_version_is_2_2_0(self):
-        self.assertEqual(drive_tunnel.VERSION, "2.2.0")
+    def test_version_is_2_3_0(self):
+        self.assertEqual(drive_tunnel.VERSION, "2.3.0")
 
     def test_core_registry_hex_values_match_spec_exactly(self):
         self.assertEqual(set(themes.CORE_THEMES.keys()), set(EXPECTED_CORE.keys()))
@@ -224,13 +224,15 @@ class RenderingAndBehaviorTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"COLORTERM": "truecolor"}):
             os.environ.pop("NO_COLOR", None)
             for theme in themes.THEMES.values():
-                words = "  Baycity \U0001f44d\U0001f3fd e\u0301 \U0001f468\u200d\U0001f469 " + themes.badge("Team", "primary", theme, True)
+                words = "  Baycity \U0001f44d\U0001f3fd e\u0301 \U0001f468\u200d\U0001f469 \U0001f1e8\U0001f1e6\U0001f1ef\U0001f1f5 " + themes.badge("Team", "primary", theme, True)
                 for kind in (drive_tunnel.Selected, drive_tunnel.Attention, drive_tunnel.Chrome, drive_tunnel.Keys, str):
                     row = drive_tunnel.themed_row(kind(words), theme, True, 90, 2, 0.5)
                     flat = drive_tunnel.themed_row(kind(words), theme, False, 90, 2, 0.5)
                     self.assertEqual(themes.strip_sgr(row), themes.strip_sgr(flat), theme.id)
                     self.assertIn("\U0001f44d\U0001f3fd", row)  # never split
                     self.assertIn("\U0001f468\u200d\U0001f469", row)
+                    self.assertIn("\U0001f1e8\U0001f1e6", row)
+                    self.assertIn("\U0001f1ef\U0001f1f5", row)
                     self.assertIn(themes.sgr(theme.primary, theme.primaryBg, True) + " Team ", row)
                     grounds = set(re.findall(r"48;2;[\d;]+", row))
                     blended = theme.pack == "collector" and kind is not drive_tunnel.Attention
