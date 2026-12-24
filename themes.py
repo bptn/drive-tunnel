@@ -639,13 +639,12 @@ CORE_PICKER = (
 )
 
 COLLECTOR_PICKER = tuple(
-    (key, tokens.name, "Dark" if tokens.mode == "dark" else "Light")
+    (key, tokens.name, "")  # the name already says Dark or Light
     for key, tokens in COLLECTOR_THEMES.items()
 )
 
-CORE_IDS = tuple(key for key, _name, _desc in CORE_PICKER)
-COLLECTOR_IDS = tuple(COLLECTOR_THEMES.keys())
-ALL_PICKER_IDS = CORE_IDS + COLLECTOR_IDS
+PICKER = CORE_PICKER + COLLECTOR_PICKER
+PICKER_IDS = tuple(key for key, _name, _desc in PICKER)
 
 SGR = re.compile(r"\033\[([0-9;]*)m")
 
@@ -674,19 +673,8 @@ def is_truecolor() -> bool:
     return os.environ.get("COLORTERM", "").lower() in ("truecolor", "24bit")
 
 
-def collector_enabled(config: Optional[dict] = None) -> bool:
-    if os.environ.get("DRIVE_TUNNEL_COLLECTOR_THEMES", "").strip().lower() in ("1", "true", "yes", "on"):
-        return True
-    return bool((config or {}).get("collectorThemesEnabled"))
-
-
-def available_ids(collector: bool = False) -> Tuple[str, ...]:
-    return ALL_PICKER_IDS if collector else CORE_IDS
-
-
-def resolve_saved(value, collector: bool = False) -> str:
-    allowed = available_ids(collector)
-    return value if isinstance(value, str) and value in allowed else "auto"
+def resolve_saved(value) -> str:
+    return value if isinstance(value, str) and value in PICKER_IDS else "auto"
 
 
 def auto_theme() -> str:

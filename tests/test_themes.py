@@ -216,7 +216,9 @@ class RenderingAndBehaviorTests(unittest.TestCase):
                             ink, behind = (themes.XTERM_256[themes.rgb_to_xterm256(each) - 16] for each in (ink, behind))
                         self.assertGreaterEqual(themes.contrast(ink, behind), 4.5, (name, role, ground, truecolor))
         midnight = themes.THEMES["midnight"]  # a color that already reads is left as the spec has it
-        self.assertIn(themes.sgr(midnight.primary, midnight.bg, True), themes.style("x", "primary", "bg", midnight, True))
+        with mock.patch.dict(os.environ):
+            os.environ.pop("NO_COLOR", None)
+            self.assertIn(themes.sgr(midnight.primary, midnight.bg, True), themes.style("x", "primary", "bg", midnight, True))
 
     def test_a_command_asks_the_mac_for_its_appearance_once(self):
         with mock.patch.object(drive_tunnel, "load_config", return_value={}), mock.patch.object(drive_tunnel, "CLI_THEME", []), \
@@ -256,34 +258,35 @@ class RenderingAndBehaviorTests(unittest.TestCase):
             browser.theme_menu()
             self.assertEqual((browser.theme, d.load_config()["theme"]), ("cyber-dark", "cyber-dark"))
 
-    def test_collector_pack_is_hidden_by_default_and_enabled_by_flag(self):
+    def test_every_theme_is_in_the_picker_and_can_be_chosen(self):
         d = self.d
         with mock.patch.object(d, "auto_theme", return_value="midnight"):
-            os.environ.pop("DRIVE_TUNNEL_COLLECTOR_THEMES", None)
-            d.save_json(d.CONFIG_PATH, {"theme": "mecha-dark"})
             browser = self.make_browser()
-            self.assertEqual(browser.theme, "auto")  # unknown while flag is off
+            for size in ((120, 40), (100, 36), (80, 24), (60, 12)):
+                with mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size(size)):
+                    frames = []
+                    d.screen = frames.append
+                    browser.keyboard.next_action.side_effect = [("key", "DOWN")] * (len(themes.PICKER) - 1) + [("key", "ESC")]
+                    browser.theme_menu()
+                    rendered = ["\n".join(themes.strip_sgr(row) for row in frame) for frame in frames]
+                    for (_key, name, _description), frame in zip(themes.PICKER, rendered):
+                        self.assertIn(name, frame, size)  # the highlighted one is always on screen
+                    self.assertTrue(all(len(frame) <= size[1] for frame in frames), size)
+                    if size[1] >= 36:
+                        self.assertTrue(all(name in rendered[0] for _key, name, _description in themes.PICKER))
+            with mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((120, 40))):
+                frames = []
+                d.screen = frames.append
+                def on_the_row():
+                    row = next(n for n, line in enumerate(frames[-1], 1) if "Chaos Pink Light" in line)
+                    return "click", f"5;{row}"
+                browser.keyboard.next_action.side_effect = on_the_row
+                browser.theme_menu()
+            self.assertEqual((browser.theme, self.make_browser().theme), ("chaos-light", "chaos-light"))
             browser.run_command("/themes mecha-dark")
-            self.assertEqual(browser.theme, "auto")
-            self.assertIn("Choose a theme:", browser.note)
-            self.assertNotIn("mecha-dark", browser.note)
-
-            # Turn flag on via config key collectorThemesEnabled
-            d.save_json(d.CONFIG_PATH, {"collectorThemesEnabled": True, "theme": "mecha-dark"})
-            collector_browser = self.make_browser()
-            self.assertEqual((collector_browser.theme, collector_browser.shown_theme()), ("mecha-dark", "mecha-dark"))
-            collector_browser.run_command("/themes chaos-light")
-            self.assertEqual(collector_browser.theme, "chaos-light")
-
-            frames = []
-            d.screen = frames.append
-            with mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((100, 36))):
-                collector_browser.keyboard.next_action.side_effect = [("key", "ESC")]
-                collector_browser.theme_menu()
-            rendered = "\n".join(themes.strip_sgr(row) for row in frames[-1])
-            self.assertIn("COLLECTOR", rendered)
-            self.assertIn("Mecha Wing Dark", rendered)
-            self.assertIn("Chaos Pink Light", rendered)
+            self.assertEqual((browser.theme, browser.shown_theme()), ("mecha-dark", "mecha-dark"))
+            browser.run_command("/themes nothing")
+            self.assertIn("chaos-light", browser.note)
 
 
 if __name__ == "__main__":

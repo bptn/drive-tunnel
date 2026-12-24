@@ -47,7 +47,7 @@ The window opens on **ORGANIZE**, or on **UPLOADS** if something there is paused
 
 Type `/` on any tab to search the list or pick a command. The commands are `/account`, `/clear`, `/pause-all`, `/resume-all`, `/rules`, `/themes`, `/undo` and `/help`. `Esc` shows the whole list again. One click highlights, a double click opens.
 
-Click **[Theme]** next to your account email or use `/themes` to choose Auto, Midnight, Daylight, Cyberpunk Dark or Cyberpunk Light. Auto starts with Midnight in macOS Dark mode and Daylight in Light mode. Use the arrow keys to preview, Enter or 1–5 to save, and Esc to cancel. You can also type a command such as `/themes cyber-dark`. The accepted names are `auto`, `midnight`, `daylight`, `cyber-dark` and `cyber-light`. The setting stays on this computer across sign-ins.
+Click **[Theme]** next to your account email or use `/themes` to choose Auto, Midnight, Daylight, Cyberpunk Dark, Cyberpunk Light or one of 12 collector themes: Mecha Wing, Arcane Pharaoh, Eternal Jade, Solar Gi, Imperial Pearl and Chaos Pink, each in Dark and Light. Auto uses Midnight in macOS Dark mode and Daylight in Light mode, and follows a change while Drive Tunnel is open. Use the arrow keys to preview, Enter to save, and Esc to cancel. A click or 1–5 also saves. You can also type a command such as `/themes cyber-dark`. `/help` lists every name. The setting stays on this computer across sign-ins.
 
 To select several at once, press `O` on the upload screen and pick them in the Finder window.
 

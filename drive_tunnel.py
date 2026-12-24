@@ -103,9 +103,10 @@ SENT: dict = {"pending": 0, "saved": 0.0}
 COUNT_COLORS = {"uploading": "primary", "done": "verified", "failed": "error", "paused": "attention",
                 "waiting": "textMuted", "to review": "attention"}
 
-THEMES = themes.CORE_PICKER
-THEME_NAMES = themes.CORE_IDS
-CLI_THEME: list = []  # what Auto means outside the full-screen view, and when that was asked
+THEMES = themes.PICKER
+THEME_NAMES = themes.PICKER_IDS
+CLI_THEME: list = []  # what Auto means outside the full-screen view, asked once per command
+CLI_THEME_LOCK = threading.Lock()
 
 
 def auto_theme() -> str:
@@ -117,12 +118,13 @@ def active_theme_id() -> str:
     if browser is not None:
         return browser.shown_theme()
     cfg = load_config()
-    saved = themes.resolve_saved(cfg.get("theme"), themes.collector_enabled(cfg))
+    saved = themes.resolve_saved(cfg.get("theme"))
     if saved != "auto":
         return saved
-    if not CLI_THEME or time.monotonic() - CLI_THEME[1] > 2:  # a command can print thousands of lines
-        CLI_THEME[:] = [auto_theme(), time.monotonic()]
-    return CLI_THEME[0]
+    with CLI_THEME_LOCK:  # a command can print thousands of lines, from several threads
+        if not CLI_THEME:
+            CLI_THEME.append(auto_theme())
+        return CLI_THEME[0]
 
 
 themes.set_theme_resolver(active_theme_id)
@@ -3196,7 +3198,7 @@ class Browser:
         self.account = account
         self.keyboard = keyboard
         cfg = load_config()
-        self.theme = themes.resolve_saved(cfg.get("theme"), themes.collector_enabled(cfg))
+        self.theme = themes.resolve_saved(cfg.get("theme"))
         self.mac_theme = auto_theme()
         self.mac_theme_checked = time.monotonic()
         self.theme_preview = ""
@@ -3236,12 +3238,6 @@ class Browser:
         self.last_click: tuple = ()
         self.bar = ""  # the / search and command line, empty when it is closed
         self.new_folder = None  # a name being typed for a new Drive folder
-
-    def collector_enabled(self, config: dict | None = None) -> bool:
-        return themes.collector_enabled(load_config() if config is None else config)
-
-    def available_themes(self, config: dict | None = None) -> tuple:
-        return themes.available_ids(self.collector_enabled(config))
 
     def refresh_mac_theme(self, force: bool = False) -> None:
         if (self.theme_preview or self.theme) != "auto":
@@ -3325,12 +3321,10 @@ class Browser:
 
     def theme_menu(self) -> None:
         """Preview with the arrows. Only choosing a row writes the setting."""
-        collector = self.collector_enabled()
-        entries = list(themes.CORE_PICKER) + (list(themes.COLLECTOR_PICKER) if collector else [])
-        keys = [key for key, _name, _desc in entries]
+        entries, keys = THEMES, THEME_NAMES
         index = keys.index(self.theme) if self.theme in keys else 0
         problem = ""
-        instructions = "Click an option or press 1-5. Changes apply immediately and stay saved on this Mac."
+        instructions = "Click a theme, or press \u2191\u2193 and Enter. It stays saved on this Mac."
         self.picking = True
         self.refresh_mac_theme(force=True)
         try:
@@ -3340,21 +3334,22 @@ class Browser:
                 roomy = height >= 16 and width >= 72
                 space = [""] if roomy else []
                 title, hint = clip("Choose a theme", width), "Opened via [Theme] or /themes"
+                foot = painted(problem, width) if problem else [paint(row, "textMuted") for row in wrap(instructions, width)]
+                if roomy and len(entries) + 1 > height - 8 - len(foot):  # the list is cut: say so
+                    hint = f"{index + 1} of {len(entries)}   \u2191\u2193 for more"
                 hint = paint(hint.rjust(width - columns(title)), "textMuted") if roomy else ""
                 lines = [*self.header_lines(), *space, f"\033[1m{title}\033[0m{hint}", *space]
-                footer_reserve = (4 + bool(problem)) if roomy else bool(problem and height > 4)
+                if not roomy and height - len(lines) - len(foot) < 5:
+                    foot = foot[:1] if problem and height > 4 else []
+                footer_reserve = len(foot) + 3 * roomy
                 room = max(1, height - len(lines) - footer_reserve)
                 display = [(n, entries[n]) for n in range(len(themes.CORE_PICKER))]
-                if collector:
-                    display.append((None, "COLLECTOR"))
-                    display.extend((n, entries[n]) for n in range(len(themes.CORE_PICKER), len(entries)))
+                display.append((None, "COLLECTOR"))
+                display.extend((n, entries[n]) for n in range(len(themes.CORE_PICKER), len(entries)))
                 selected_pos = next(pos for pos, (num, _item) in enumerate(display) if num == index)
-                # Leave room for optional spacer lines only when all core rows fit comfortably without collector group.
-                double_space = roomy and not collector and height >= 23
-                window_size = max(1, room // 2) if double_space else room
-                start = max(0, min(selected_pos - window_size + 1, len(display) - window_size))
+                start = max(0, min(selected_pos - room + 1, len(display) - room))
                 choices = {}
-                for num, entry in display[start:start + window_size]:
+                for num, entry in display[start:start + room]:
                     if num is None:
                         lines.append(paint(f" {entry}", "textMuted", bold=True))
                         continue
@@ -3382,11 +3377,7 @@ class Browser:
                     if len(lines) < height:
                         choices[len(lines) + 1] = num
                     lines.append(Selected(label) if is_selected else label)
-                    if double_space:
-                        lines.append("")
-                lines += (space if lines[-1] else []) + (
-                    [*painted(problem, width)] if problem else [paint(row, "textMuted") for row in wrap(instructions, width)]
-                )
+                lines += [*space, *foot]
                 if roomy:
                     lines += ["", *legend([("1-5", "Select theme"), ("\u2191\u2193", "Preview"), ("Enter", "Apply"), ("Esc", "Back")], width)]
                 screen(lines)
@@ -5007,13 +4998,13 @@ class Browser:
             width = max(24, view_size().columns - 1)
             lines = wrap(question, width)
             height = view_size().lines
-            head = self.header_lines() if height >= 8 else [self.header_lines()[0]] if height >= 5 else []  # keep title + [Theme] and both answers on screen
+            head = self.header_lines() if height >= 8 else [self.header_lines()[0]]  # keep title + [Theme] and both answers on screen
             fits = len(lines) <= height - len(head) - 3 and view_size().columns > width
             if not fits:
                 lines = wrap("Make this window larger to read the question first.", width)[:max(1, height - len(head) - 3)]
             # The answers have a row to themselves: how wide a terminal draws a file name is not
             # certain, and it must never move "Yes" under a click meant for something else.
-            lines = [*head, *lines, ""]
+            lines = [*head, *lines, *([""] if height > 4 else [])]
             if len(lines) + 1 == came_from:  # "Replace" was clicked on that row: a double click must not land on Yes
                 lines.append("")
             answers = len(lines) + 1
@@ -5070,7 +5061,7 @@ class Browser:
         command, _space, argument = name.partition(" ")
         if command == "/themes":
             theme = argument.strip().lower()
-            allowed = self.available_themes()
+            allowed = THEME_NAMES
             if not theme:
                 self.theme_menu()
             elif theme in allowed:
@@ -5140,7 +5131,7 @@ class Browser:
         if self.bar:
             found = [f"  {name:<12} {what}" for name, what in COMMANDS if name.startswith(self.bar)] if height >= 22 else []
             if self.bar.startswith("/themes ") and height >= 22:
-                found = ["  " + "  ".join(self.available_themes())]
+                found = ["  " + "  ".join(THEME_NAMES)]
             return [clip(f"{self.bar}_", width - 1), *(paint(clip(row, width - 1), "textMuted") for row in found)]
         if self.search:
             return [paint(clip(f"Showing only names with: {self.search}   Esc shows all", width - 1), "attention")]
@@ -5177,7 +5168,7 @@ class Browser:
                      "UPLOADS   Space pause   Enter fix or retry   X remove from list   [ ] reorder",
                      "Everywhere   Tab next tab   Esc back   / search or a command   Q quit", "",
                      *wrap("Commands: " + "  ".join(name for name, _what in COMMANDS), width),
-                     *wrap("/themes " + "|".join(self.available_themes()), width), "", "Esc back"]
+                     *wrap("/themes " + "  ".join(THEME_NAMES), width), "", "Esc back"]
             screen(lines)
             if not self.theme_click(*self.keyboard.next_action()):
                 return

@@ -724,11 +724,12 @@ class Themes(Base):
             self.assertEqual([theme for theme, _lines in frames], ["midnight", "midnight", "daylight"])
             plain = [d.SGR.sub("", row) for row in frames[-1][1]]
             self.assertTrue(plain[3].startswith("Choose a theme"))
-            self.assertEqual([row.split()[0] for row in plain[5:14:2]], list("12345"))
+            self.assertEqual([row.split()[0] for row in plain[5:10]], list("12345"))
             self.assertIn("Active", plain[5])
-            self.assertIn("Crisp light mode", plain[9])
+            self.assertIn("Crisp light mode", plain[7])
             self.assertTrue(all(len(row) < 80 for row in plain))
-            self.assertEqual(" ".join(plain[15:17]), "Click an option or press 1-5. Changes apply immediately and stay saved on this Mac.")
+            self.assertTrue(any("It stays saved on this Mac." in row for row in plain))
+            self.assertIn("3 of 17", plain[3])
             self.assertFalse(d.CONFIG_PATH.exists())
             self.assertEqual(browser.shown_theme(), "midnight")
             browser.keyboard.next_action.side_effect = [("key", "5")]
@@ -752,7 +753,7 @@ class Themes(Base):
                 self.assertLess(d.columns(tabs), width)
                 self.assertGreater(browser.account_span[0], button + 6)
                 browser.keyboard.next_action.side_effect = [
-                    ("key", "DOWN"), ("key", "DOWN"), ("click", f"2;{10 if height == 24 else 4 + min(2, height - 4)}"),
+                    ("key", "DOWN"), ("key", "DOWN"), ("click", f"2;{8 if height == 24 else 4 + min(2, height - 4)}"),
                 ]
                 self.assertTrue(browser.handle("click", f"{button};1", []))
                 self.assertEqual(browser.theme, "daylight")
@@ -795,7 +796,7 @@ class Themes(Base):
         with mock.patch.object(d, "screen") as screen:
             browser.run_command("/help")
         self.assertIn("/themes", " ".join(screen.call_args.args[0]))
-        self.assertIn("|".join(d.THEME_NAMES), " ".join(screen.call_args.args[0]))
+        self.assertTrue(all(name in " ".join(screen.call_args.args[0]).split() for name in d.THEME_NAMES))
 
     def test_save_failure_leaves_previous_theme_and_says_what_happened(self):
         d, browser, frames = self.d, self.browser(), []
