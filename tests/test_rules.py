@@ -924,12 +924,47 @@ class Themes(Base):
             row = next(n for n, line in enumerate(plain(), 1) if "Y  Yes" in line)
             d.shutil.get_terminal_size.return_value = os.terminal_size((79, 26))
             return self.press(4, row - 1)  # the question, one row above the visible Yes
-        browser.keyboard.next_action.side_effect = resized
-        with mock.patch.object(d, "CLICK_WAIT", 0):
-            self.assertFalse(browser.yes_no("Upload these?", ("In: Films",), True))
+        for words, there in (("Y  Yes", True), ("N  No", False)):  # it stays open, and a fresh click answers it
+            d.shutil.get_terminal_size.return_value = os.terminal_size((80, 26))
+            turns = iter((resized, lambda: self.where(plain, words)))
+            browser.keyboard.next_action.side_effect = lambda: next(turns)()
+            with mock.patch.object(d, "CLICK_WAIT", 0):
+                self.assertEqual(browser.yes_no("Upload these?", ("In: Films",), True), there)
+            self.assertIsNone(next(turns, None))
+        d.shutil.get_terminal_size.return_value = os.terminal_size((80, 26))
+        browser.draw([])
+        d.shutil.get_terminal_size.return_value = os.terminal_size((79, 26))
         self.assertTrue(all(self.press(column, row) == ("key", "RESIZED") for column in (1, 4, 15) for row in range(1, 27)))
         browser.draw([])  # drawn again for this size, so clicks count
         self.assertEqual(self.press(4, 5), ("click", "4;5"))
+
+    def test_a_second_click_read_before_a_resize_is_dropped(self):
+        d = self.d
+        browser, _plain = self.roomy(120, 36)
+        browser.draw([])
+        keyboard = d.Keyboard(0)
+        with mock.patch.object(d.os, "read", return_value=b"\033[<0;9;9M\033[<0;9;9M"), \
+                mock.patch.object(d.select, "select", return_value=([], [], [])):
+            self.assertEqual(keyboard.next(), ("click", "7;8"))
+            d.shutil.get_terminal_size.return_value = os.terminal_size((79, 26))
+            browser.draw([])
+            self.assertEqual(keyboard.next(), ("key", "RESIZED"))
+
+    def test_replacing_is_asked_again_after_a_resize(self):
+        d = self.d
+        browser, plain = self.roomy(81, 25)
+        browser.keyboard.pending, browser.keyboard.next = [], mock.Mock(return_value=("key", "x"))
+        name = "a long name " * 12 + "end.mov"
+        def grown():
+            d.shutil.get_terminal_size.return_value = os.terminal_size((81, 26))
+            return "key", "y"
+        turns = iter((grown, lambda: ("key", "n")))
+        browser.keyboard.next_action.side_effect = lambda: next(turns)()
+        self.assertFalse(browser.sure_to_replace([{"targets": [f"{name}|f|id"]}]))
+        shown = " ".join(" ".join(plain()).split())
+        self.assertIn(" ".join(name.split()), shown)  # all of it, inside the new margins
+        turns = iter((lambda: ("key", "y"),))
+        self.assertTrue(browser.sure_to_replace([{"targets": [f"{name}|f|id"]}]))
 
     def test_the_margins_cannot_be_clicked(self):
         browser, plain = self.roomy()
@@ -939,7 +974,9 @@ class Themes(Base):
         for column in (1, 2):
             self.assertEqual(self.press(column, row), ("none", ""))
         self.assertEqual(self.press(3, row)[0], "click")
-        self.assertEqual(self.press(30, 1), ("none", ""))
+        for column, row in ((30, 1), (30, 36), (119, 9), (120, 9)):
+            self.assertEqual(self.press(column, row), ("none", ""))
+        self.assertEqual(self.press(118, 35), ("click", "116;34"))
 
     def test_tabs_are_clicked_where_they_were_drawn(self):
         browser, plain = self.roomy(93, 36)

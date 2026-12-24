@@ -38,7 +38,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "2.0.1"
+VERSION = "2.0.2"
 
 
 def typed_command(link: str = "/usr/local/bin/drive-tunnel") -> str:
@@ -2129,6 +2129,7 @@ class Keyboard:
         self.fd = fd
         self.pending: list = []
         self.tail = b""
+        self.frame = None
 
     def wait(self, seconds: float) -> bool:
         """True when there is something to read."""
@@ -2166,14 +2167,18 @@ class Keyboard:
             while data.rfind(b"\x1b") >= len(data) - 5 and b"\x1b" in data and select.select([self.fd], [], [], 0.05)[0]:
                 data += os.read(self.fd, 65536)
             self.pending, self.tail = split_input(data)
-            side, edge = margins()
-            for at, (kind, value) in enumerate(self.pending):
-                if kind == "click":  # screens count from inside their margins
-                    column, row = (int(part) for part in value.split(";"))
-                    inside = (kind, f"{column - side};{row - edge}") if column > side and row > edge else ("none", "")
-                    # What was clicked is a frame drawn for another window size: draw it again, and act on nothing.
-                    self.pending[at] = inside if getattr(LOCAL, "size", None) in (None, shutil.get_terminal_size()) else ("key", "RESIZED")
-        return self.pending.pop(0)
+            self.frame = getattr(LOCAL, "size", None)  # the window size of the frame these clicks were made on
+            self.pending = [("press", value) if kind == "click" else (kind, value) for kind, value in self.pending]
+        kind, value = self.pending.pop(0)
+        if kind != "press":
+            return kind, value
+        size, (side, edge) = shutil.get_terminal_size(), margins()
+        if self.frame not in (None, size):
+            return "key", "RESIZED"  # that frame is gone: draw it again, and act on nothing
+        column, row = (int(part) for part in value.split(";"))
+        if side < column <= size.columns - side and edge < row <= size.lines - edge:
+            return "click", f"{column - side};{row - edge}"  # screens count from inside their margins
+        return "none", ""
 
     def next_action(self) -> tuple[str, str]:
         """The next thing the person did, passing over mouse releases."""
@@ -4480,7 +4485,7 @@ class Browser:
             while (kind == "click" and time.monotonic() - asked < CLICK_WAIT
                    and not self.on_theme_button(*(int(part) for part in value.split(";")))):
                 event = kind, value = self.keyboard.next_action()
-            if not self.theme_click(kind, value):
+            if not self.theme_click(kind, value) and value != "RESIZED":
                 break
         if kind == "click":
             answer = clicked(answers, value)
@@ -4994,26 +4999,29 @@ class Browser:
             question = f'Are you sure you want to replace "{name}" in Drive with yours?'
         else:
             question = f"Are you sure you want to replace {len(targets)} files in Drive with yours?"
-        width = max(24, view_size().columns - 1)
-        lines = wrap(question, width)
-        height = view_size().lines
-        head = self.header_lines() if height >= 8 else []  # the two answers must stay on screen
-        fits = len(lines) <= height - len(head) - 3 and view_size().columns > width
-        if not fits:
-            lines = wrap("Make this window larger to read the question first.", width)[:max(1, height - len(head) - 3)]
-        # The answers have a row to themselves: how wide a terminal draws a file name is not
-        # certain, and it must never move "Yes" under a click meant for something else.
-        lines = [*head, *lines, ""]
-        if len(lines) + 1 == came_from:  # "Replace" was clicked on that row: a double click must not land on Yes
-            lines.append("")
-        answers = len(lines) + 1
-        lines.append(ANSWERS)
-
-        def clicked_key(column: int, at: int) -> str:
-            return clicked(answers, f"{column};{at}")
-
         while True:
+            size = shutil.get_terminal_size()  # laid out again after every key, in case the window has changed
+            width = max(24, view_size().columns - 1)
+            lines = wrap(question, width)
+            height = view_size().lines
+            head = self.header_lines() if height >= 8 else []  # the two answers must stay on screen
+            fits = len(lines) <= height - len(head) - 3 and view_size().columns > width
+            if not fits:
+                lines = wrap("Make this window larger to read the question first.", width)[:max(1, height - len(head) - 3)]
+            # The answers have a row to themselves: how wide a terminal draws a file name is not
+            # certain, and it must never move "Yes" under a click meant for something else.
+            lines = [*head, *lines, ""]
+            if len(lines) + 1 == came_from:  # "Replace" was clicked on that row: a double click must not land on Yes
+                lines.append("")
+            answers = len(lines) + 1
+            lines.append(ANSWERS)
+
+            def clicked_key(column: int, at: int) -> str:
+                return clicked(answers, f"{column};{at}")
+
             kind, value, by_click = self.answer(lines, clicked_key)
+            if size != shutil.get_terminal_size():
+                continue  # what was answered is no longer what is on screen
             if value == "QUIT":
                 self.keyboard_closed = True
                 return False
