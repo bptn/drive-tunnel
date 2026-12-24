@@ -193,16 +193,24 @@ def rename_originals(root: Path, moves: list, result: dict) -> list:
         event, head, below = tidy.split_event(new)
         found = []
         for old, (right, count) in votes.items():
-            is_it = bool(event) and not below and tidy.event_year(old.rpartition("/")[2]) == tidy.event_year(head)
-            if new.startswith(f"{old}/") or old in renamed or not (is_it or right or len(deeper[old]) > 1 or "" in deeper[old]):
+            is_it = bool(event) and not below and plain(old) == plain(new)
+            # "Northstar 2025" becomes "Northstar_2025_Baycity" even if something stays in it, but Hilltown never becomes Baycity.
+            words = set(re.split(r"[\s_-]+", old.rpartition("/")[2].casefold()))
+            short = bool(event) and not below and tidy.event_year(old.rpartition("/")[2]) == tidy.event_year(head) \
+                and words <= set(re.split(r"[\s_-]+", head.casefold()))
+            if new.startswith(f"{old}/") or old in renamed or not (is_it or short or right or len(deeper[old]) > 1 or "" in deeper[old]):
                 continue  # if all of it goes one folder deeper, it is that folder
-            if not (is_it or count == out[old] and old not in stay and old not in into):
+            if not (is_it or count == out[old] and (short or old not in stay and old not in into)):
                 continue
-            found.append((is_it and plain(old) == plain(new), is_it, right, count, old.count("/"), old))
+            found.append((is_it, short, right, count, old.count("/"), old))
         for *_order, old in sorted(found, reverse=True):
             place = there(old)
             if place and place.is_dir() and not place.is_symlink() and fits(old, new) and not organize.links_out(place):
-                return old
+                was = before(renames, old)
+                if was not in contents:
+                    contents[was] = held(place)
+                if contents[was] and all(same(root / one["at"], one["mark"]) for one in steps if within(one["at"], {was.casefold()})):
+                    return old  # all of it could be read, and it is what the preview saw
         return ""
 
     def fits(old: str, new: str) -> bool:
@@ -224,6 +232,7 @@ def rename_originals(root: Path, moves: list, result: dict) -> list:
                     return False
         return True
 
+    contents: dict = {}  # what is in each folder that gets a new name, so a change after the preview is noticed
     tried: set = set()
     while True:
         out: dict = {}
@@ -243,7 +252,7 @@ def rename_originals(root: Path, moves: list, result: dict) -> list:
         else:
             return renames + steps
         was = before(renames, old)
-        renames.append({"from": old, "to": new, "at": was, "mark": mark(root / was), "rename": True})
+        renames.append({"from": old, "to": new, "at": was, "mark": mark(root / was), "rename": True, "held": contents[was]})
         for one in steps:
             one["from"], one["to"] = after(renames[-1:], one["from"]), after(renames[-1:], one["to"])
         steps = [one for one in steps if one["from"] != one["to"]]
@@ -316,8 +325,11 @@ def move(root: Path, source: str, target: str, known: list, inside: str = "") ->
         raise SystemExit(f"{source} could not be moved ({error.strerror}).") from None
 
 
-def apply(root: Path, moves: list, root_mark: list, tell=lambda done, total: None, name: str = "") -> int:
-    """Make these moves, or none of them. `name` is a new name for the chosen folder itself, which comes last."""
+def apply(root: Path, moves: list, root_mark: list, tell=lambda done, total: None, name: str = "", inside: str = "") -> int:
+    """Make these moves, or none of them.
+
+    `name` is a new name for the chosen folder itself, which comes last. `inside` is what was in it at the preview.
+    """
     root = root.resolve()
     if not moves and not name:
         raise SystemExit("There is nothing to move.")
@@ -327,8 +339,12 @@ def apply(root: Path, moves: list, root_mark: list, tell=lambda done, total: Non
         at = one.get("at", one["from"])  # where it is now. "from" is where it is once the folders before it are renamed
         if not all(organize.inside(root, path) for path in (one["from"], one["to"], at)):
             raise SystemExit("The preview names something outside this folder. Nothing was moved.")
-        if not same(root / at, one["mark"]) or (one["mark"][0] and not one.get("rename") and held(root / at) != one.get("held")):
+        if not same(root / at, one["mark"]) or (one["mark"][0] and held(root / at) != one.get("held")):
             raise SystemExit(f"{at} changed since the preview. Nothing was moved. Make a new preview.")
+    if name and held(root) != inside:
+        raise SystemExit(f"Something in {root.name} changed since the preview. Nothing was moved. Make a new preview.")
+    if name and not moves and os.path.lexists(root.with_name(name)) and not same(root.with_name(name), mark(root)):
+        raise SystemExit(f"Something else is called {name} now. Nothing was changed.")
     waiting = find(root)[1]
     if waiting and waiting["state"] != "done":
         raise SystemExit("An earlier move here did not finish. Put things back first.")
@@ -352,7 +368,8 @@ def apply(root: Path, moves: list, root_mark: list, tell=lambda done, total: Non
                         raise SystemExit(f"{os.path.dirname(folder)} is not a normal folder any more.")
                     (root / folder).mkdir(exist_ok=True)
                     waiting_for.discard(folder)
-            move(root, one["from"], one["to"], one["mark"], one.get("held", ""))
+            # A folder that gets a new name was checked above. Folders renamed before it may have left it since.
+            move(root, one["from"], one["to"], one["mark"], "" if one.get("rename") else one.get("held", ""))
             tell(number, len(moves))
         lost = [one["to"] for one in moves if not same(root / one["to"], one["mark"])]
         if lost:
@@ -365,10 +382,18 @@ def apply(root: Path, moves: list, root_mark: list, tell=lambda done, total: Non
             try:
                 rename_new(root, root.with_name(name))
                 data.update(was=root.name, root=str(root.with_name(name)))
-            except OSError:  # everything in it is sorted all the same
+            except OSError as error:  # everything in it is sorted all the same
+                if not moves:
+                    raise SystemExit(f"{root.name} could not get its new name ({error.strerror}).") from None
                 name = ""
         save(record, data)
     except BaseException as error:  # Ctrl-C too
+        if name and not os.path.lexists(root) and os.path.lexists(root.with_name(name)):
+            try:
+                rename_new(root.with_name(name), root)
+            except OSError:
+                raise SystemExit(f"Moving stopped part way. The folder is called {name} now. Press U to put everything back.") from error
+        data = {**{key: value for key, value in data.items() if key != "was"}, "root": str(root)}
         blocked = put_back(root, record, data)
         if blocked:
             raise SystemExit(f"Moving stopped part way. {blocked_message(blocked)}") from error
@@ -457,7 +482,8 @@ def put_back(root: Path, record: Path, data: dict) -> list:
         if folder not in done:
             drop_if_empty(root / folder)
     if blocked:
-        save(record, {**data, "moves": list(reversed(blocked)), "state": "going back"})
+        left = {side: [folder for folder in data[side] if folder not in done] for side in ("made", "emptied")}
+        save(record, {**data, **left, "moves": list(reversed(blocked)), "state": "going back"})
         return blocked
     for folder in reversed(data["emptied"]):  # some held nothing but the folders that were removed with them
         if folder not in done:
@@ -477,8 +503,10 @@ def undo(root: Path) -> list:
             rename_new(root, old)
             root = old
             data = {**data, "root": str(root)}
-        except OSError:
-            pass  # another folder has that name now: this one keeps its new name, and what is in it still goes back
+        except OSError as error:
+            if os.path.lexists(old):
+                raise SystemExit(f"Something else is called {old.name} now. Rename or move it, then put things back again.") from None
+            raise SystemExit(f"{root.name} could not get its old name back ({error.strerror}). Nothing was moved.") from None
     return put_back(root, record, data)
 
 

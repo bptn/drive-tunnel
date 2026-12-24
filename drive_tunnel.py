@@ -3611,7 +3611,11 @@ class Browser:
         except tidy.Trouble as trouble:
             self.note = str(trouble)
             return
-        moves, stays = arrange.plan_moves(root, finished)
+        planned = self.wait_for("Working out the new layout\u2026", lambda tell: arrange.plan_moves(root, finished))
+        if planned is None:
+            self.note = "Stopped. Nothing was moved."
+            return
+        moves, stays = planned
         self.sorted = {"root": root, "result": finished, "moves": moves, "seen": tidy.sections(finished, stays, moves), "done": 0,
                        "name": finished["new_name"]}
         self.sorted_top, self.sorted_before = 0, False
@@ -3688,7 +3692,7 @@ class Browser:
 
         try:
             self.working("Moving\u2026 Please wait.")
-            now["done"] = arrange.apply(root, moves, now["result"]["root_mark"], tell, now["name"])
+            now["done"] = arrange.apply(root, moves, now["result"]["root_mark"], tell, now["name"], now["result"]["inside"])
             now["root"] = arrange.new_place(root, now["name"])
             self.trail = [now["root"] if path == root else path for path in self.trail]
             self.sorted_top, self.sorted_before, self.sizes = 0, False, {}

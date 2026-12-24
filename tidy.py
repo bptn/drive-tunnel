@@ -723,7 +723,8 @@ def new_name(top: Path, items: list, leads: list = ()) -> str:
     try:
         if os.path.ismount(top) or top.parent == Path.home() or leads or not os.access(top.parent, os.W_OK):
             return ""
-        if any(path.is_symlink() and os.path.realpath(path) == str(top) for path in top.parent.iterdir()):
+        here = os.path.realpath(top)
+        if any(path.is_symlink() and f"{os.path.realpath(path)}/".startswith(f"{here}/") for path in top.parent.iterdir()):
             return ""  # an old name that a project may still use
     except OSError:
         return ""
@@ -741,8 +742,13 @@ def new_name(top: Path, items: list, leads: list = ()) -> str:
             return ""
         if top.name.casefold() != name.casefold() and os.path.lexists(top / name):
             return ""  # that event has its own folder in here
-    if name == top.name or os.path.lexists(top.with_name(name)) and not os.path.samefile(top, top.with_name(name)):
+    if name == top.name:
         return ""
+    try:
+        if not os.path.samestat(os.lstat(top), os.lstat(top.with_name(name))):  # it is itself, with other capitals, or it is taken
+            return ""
+    except FileNotFoundError:
+        pass
     return name
 
 
@@ -846,6 +852,9 @@ def finish(result: dict, ask=ask_ergo, tell=lambda done, total: None, send: bool
             if folder not in made:
                 made.append(folder)
     result["new_name"] = new_name(result["path"], items, result["shortcuts"])
+    result["inside"] = arrange.held(result["path"]) if result["new_name"] else ""
+    if not result["inside"]:  # part of it could not be read
+        result["new_name"] = ""
     called = result["new_name"] or result["name"]
     name_events(items, called)
     keep_apart(items, called, result["path"])
@@ -945,8 +954,8 @@ def sections(result: dict, stays: list = (), moves: list = ()) -> dict:
 
 
 def render(root: Path, result: dict) -> str:
-    _moves, stays = arrange.plan_moves(root, result)
-    seen = sections(result, stays)
+    moves, stays = arrange.plan_moves(root, result)
+    seen = sections(result, stays, moves)
     lines = [f"PREVIEW of {one_line(root.name)}: {seen['files']} files. Nothing has been moved or renamed.",
              "", "BEFORE", *seen["before"], "", "AFTER", *seen["after"]]
     if edit_projects(result):
