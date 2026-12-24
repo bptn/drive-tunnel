@@ -1789,6 +1789,39 @@ class ShortWindows(Base):
             self.assertEqual(frames[-1][-2:], ["Y  Yes", "N  No"])
             self.assertTrue(all(d.columns(d.re.sub(r"\033\[[0-9;]*m", "", row)) < 60 for row in frames[-1]))
 
+    def test_short_windows_keep_the_file_the_place_and_the_answers(self):
+        d, frames, keys = self.d, [], mock.Mock()
+        d.load_config, d.screen = lambda: {}, lambda lines: frames.append(lines)
+        browser = d.Browser(None, "a", keys, d.Uploads(None))
+        browser.stack = [dict(d.MY_DRIVE), *({"id": str(n), "name": f"A long\nfolder name {n}"} for n in range(9))]
+        plain = lambda row: d.re.sub(r"\033\[[0-9;]*m", "", row)
+        for height in range(6, 30):
+            keys.next.side_effect = [("key", "y"), ("key", "n")]
+            with mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((40, height))):
+                self.assertEqual(browser.confirm([self.big]), height >= 9, height)
+                keys.next_action.return_value = ("key", "n")
+                browser.yes_no("Rename " + "long\nname " * 60 + "?", ("why",))
+            for shown in (frames[-1], next(f for f in reversed(frames) if "Upload these?" in "".join(f))):
+                self.assertLess(len(shown), height)
+                self.assertEqual(shown[-2:], ["Y  Yes", "N  No"])
+                self.assertFalse(any("\n" in row for row in shown))
+            if height >= 9:
+                self.assertTrue(any("big.bin" in row for row in shown), height)
+                self.assertTrue(plain(shown[0]).startswith("To: "))
+
+    def test_every_numbered_choice_is_on_screen_in_a_small_window(self):
+        d, frames, keys = self.d, [], mock.Mock()
+        d.load_config, d.screen = lambda: {}, lambda lines: frames.append(lines)
+        uploads = d.Uploads(None)
+        uploads.items = [self.queued(self.big, status="failed", ask="differs", detail="x " * 200),
+                         self.queued(self.file("b.bin", b"1"), status="failed", ask="differs", detail="x", id="2")]
+        keys.next_action.return_value = ("key", "n")
+        for height in range(8, 30):
+            with mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((26, height))):
+                d.Browser(None, "a", keys, uploads).ask(uploads.items[0])
+            self.assertLess(len(frames[-1]), height)
+            self.assertEqual([row[:3] for row in frames[-1][-3:]], ["1  ", "2  ", "3  "])
+
     def test_the_upload_question_can_be_clicked_but_not_by_a_double_click(self):
         d, frames = self.d, []
         d.load_config, d.screen = lambda: {}, lambda lines: frames.append(lines)
@@ -2084,11 +2117,45 @@ class OrganizeScreen(Base):
 
     def test_another_tab_forgets_what_was_waiting_for_a_place(self):
         browser, _root, added, _frames = self.sending()
+        browser.stack = [{"id": "d", "name": "Films"}]
         browser.handle("key", "u", [])
         browser.show_tab("queue")
         browser.show_tab("folders")
         browser.handle("key", "u", [])  # the plain U of the FOLDERS tab
         self.assertEqual((added, browser.ready), ([], True))
+
+    def test_cancelling_leaves_the_open_folder_as_it_was(self):
+        for keys in (("\t",), ("u",)):
+            browser, root, _added, _frames = self.sending("n")
+            browser.stack = [{"id": "d", "name": "Films"}]
+            browser.handle("key", "u", [])
+            browser.stack.append({"id": "other", "name": "Other"})
+            for key in keys:
+                browser.handle("key", key, [])
+            self.assertEqual([part["id"] for part in browser.stack], ["d"], keys)
+            shutil.rmtree(root.parent)
+
+    def test_a_piece_of_a_path_that_leads_nowhere_goes_back_to_choosing(self):
+        browser, root, _added, _frames = self.sending()
+        browser.handle("key", "u", [])
+        browser.handle("piece", "/nowhere", [])
+        browser.handle("key", "ESC", [])
+        self.assertEqual((browser.ready, browser.sending), (False, root.resolve()))
+
+    def test_the_preview_shows_both_answers_or_asks_for_a_taller_window(self):
+        browser, root, _added, frames = self.sending("y", "y")
+        browser.handle("key", "a", [])
+        for height in range(8, 30):
+            browser.sorted["shown"], browser.clicks = False, {}
+            with mock.patch.object(self.d.shutil, "get_terminal_size", return_value=os.terminal_size((60, height))):
+                browser.draw([])
+            rows = frames[-1].split("\n")
+            self.assertLess(len(rows), height + 1, height)
+            both = any("Y  Yes" in row for row in rows) and any(row.startswith("N  No") for row in rows)
+            self.assertEqual(both, bool(browser.sorted["shown"]), height)
+            self.assertEqual(both, "taller" not in frames[-1], height)
+        self.assertTrue(both)
+        self.assertFalse((root / "Papers").exists())
 
     def test_a_drop_while_choosing_a_place_is_what_is_uploaded(self):
         browser, _root, added, _frames = self.sending("y")
