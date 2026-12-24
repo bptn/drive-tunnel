@@ -185,6 +185,7 @@ final class Engine: ObservableObject {
 
     private func ended() {
         process = nil
+        busy = Busy()
         if let whenClosed { whenClosed(); return }
         if fatal.isEmpty { fatal = "Drive Tunnel stopped. Your files are safe. Close this window and open it again." }
     }
@@ -244,7 +245,10 @@ final class Engine: ObservableObject {
             }
         case "drive":
             guard let listing = made(Listing<DriveRow>.self) else { return }
-            if listing.id.isEmpty { (drives, drivesError) = (listing.rows, listing.error) }
+            if listing.id.isEmpty {
+                drivesError = listing.error
+                if listing.error.isEmpty { drives = listing.rows }
+            }
             guard listing.id == (stack.last?.id ?? "") else { return }
             (driveRows, driveError, loadingDrive) = (listing.rows, listing.error, false)
         case "organize":
@@ -282,7 +286,7 @@ final class Engine: ObservableObject {
         if !trail.isEmpty { say("folder", ["path": trail.last!]) } else { say("folder", ["path": ""]) }
         guard signedIn else { return }
         if let here = stack.last { say("drive", ["id": here.id]) }
-        listDrives()
+        if drives.isEmpty { listDrives() }
     }
 
     func listDrives() {
@@ -290,8 +294,11 @@ final class Engine: ObservableObject {
     }
 
     private func disksChanged() {
-        let here = trail.last
-        if let here, !FileManager.default.fileExists(atPath: here), preview == nil, plan == nil { openFolder([]) } else { say("folder", ["path": ""]) }
+        say("folder", ["path": ""])
+        if let here = trail.last, !FileManager.default.fileExists(atPath: here), preview == nil, plan == nil {
+            (trail, rows, picked, filter, canPutBack) = ([], [], nil, "", [])
+            say("folder", ["path": "", "leave": true])
+        }
     }
 
     // MARK: what the person does

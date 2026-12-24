@@ -129,7 +129,8 @@ class Desktop(d.Browser):
 
     def snapshot(self) -> dict:
         config = d.load_config()
-        step = ("connect" if "client_id" not in config else "signin" if not self.auth
+        signed_in = bool(self.auth) and self.account != "not signed in"  # asked once: signing in happens on another thread
+        step = ("connect" if "client_id" not in config else "signin" if not signed_in
                 else "ready" if config.get("destination") else "folder")
         uploads = self.uploads
         with uploads.lock:
@@ -137,7 +138,7 @@ class Desktop(d.Browser):
             holding, trouble = uploads.holding, uploads.trouble or uploads.shared.trouble
         used = d.sent_last_day()
         dest = config.get("destination") or {}
-        return {"step": step, "offline": self.offline, "account": self.account if self.auth else "", "uploads": items,
+        return {"step": step, "offline": self.offline, "account": self.account if signed_in else "", "uploads": items,
                 "summary": uploads.summary(), "used": used / 1e9, "limit": d.DAILY_LIMIT / 1e9, "holding": holding, "trouble": trouble,
                 "destination": [{"id": part["id"], "name": d.printable(part["name"])} for part in dest.get("stack") or []],
                 "theme": themes.resolve_saved(config.get("theme")), "sharing": bool(config.get("share_list")),
@@ -505,7 +506,7 @@ class Desktop(d.Browser):
             self.keyboard.fresh()
             over()
         self.send("busy", text="")
-        if name in ("sort", "accept", "close_preview", "put_back", "compress", "zip_events"):
+        if name in ("sort", "accept", "put_back", "compress", "zip_events"):
             self.tell_organize()
             self.send("refresh")
         self.tell_note()
@@ -581,17 +582,21 @@ class Lists:
             if arrange.find(path)[1] or organize.last_round(path)[0]:
                 back.append(str(path))
         send("back", id=here, paths=back)
-        sizes, told = {}, time.monotonic()  # several at once: a folder can hold thousands
+        sizes, told = {}, [0.0]  # several at once, for a folder of thousands, but none waits behind a slow one
+
+        def tell(now: bool = False) -> bool:
+            if sizes and (now or time.monotonic() - told[0] > 0.25):
+                send("sizes", id=here, sizes=sizes)
+                sizes.clear()
+                told[0] = time.monotonic()
+            return gone()
+
         for path in folders:
-            size = compress.folder_size(path, gone)
-            if gone():
+            size = compress.folder_size(path, tell)
+            if tell():
                 return
             sizes[str(path)] = "" if size is None else d.human(size)
-            if time.monotonic() - told > 0.25:
-                send("sizes", id=here, sizes=sizes)
-                sizes, told = {}, time.monotonic()
-        if sizes:
-            send("sizes", id=here, sizes=sizes)
+        tell(now=True)
 
     def drive(self, message: dict, _number: int) -> None:
         auth, here = self.desktop.auth, message.get("id") or ""

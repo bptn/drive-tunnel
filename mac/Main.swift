@@ -201,6 +201,7 @@ struct BusyView: View {
 }
 
 /// No, then Yes. Yes waits a moment, so a click meant for what was here before never lands on it.
+/// It is a click or Command-Y, never a bare letter: someone may be typing a name when the question appears.
 struct YesNo: View {
     @State private var ready = false
     var danger = false
@@ -211,9 +212,8 @@ struct YesNo: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Button(action: no) { Text("No").frame(minWidth: 44) }.buttonStyle(QuietButton()).keyboardShortcut("n", modifiers: [])
-                .background { Button("", action: no).keyboardShortcut(.cancelAction).opacity(0).accessibilityHidden(true) }
-            Button(action: yes) { Text("Yes").frame(minWidth: 44) }.buttonStyle(MainButton(danger: danger)).keyboardShortcut("y", modifiers: []).disabled(!ready)
+            Button(action: no) { Text("No").frame(minWidth: 44) }.buttonStyle(QuietButton()).keyboardShortcut(.cancelAction).help("Esc")
+            Button(action: yes) { Text("Yes").frame(minWidth: 44) }.buttonStyle(MainButton(danger: danger)).keyboardShortcut("y", modifiers: .command).help("\u{2318}Y").disabled(!ready)
         }
         .task(id: id) {
             ready = false

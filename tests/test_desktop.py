@@ -293,6 +293,15 @@ class Wording(unittest.TestCase):
 class Account(unittest.TestCase):
     """Nothing about the account happens without its question, even when an upload ends at that moment."""
 
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.addCleanup(mock.patch.stopall)
+        d, tmp = desktop.d, Path(temp.name)
+        for name, value in (("APP_DIR", tmp), ("CONFIG_PATH", tmp / "config.json"), ("TOKEN_PATH", tmp / "token.json"),
+                            ("SESSION_PATH", tmp / "sessions.json")):
+            mock.patch.object(d, name, value).start()
+
     def app(self, uploading):
         sent = []
         app = desktop.Desktop(object(), "t@example.com", sent.append)

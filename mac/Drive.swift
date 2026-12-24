@@ -86,7 +86,7 @@ struct DriveView: View {
                 Crumbs(parts: engine.stack.map(\.name)) { engine.openDrive(Array(engine.stack.prefix($0 + 1))) }
                 Spacer()
                 Filter(text: $filter)
-                IconButton(name: "Look again", symbol: "arrow.clockwise") { engine.openDrive(engine.stack) }
+                IconButton(name: "Look again", symbol: "arrow.clockwise") { engine.openDrive(engine.stack); engine.listDrives() }
                 Button { newName = ""; naming = true } label: { Label("New folder", systemImage: "folder.badge.plus") }.buttonStyle(QuietButton(small: true))
             }
             .padding(.horizontal, 12).frame(height: 50)

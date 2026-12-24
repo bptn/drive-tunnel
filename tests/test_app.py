@@ -18,6 +18,10 @@ class Source(unittest.TestCase):
         for path in (HERE / "mac").glob("*.swift"):
             self.assertIsNone(re.search(r"#[0-9A-Fa-f]{6}\b|0x[0-9A-Fa-f]{6}", path.read_text()), path.name)
 
+    def test_a_letter_never_answers_a_question(self):
+        for path in (HERE / "mac").glob("*.swift"):  # someone may be typing in a search field when it appears
+            self.assertNotRegex(path.read_text(), r"modifiers: \[\]", path.name)
+
     def test_the_installer_carries_every_file_the_app_needs(self):
         copied = re.search(r"^cp (desktop\.py .*?) LICENSE", (HERE / "installer/build.sh").read_text(), re.M).group(1).split()
         for name in copied:

@@ -28,7 +28,7 @@ The user owns the product and makes the calls. Grok drafted the first version. C
 
 The upload code and the Terminal view are in `drive_tunnel.py`.
 
-- The Mac app is SwiftUI in `mac/`, and holds no rules of its own. It starts `desktop.py` with the bundled Python and they talk in JSON lines, one message a line. `Desktop` is a `Browser` without a screen: it runs the same code and turns each screen into a message. Every question has a number, only the answer with that number counts, and a closed window or a lost connection means No. So a rule about files or accounts goes in the Python, never in Swift, and is tested in `tests/test_desktop.py`.
+- The Mac app is SwiftUI in `mac/`, and holds no rules of its own. It starts `desktop.py` with the bundled Python and they talk in JSON lines, one message a line. `Desktop` is a `Browser` without a screen: it runs the same code and turns each screen into a message. Every question has a number, only the answer with that number counts, and a closed window or a lost connection means No. In the window Yes takes a click or Command-Y, never a bare letter, because a question can appear while someone types in a field. So a rule about files or accounts goes in the Python, never in Swift, and is tested in `tests/test_desktop.py`.
 - `tests/test_app.py` compiles the app and runs it against the pretend Drive in `tests/fake_drive.py`. `-D SNAPSHOT` builds `mac/Pictures.swift`, which draws the app to picture files without recording the screen. The real app never contains it. Colors reach Swift from `themes.py`: no hex values in `mac/`.
 
 - `stream_file` sends one resumable request per file and asks Google how far it got after a failure.
