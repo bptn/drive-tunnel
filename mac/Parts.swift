@@ -277,7 +277,7 @@ struct Filter: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Show all")
             } else {
-                Text("\u{2318}F")
+                Text("F")
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
                     .foregroundStyle(theme.color("textSecondary"))
                     .fixedSize()

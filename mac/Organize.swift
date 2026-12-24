@@ -68,7 +68,7 @@ struct OrganizeView: View {
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(theme.color("textSecondary"))
                     Spacer()
-                    Text("\u{2318}O")
+                    Text("O")
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                         .foregroundStyle(theme.color("textSecondary"))
                 }

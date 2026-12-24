@@ -15,6 +15,9 @@ struct MainView: View {
             VStack(spacing: 0) {
                 VStack(spacing: 0) {
                     header
+                    if !engine.busy.text.isEmpty {
+                        ActivityBanner(busy: engine.busy)
+                    }
                     Group {
                         if engine.tab == .organize {
                             OrganizeView()
@@ -184,7 +187,7 @@ struct MainView: View {
             HStack(spacing: 5) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 11, weight: .medium))
-                Text("\u{2318}K")
+                Text("/")
                     .font(.system(size: 11.5, weight: .medium, design: .monospaced))
             }
             .foregroundStyle(theme.color("textSecondary"))
@@ -195,7 +198,7 @@ struct MainView: View {
             .fixedSize()
         }
         .buttonStyle(.plain)
-        .help("Search & commands (\u{2318}K or /)")
+        .help("Search & commands (/)")
     }
 
     private var themePill: some View {
@@ -272,11 +275,11 @@ struct MainView: View {
             BottomKey(key: "/", label: "Search & commands") { engine.closeThemeSwitcher(apply: false); engine.showCommands = true }
         } else if engine.tab == .organize, let preview = engine.preview, preview.done == 0, preview.moves > 0 {
             // Only the confirm band's YesNo (with its 0.5 s delay) may accept a preview.
-            BottomKey(key: "\u{2318}Y", label: "Yes", accent: true)
+            BottomKey(key: "Y", label: "Yes", accent: true)
             BottomKey(key: "N", label: "No") { engine.closePreview() }
             BottomKey(key: "Esc", label: "Back") { engine.closePreview() }
         } else if engine.tab == .organize, let plan = engine.plan, plan.ready > 0 {
-            BottomKey(key: "\u{2318}Y", label: "Yes", accent: true)
+            BottomKey(key: "Y", label: "Yes", accent: true)
             BottomKey(key: "N", label: "No") { engine.closePreview() }
             BottomKey(key: "Esc", label: "Back") { engine.closePreview() }
         } else if engine.tab == .organize {
@@ -435,6 +438,11 @@ struct MainView: View {
                 engine.showCommands = true
                 return nil
             }
+
+            // Bare 1/2/3 switch tabs quickly.
+            if key == "1" { engine.tab = .organize; return nil }
+            if key == "2" { engine.tab = .drive; return nil }
+            if key == "3" { engine.tab = .uploads; return nil }
 
             // Tab-specific bare-key shortcuts (never Y/N — questions only take click or Command-Y).
             switch engine.tab {
@@ -729,26 +737,26 @@ struct CommandBar: View {
             Action(id: "themes", label: "/themes \u{2014} Choose a theme", hint: "Appearance", symbol: "paintpalette") {
                 engine.openThemeSwitcher()
             },
-            Action(id: "organize", label: "Go to Local Drive", hint: "\u{2318}1", symbol: "folder") {
+            Action(id: "organize", label: "Go to Local Drive", hint: "1", symbol: "folder") {
                 engine.tab = .organize; engine.showCommands = false
             },
-            Action(id: "drive", label: "Go to Google Drive", hint: "\u{2318}2", symbol: "externaldrive") {
+            Action(id: "drive", label: "Go to Google Drive", hint: "2", symbol: "externaldrive") {
                 engine.tab = .drive; engine.showCommands = false
             },
-            Action(id: "uploads", label: "Go to Uploads", hint: "\u{2318}3", symbol: "arrow.up.circle") {
+            Action(id: "uploads", label: "Go to Uploads", hint: "3", symbol: "arrow.up.circle") {
                 engine.tab = .uploads; engine.showCommands = false
             },
-            Action(id: "choose-folder", label: "Choose a folder to organize\u{2026}", hint: "\u{2318}O", symbol: "folder.badge.plus") {
+            Action(id: "choose-folder", label: "Choose a folder to organize\u{2026}", hint: "O", symbol: "folder.badge.plus") {
                 engine.showCommands = false; engine.tab = .organize; engine.chooseFolder()
             },
         ]
         if engine.putBackPath != nil {
-            all.append(Action(id: "undo", label: "/undo \u{2014} Put back last sort", hint: "\u{2318}Z", symbol: "arrow.uturn.backward") {
+            all.append(Action(id: "undo", label: "/undo \u{2014} Put back last sort", hint: "Z", symbol: "arrow.uturn.backward") {
                 engine.showCommands = false; engine.tab = .organize; engine.act("put_back")
             })
         }
         if engine.signedIn {
-            all.append(Action(id: "choose-files", label: "Choose files to upload\u{2026}", hint: "\u{2318}U", symbol: "arrow.up") {
+            all.append(Action(id: "choose-files", label: "Choose files to upload\u{2026}", hint: "U", symbol: "arrow.up") {
                 engine.showCommands = false; engine.chooseFiles(to: engine.state.destination)
             })
             all.append(Action(id: "pause-all", label: "/pause-all \u{2014} Pause all uploads", hint: "Queue", symbol: "pause") {
@@ -830,6 +838,64 @@ struct CommandBar: View {
     }
 }
 
+// MARK: - Inline Activity Banner (unmistakable progress for Sort / Compress / Put back / Sign in)
+
+struct ActivityBanner: View {
+    @EnvironmentObject private var engine: Engine
+    @Environment(\.theme) private var theme
+    let busy: Busy
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                if busy.share == nil {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(theme.color("ai"))
+                } else {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(theme.color("ai"))
+                }
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(busy.text)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(theme.color("textPrimary"))
+                        .lineLimit(1)
+                    if !busy.detail.isEmpty {
+                        Text(busy.detail)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(theme.color("textSecondary"))
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 12)
+
+                if let share = busy.share {
+                    ProgressLine(share: share, height: 6)
+                        .frame(width: 180)
+                }
+
+                if busy.signIn {
+                    Button("Open browser") { engine.say("browser") }
+                        .buttonStyle(QuietButton(small: true))
+                }
+                if busy.canStop {
+                    Button(busy.signIn ? "Cancel" : "Stop") { engine.say("stop") }
+                        .buttonStyle(QuietButton(small: true))
+                }
+            }
+            .padding(.horizontal, 18)
+            .frame(height: 44)
+            .background(Color(token: theme.aiBg))
+            Hairline()
+        }
+        .transition(.move(edge: .top).combined(with: .opacity))
+    }
+}
+
 // MARK: - Toasts, Questions, Fatal
 
 struct NoteView: View {
@@ -886,12 +952,19 @@ struct YesNo: View {
             Button(action: yes) {
                 HStack(spacing: 6) {
                     Text("Yes")
-                    Text("\u{2318}Y").font(.system(size: 10.5, weight: .medium, design: .monospaced)).opacity(0.85)
+                    Text("Y").font(.system(size: 10.5, weight: .medium, design: .monospaced)).opacity(0.85)
                 }
             }
             .buttonStyle(MainButton(danger: danger))
-            .keyboardShortcut("y", modifiers: .command)
+            .keyboardShortcut(.defaultAction)
             .disabled(!ready)
+            .background {
+                Button("", action: yes)
+                    .keyboardShortcut("y", modifiers: .command)
+                    .disabled(!ready)
+                    .opacity(0)
+                    .accessibilityHidden(true)
+            }
         }
         .task(id: id) {
             ready = false
