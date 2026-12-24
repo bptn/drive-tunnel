@@ -17,7 +17,7 @@ import themes  # noqa: E402
 EXPECTED_CORE = {
     "midnight": {
         "name": "Midnight", "mode": "dark", "pack": "core",
-        "bg": "#0D1017", "surface": "#151A25", "surfaceHover": "#102536",
+        "bg": "#0D1017", "surface": "#151A25", "surfaceHover": "#1D2536",
         "chipBg": "#242D40", "border": "#2B3548", "hairline": "#232C3D",
         "textPrimary": "#EEF2F7", "textSecondary": "#94A0B8", "textMuted": "#5E6B82",
         "primary": "#5B9CF6", "primaryBg": "#1B293F",
@@ -86,8 +86,8 @@ EXPECTED_COLLECTOR = {
 
 
 class RegistryTests(unittest.TestCase):
-    def test_version_is_2_1_0(self):
-        self.assertEqual(drive_tunnel.VERSION, "2.1.0")
+    def test_version_is_2_2_0(self):
+        self.assertEqual(drive_tunnel.VERSION, "2.2.0")
 
     def test_core_registry_hex_values_match_spec_exactly(self):
         self.assertEqual(set(themes.CORE_THEMES.keys()), set(EXPECTED_CORE.keys()))
@@ -117,8 +117,7 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual(tokens.id, theme_id)
             self.assertEqual(tokens.pack, "collector")
             self.assertEqual(tokens.hairline, tokens.border)
-            self.assertEqual(tokens.rowHoverStops, (tokens.surfaceHover, tokens.surfaceHover))
-            self.assertIsNone(tokens.glowColor)
+            self.assertTrue(all(stop.startswith("rgba(") for stop in (*tokens.rowHoverStops, tokens.glowColor)))
             self.assertTrue(tokens.neonOutline)
             for field, value in zip(fields, values):
                 self.assertEqual(getattr(tokens, field), value, f"{theme_id}.{field}")
@@ -174,7 +173,7 @@ class RenderingAndBehaviorTests(unittest.TestCase):
             frame = out.call_args.args[0]
             self.assertIn("48;2;13;16;23", frame)   # Midnight bg #0D1017
             self.assertIn("48;2;21;26;37", frame)   # Midnight surface #151A25
-            self.assertIn("48;2;16;37;54", frame)   # Midnight surfaceHover #102536
+            self.assertIn("48;2;29;37;54", frame)   # Midnight surfaceHover #1D2536
             self.assertIn("48;2;36;45;64", frame)   # Midnight chipBg #242D40 on [Theme]
             # Parse every SGR escape and ensure no 16-color ANSI code (30-37, 39, 40-47, 49, 90-97, 100-107) appears.
             forbidden = set(range(30, 38)) | {39} | set(range(40, 48)) | {49} | set(range(90, 98)) | set(range(100, 108))
@@ -203,22 +202,45 @@ class RenderingAndBehaviorTests(unittest.TestCase):
             self.assertNotIn("38;2;", bar_256)
             self.assertIsNone(re.search(r"\033\[3[0-7]m", bar_256))
 
-    def test_painted_text_is_readable_in_every_theme(self):
-        roles = ("textPrimary", "textSecondary", "textMuted", "primary", "personal", "ai", "verified", "attention", "error")
-        grounds = ("bg", "surface", "surfaceHover", "chipBg", "attentionBg", "primaryBg", "personalBg", "aiBg")
-        for name, theme in themes.THEMES.items():
-            for truecolor in (True, False):
-                for role in roles:
-                    for ground in grounds:
-                        ink, behind = (themes.readable(getattr(theme, role), getattr(theme, ground), theme.textPrimary, truecolor),
-                                       themes.hex_to_rgb(getattr(theme, ground)))
-                        if not truecolor:
-                            ink, behind = (themes.XTERM_256[themes.rgb_to_xterm256(each) - 16] for each in (ink, behind))
-                        self.assertGreaterEqual(themes.contrast(ink, behind), 4.5, (name, role, ground, truecolor))
-        midnight = themes.THEMES["midnight"]  # a color that already reads is left as the spec has it
+    def test_text_is_painted_in_the_exact_color_of_the_spec(self):
         with mock.patch.dict(os.environ):
             os.environ.pop("NO_COLOR", None)
-            self.assertIn(themes.sgr(midnight.primary, midnight.bg, True), themes.style("x", "primary", "bg", midnight, True))
+            for theme in themes.THEMES.values():  # soft colors are soft on purpose: nothing "improves" them
+                for role in ("textMuted", "textSecondary", "primary", "verified", "attention"):
+                    self.assertEqual(themes.style("x", role, "bg", theme, True),
+                                     themes.sgr(getattr(theme, role), theme.bg, True) + "x\033[0m")
+
+    def test_the_lines_blend_the_three_accent_colors(self):
+        for theme in themes.THEMES.values():
+            for footer in (False, True):
+                line = themes.accent_rule(theme, True, 41, footer)
+                self.assertEqual(len(themes.strip_sgr(line)), 41)
+                inks = re.findall(r"38;2;(\d+);(\d+);(\d+)", line)
+                for at, stop in ((0, 0), (20, 1), (40, 2)):
+                    self.assertEqual(tuple(map(int, inks[at])), themes.hex_to_rgb(theme.accentLine[stop]), theme.id)
+                self.assertNotIn("38;2;", themes.accent_rule(theme, False, 41, footer))
+
+    def test_the_gradient_changes_only_the_background(self):
+        with mock.patch.dict(os.environ, {"COLORTERM": "truecolor"}):
+            os.environ.pop("NO_COLOR", None)
+            for theme in themes.THEMES.values():
+                words = "  Baycity \U0001f44d\U0001f3fd e\u0301 \U0001f468\u200d\U0001f469 " + themes.badge("Team", "primary", theme, True)
+                for kind in (drive_tunnel.Selected, drive_tunnel.Attention, drive_tunnel.Chrome, drive_tunnel.Keys, str):
+                    row = drive_tunnel.themed_row(kind(words), theme, True, 90, 2, 0.5)
+                    flat = drive_tunnel.themed_row(kind(words), theme, False, 90, 2, 0.5)
+                    self.assertEqual(themes.strip_sgr(row), themes.strip_sgr(flat), theme.id)
+                    self.assertIn("\U0001f44d\U0001f3fd", row)  # never split
+                    self.assertIn("\U0001f468\u200d\U0001f469", row)
+                    self.assertIn(themes.sgr(theme.primary, theme.primaryBg, True) + " Team ", row)
+                    grounds = set(re.findall(r"48;2;[\d;]+", row))
+                    blended = theme.pack == "collector" and kind is not drive_tunnel.Attention
+                    self.assertEqual(len(grounds) > 3, blended, (theme.id, kind))
+
+    def test_a_highlighted_row_starts_in_the_color_the_spec_gives_a_flat_one(self):
+        for theme in themes.COLLECTOR_THEMES.values():
+            start = themes.flat_tint(theme.rowHoverStops[0], theme.bg)
+            self.assertTrue(all(abs(a - b) <= 1 for a, b in zip(start, themes.hex_to_rgb(theme.surfaceHover))), theme.id)
+            self.assertTrue(theme.glowColor.startswith("rgba("))
 
     def test_a_command_asks_the_mac_for_its_appearance_once(self):
         with mock.patch.object(drive_tunnel, "load_config", return_value={}), mock.patch.object(drive_tunnel, "CLI_THEME", []), \
@@ -235,8 +257,7 @@ class RenderingAndBehaviorTests(unittest.TestCase):
             browser = self.make_browser()
             midnight = themes.THEMES["midnight"]
             idle_header = browser.header_lines()[0]
-            self.assertIn(themes.sgr(midnight.border, midnight.chipBg, True) + "[", idle_header)
-            self.assertIn(themes.sgr(midnight.textPrimary, midnight.chipBg, True) + "Theme", idle_header)
+            self.assertIn(themes.sgr(midnight.textPrimary, midnight.chipBg, True) + "[Theme]", idle_header)
             browser.picking = True
             open_header = browser.header_lines()[0]
             self.assertIn(themes.sgr(midnight.primary, midnight.primaryBg, True, bold=True) + "[Theme]", open_header)

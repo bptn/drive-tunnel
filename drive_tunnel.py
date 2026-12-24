@@ -38,7 +38,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 
 
 def typed_command(link: str = "/usr/local/bin/drive-tunnel") -> str:
@@ -2294,20 +2294,22 @@ class Attention(str):
 SGR = themes.SGR
 
 
-def themed_row(line: str, theme: themes.ThemeTokens, truecolor: bool, width: int, side: int = 0) -> str:
+def themed_row(line: str, theme: themes.ThemeTokens, truecolor: bool, width: int, side: int = 0, down: float = 0.0,
+               footer: bool = False) -> str:
+    """One row painted to the edge of the window. `down` is how far down it is, for themes with a gradient."""
     if isinstance(line, Rule):
-        return themes.row_style(line, theme, truecolor, width, kind="rule", side=side)
+        return themes.accent_rule(theme, truecolor, width, footer)
     kind = ("selected" if isinstance(line, Selected)
             else "attention" if isinstance(line, Attention)
+            else "footer" if isinstance(line, Keys) or footer
             else "chrome" if isinstance(line, Chrome)
             else "canvas")
-    base_sgr, left_edge, rendered = themes.row_style(
-        line, theme, truecolor, width, kind=kind, side=side, is_answers=(line == ANSWERS),
-    )
-    visible = columns(SGR.sub("", ANSWERS if line == ANSWERS else line))
-    room = " " * max(0, width - 2 * side - visible)
+    text = themes.answers_line(theme, truecolor) if line == ANSWERS else line
+    base_sgr, left_edge, rendered = themes.row_style(text, theme, truecolor, kind, side)
+    room = " " * max(0, width - 2 * side - columns(SGR.sub("", line)))
     right_edge = (base_sgr + " " * side) if side else ""
-    return "\033[0m" + base_sgr + "\033[K" + left_edge + base_sgr + rendered + "\033[0m" + base_sgr + room + right_edge
+    row = "\033[0m" + base_sgr + "\033[K" + base_sgr + left_edge + base_sgr + rendered + "\033[0m" + base_sgr + room + right_edge
+    return themes.with_gradient(row, theme, truecolor, width, kind, down, columns)
 
 
 def screen(lines: list) -> None:
@@ -2332,7 +2334,9 @@ def screen(lines: list) -> None:
             if len(lines) > 3 and isinstance(lines[2], Chrome) and not isinstance(lines[2], Rule) and not lines[3]:
                 lines[3] = Rule()  # under a header of two rows
         lines = [*lines, *[""] * (size.lines - len(lines))]
-        rows = [themed_row(line, theme, truecolor, size.columns, side) for line in lines]
+        ends = next((at for at, line in enumerate(lines) if isinstance(line, Keys)), len(lines))
+        rows = [themed_row(line, theme, truecolor, size.columns, side, at / max(1, size.lines - 1),
+                           footer=at >= ends - 1 and isinstance(line, Chrome)) for at, line in enumerate(lines)]
         frame = "\033[H" + "\n".join(rows)
     else:
         if browser:  # NO_COLOR keeps bold, underlining and selection, in the terminal's own colors.
@@ -2750,6 +2754,12 @@ class Uploads:
             return "textMuted"
         return {"done": "verified", "failed": "error", "paused": "attention", "waiting": "textMuted", "uploading": "primary"}.get(item["status"], "")
 
+    def mark_of(self, item: dict) -> str:
+        """One sign for how it is going, so the color is not the only thing that says it."""
+        if item is self.current:
+            return "\u2191"
+        return "!" if needs_choice(item) else {"done": "\u2713", "failed": "\u2715"}.get(item["status"], " ")
+
     def rows_for(self, item: dict, width: int, short: bool = False, bg: str = "bg") -> list:
         """The item as screen rows. One that needs a choice or failed wraps, so what to do is never cut off."""
         whole_story = needs_choice(item) or (item["status"] == "failed" and not short)
@@ -2779,7 +2789,7 @@ class Uploads:
             if current and not short:
                 matched = re.match(r"(\d+(?:\.\d+)?)%", state)
                 if matched:
-                    bar_width = max(10, min(40, width - 2))
+                    bar_width = max(10, min(60, width - 2))
                     rows.append(themes.progress_bar(float(matched.group(1)) / 100.0, bar_width, current_theme(), themes.is_truecolor()))
             return rows
         # Non-breaking spaces keep the words to click together on one row.
@@ -3148,6 +3158,7 @@ def only_window():
 ACTS_ON_ONE = (" ", "\n", "\r", "MOVE_UP", "MOVE_DOWN", "[", "]", "u", "d", "r", "x", "\x7f", "\b", "DELETE")  # keys for the selected upload
 
 
+OPENS = "\u25b8 "  # before a name that opens
 ANSWERS = "Y  Yes       N  No"  # columns 1 to 6 and 14 to 18
 CLICK_WAIT = 0.4  # seconds before a click on a new question counts
 
@@ -3324,7 +3335,7 @@ class Browser:
         entries, keys = THEMES, THEME_NAMES
         index = keys.index(self.theme) if self.theme in keys else 0
         problem = ""
-        instructions = "Click a theme, or press \u2191\u2193 and Enter. It stays saved on this Mac."
+        instructions = "Click an option or press 1\u20135. Changes apply immediately and stay saved on this Mac."
         self.picking = True
         self.refresh_mac_theme(force=True)
         try:
@@ -3360,10 +3371,11 @@ class Browser:
                     active_text = "   Active" if is_active else ""
                     num_label = str(num + 1) if num < 5 else " "
                     if roomy:  # names, descriptions and the mark in columns
-                        num_part = paint(num_label, "textPrimary" if is_selected else "textMuted", bg=row_bg)
-                        name_part = paint(f"{name:<23}", "textPrimary", bg=row_bg, bold=True)
+                        num_part = paint(num_label, "primary" if is_selected else "textMuted", bg=row_bg)
+                        name_part = paint(f"{name:<23}", "primary" if is_selected else "textPrimary", bg=row_bg, bold=True)
                         desc_part = paint(description, "textSecondary", bg=row_bg)
-                        shown = f" {num_part}  {name_part}{desc_part}"
+                        mark = paint("\u203a", "primary", bg=row_bg, bold=True) if is_selected else " "
+                        shown = f"{mark} {num_part}  {name_part}{desc_part}"
                         pill = paint(" Active ", "verified", bg=row_bg, bold=True) if is_active else ""
                         pad_cols = max(1, width - 9 - columns(SGR.sub("", shown)))
                         label = shown + (" " * pad_cols + pill if pill else "")
@@ -3606,15 +3618,15 @@ class Browser:
         if last - first + 1 < len(items):
             quota = f"{first}-{last} of {len(items)}.  {quota}"
         lines.append(paint(quota[:width], quota_color) + paint("   Reorder: Shift+\u2191\u2193 or [ ]", "textMuted"))
+        above_it = None
         for number, label in shown:
             item = items[number]
             self.clicks[len(lines) + 1] = ("ask" if needs_choice(item) else "select", item)
-            if number == self.chosen:
-                lines.append(Selected(f"  {label}"))
-            elif needs_choice(item):
-                lines.append(Attention(f"  {label}"))
-            else:
-                lines.append(f"  {label}")
+            row_kind, row_bg = ((Selected, "surfaceHover") if number == self.chosen else
+                                (Attention, "attentionBg") if needs_choice(item) else (str, "bg"))
+            mark = uploads.mark_of(item) if number != above_it else " "  # once for each item
+            lines.append(row_kind(paint(mark, uploads.color_of(item), bg=row_bg, bold=True) + f" {label}"))
+            above_it = number
         if not items:
             lines.append(paint("  No uploads yet.", "textMuted"))
         screen(lines + below)
@@ -3842,7 +3854,13 @@ class Browser:
             elif plan_it:
                 text = paint(text, "ai", bg=row_bg)
             self.clicks[len(lines) + 1] = ("organize", ("place", index))
-            lines.append(Selected(f"  {text}") if is_selected else f"  {text}")
+            opens = not plan_it and (label.endswith("/") or not self.trail)
+            if not self.trail and path.parent != Path.home():
+                at = max(name_width + 4, (width - 4) // 2)
+                if columns(text) < at and at + len("External disk") + 2 <= width:
+                    text += " " * (at - columns(text)) + paint("External disk", "personal", bg=row_bg, bold=True)
+            row = f"{OPENS if opens else '  '}{text}"
+            lines.append(Selected(row) if is_selected else row)
         screen(lines + below)
 
     def compress_highlighted(self) -> None:
@@ -4776,14 +4794,18 @@ class Browser:
         head = head + [""] if margins()[1] and len(head) == 2 else head
         bar = [f"New folder: {self.new_folder}_"] if self.new_folder is not None else self.bar_lines(width, height) or [""]
         hint = not self.stack and not self.search and not self.setup
-        above = 1 + len(bar) + hint + (not self.stack and any(item.get("id") != MY_DRIVE["id"] for item in rows))
+        roomy = bool(margins()[1])
+        shared = not self.stack and any(item.get("id") != MY_DRIVE["id"] for item in rows)
+        above = 1 + len(bar) + hint + shared + (shared and roomy)
         window = max(3, height - len(below) - len(head) - above)
         start = max(0, min(self.index - window // 2, len(rows) - window))
         lines = head + [self.drive_label(self.location())]
         lines += bar
         if hint:
-            lines.append(paint("Team projects usually belong in a Shared drive.", "textMuted"))
+            lines.append(paint(clip("Team projects usually belong in a Shared drive.", width - 1), "textMuted"))
         shared_started = False
+        longest = max((columns(printable(item["name"])) + 1 for item in rows), default=0)
+        badges = min(width - 14, max(longest + 4, width // 2))  # the badges stand in one column
         for number, item in enumerate(rows[start : start + window], start=start):
             folder = item.get("mimeType") == FOLDER_MIME
             label = printable(item["name"]) + ("/" if folder else "")
@@ -4791,18 +4813,25 @@ class Browser:
                 label += f"  ({human(int(item['size']))})"
             mark = ""
             if not self.stack and item.get("id") == MY_DRIVE["id"]:
-                mark = "  " + badge("Personal", "personal")
+                mark = badge("Personal", "personal")
             elif not self.stack:
                 if not shared_started:
+                    if roomy and any(item.get("id") == MY_DRIVE["id"] for item in rows):
+                        lines.append(paint("\u2500" * (width - 1), "hairline"))
                     lines.append(paint("Shared drives", "textMuted"))
                     shared_started = True
-                mark = "  " + badge("Team", "primary")
-            label = clip(label, max(1, width - 4 - (12 if mark else 0)))
+                mark = badge("Team", "primary")
+            label = clip(label, max(1, badges - 3 if mark else width - 4))
             is_selected = (number == self.index)
-            name_shown = label if (folder or is_selected or themes.no_color()) else paint(label, "textSecondary")
-            shown = f"{name_shown}{mark}"
+            row_bg = "surfaceHover" if is_selected else "bg"
+            if mark:  # a whole drive: its color says whose it is
+                name_shown = paint(label, "personal" if item.get("id") == MY_DRIVE["id"] else "primary", bg=row_bg, bold=True)
+                name_shown += " " * (badges - columns(label) - 2)
+            else:
+                name_shown = label if (folder or is_selected) else paint(label, "textSecondary", bg=row_bg)
             self.clicks[len(lines) + 1] = ("drive", number)
-            lines.append(Selected(f"  {shown}") if is_selected else f"  {shown}")
+            row = f"{OPENS if folder else '  '}{name_shown}{mark}"
+            lines.append(Selected(row) if is_selected else row)
         if not rows:
             lines.append(paint("  (no matches)" if self.search else "  (this folder is empty)", "textMuted"))
         for offset, item in asking_rows.items():
@@ -5129,10 +5158,15 @@ class Browser:
     def bar_lines(self, width: int, height: int) -> list:
         """The open bar, with the commands that match, or the filter that is still on."""
         if self.bar:
-            found = [f"  {name:<12} {what}" for name, what in COMMANDS if name.startswith(self.bar)] if height >= 22 else []
-            if self.bar.startswith("/themes ") and height >= 22:
-                found = ["  " + "  ".join(THEME_NAMES)]
-            return [clip(f"{self.bar}_", width - 1), *(paint(clip(row, width - 1), "textMuted") for row in found)]
+            typed = paint(clip(f"{self.bar}_", width - 1), "primary", bold=True)
+            if height < 22:
+                return [typed]
+            if self.bar.startswith("/themes "):
+                wanted = self.bar[len("/themes "):].strip().lower()
+                names = "  ".join(name for name in THEME_NAMES if name.startswith(wanted))
+                return [typed, *(paint(f"  {row}", "textMuted") for row in wrap(names, width - 3))]
+            return [typed, *(paint(f"  {name:<12} ", "primary") + paint(clip(what, max(0, width - 16)), "textSecondary")
+                             for name, what in COMMANDS if name.startswith(self.bar))]
         if self.search:
             return [paint(clip(f"Showing only names with: {self.search}   Esc shows all", width - 1), "attention")]
         return []
