@@ -70,6 +70,7 @@ class TerminalCommand(unittest.TestCase):
         for line, running in (("python/bin/python3.14 -I -B drive_tunnel.py", True),
                               (f"{APP}/python/bin/python3.14 -I -B {APP}/drive_tunnel.py", True),
                               (f"{APP}/python/bin/python3.14 -I -B {APP}/drive_tunnel.py sync x", True),
+                              (f"{APP}/python/bin/python3.14 -I -B {APP}/desktop.py", True),  # the window
                               ("python3 drive_tunnel.py", False), ("vim drive_tunnel.py", False)):
             found = subprocess.run(["grep", "-qE", pattern], input=line, text=True).returncode == 0
             self.assertEqual(found, running, line)

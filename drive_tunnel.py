@@ -38,7 +38,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "2.3.0"
+VERSION = "3.0.0"
 
 
 def typed_command(link: str = "/usr/local/bin/drive-tunnel") -> str:
@@ -474,6 +474,14 @@ def set_sharing(yes: bool) -> None:
         save_json(CONFIG_PATH, {**load_config(), "share_list": yes})
 
 
+AI_QUESTION = ("Sort folders with Drive Tunnel AI on this Mac?", (
+    "Drive Tunnel AI (powered by Amazon) suggests a clear layout. It gets file and folder names, "
+    "and nothing that is inside your files. Names that look private stay on this Mac, but some may be "
+    "missed, so you can check the list each time.", "",
+    "Amazon says it doesn't keep the names or train on them.", "",
+    "Only turn this on if your company allows it."))
+
+
 def ergo_allowed() -> bool:
     """Whether someone turned on sorting with Ergo on this Mac. File and folder names go to Amazon only after that."""
     return load_config().get("ergo") is True
@@ -549,6 +557,18 @@ def connected_disks() -> list:
         except OSError:
             continue
     return found
+
+
+def my_folders() -> list:
+    return [path for name in ("Desktop", "Documents", "Downloads") if (path := Path.home() / name).is_dir()]
+
+
+def inside(here: Path) -> tuple:
+    """(folders, files) to show for a folder on this Mac. Raises OSError when it can't be opened."""
+    seen = sorted((path for path in here.iterdir()
+                   if not path.name.startswith(".") and path.name.lower() not in organize.SYSTEM_DIRS
+                   and not path.is_symlink()), key=lambda path: path.name.casefold())
+    return [path for path in seen if path.is_dir()], [path for path in seen if path.is_file()]
 
 
 def rules_path() -> Path:
@@ -2749,6 +2769,12 @@ class Uploads:
                 self.save()
         self.wake.set()
 
+    def same_question(self, item: dict) -> list:
+        """The other uploads that one answer covers: those stopped on the same plain question."""
+        with self.lock:
+            return [other for other in self.items if item.get("ask") == "differs" and other is not item
+                    and other["status"] == "failed" and other.get("ask") == "differs"]
+
     def clear_done(self) -> None:
         with self.lock:
             self.shared.clear_done()
@@ -3155,6 +3181,22 @@ def printable(text: str) -> str:
 def needs_choice(item: dict) -> bool:
     """Stopped on a question for the person, which is not the same as having failed."""
     return bool(item["status"] == "failed" and item.get("ask"))
+
+
+def numbered_copy(path: Path) -> str:
+    return "new copies marked (2)" if path.is_dir() else f'"{path.stem} (2){path.suffix}"'
+
+
+def clash_detail(item: dict) -> str:
+    return printable(item["detail"].replace(" Press R to choose.", "").replace(" Press r to choose.", ""))
+
+
+def replace_question(items: list) -> str:
+    targets = [target for each in items for target in each.get("targets") or ()]
+    if len(targets) == 1:
+        name = printable(Path(targets[0].rsplit("|", 2)[0]).name)  # a file name may hold "|"
+        return f'Are you sure you want to replace "{name}" in Drive with yours?'
+    return f"Are you sure you want to replace {len(targets)} files in Drive with yours?"
 
 
 def leaving_warning(unfinished: int, shared: bool) -> str:
@@ -3807,22 +3849,13 @@ class Browser:
     def places(self) -> list:
         """(label, folder, plan_it) rows: where to start, or what is inside the open folder."""
         if not self.trail:
-            mine = [Path.home() / name for name in ("Desktop", "Documents", "Downloads")]
-            return [(path.name, path, False) for path in [*connected_disks(), *mine] if path.is_dir()]
+            return [(path.name, path, False) for path in [*connected_disks(), *my_folders()]]
         here = self.trail[-1]
         try:
-            seen = sorted((path for path in here.iterdir()
-                           if not path.name.startswith(".") and path.name.lower() not in organize.SYSTEM_DIRS
-                           and not path.is_symlink()), key=lambda path: path.name.casefold())
+            folders, files = inside(here)
         except OSError:
-            seen = []
+            folders, files = [], []
             self.note = "That folder can't be opened."
-        folders, files = [], []
-        for path in seen:
-            if path.is_dir():
-                folders.append(path)
-            elif path.is_file():
-                files.append(path)
         return [(f"Sort the folders inside {here.name}", here, True),
                 *((f"{path.name}/", path, False) for path in folders),
                 *((path.name, path, False) for path in files)]
@@ -4023,12 +4056,7 @@ class Browser:
     def ergo_ready(self, again: bool = False) -> bool:
         """Turned on for this Mac, with a key. Asks for what is missing."""
         if not ergo_allowed():
-            if not self.yes_no("Sort folders with Drive Tunnel AI on this Mac?", (
-                    "Drive Tunnel AI (powered by Amazon) suggests a clear layout. It gets file and folder names, "
-                    "and nothing that is inside your files. Names that look private stay on this Mac, but some may be "
-                    "missed, so you can check the list each time.", "",
-                    "Amazon says it doesn't keep the names or train on them.", "",
-                    "Only turn this on if your company allows it."), whole=True):
+            if not self.yes_no(*AI_QUESTION, whole=True):
                 self.note = "Sorting with AI is off. Nothing was sent."
                 return False
             set_ergo(True)
@@ -5012,19 +5040,14 @@ class Browser:
         """A name is taken in Drive. Nothing there changes unless the person says so."""
         uploads = self.uploads
         differs = item["ask"] == "differs"
-        with uploads.lock:  # one answer covers every item with the same plain question
-            others = [
-                other for other in uploads.items
-                if differs and other is not item and other["status"] == "failed" and other.get("ask") == "differs"
-            ]
-        path = Path(item["path"])
-        copy = "new copies marked (2)" if path.is_dir() else f'"{path.stem} (2){path.suffix}"'
+        others = uploads.same_question(item)
+        copy = numbered_copy(Path(item["path"]))
         choices = [("copy", "Keep both. Yours will be saved as a numbered copy.")]
         if differs:
             choices.append(("replace", "Replace the version in Drive with yours."))
         choices.append(("", "Decide later."))
         width = max(20, view_size().columns - 1)
-        told = wrap(printable(item["detail"].replace(" Press R to choose.", "").replace(" Press r to choose.", "")), width)
+        told = wrap(clash_detail(item), width)
         told += wrap(printable(f"If you keep both, yours will be saved as {copy}."), width)
         scope = wrap(f"Your choice also applies to {len(others)} more with the same problem.", width) if others else []
         head = [f"\033[1m{row}\033[0m" for row in wrap("What would you like to do?", width)]
@@ -5077,12 +5100,7 @@ class Browser:
 
     def sure_to_replace(self, items: list, came_from: int = 0) -> bool:
         """Only Y replaces. N or Esc goes back. Every other key does nothing."""
-        targets = [target for each in items for target in each.get("targets") or ()]
-        if len(targets) == 1:
-            name = printable(Path(targets[0].rsplit("|", 2)[0]).name)  # a file name may hold "|"
-            question = f'Are you sure you want to replace "{name}" in Drive with yours?'
-        else:
-            question = f"Are you sure you want to replace {len(targets)} files in Drive with yours?"
+        question = replace_question(items)
         while True:
             size = shutil.get_terminal_size()  # laid out again after every key, in case the window has changed
             width = max(24, view_size().columns - 1)
