@@ -833,7 +833,7 @@ class Themes(Base):
     def test_the_selected_row_has_an_edge_and_keeps_its_columns(self):
         d = self.d
         row = d.themed_row(d.Selected(" \033[7m clip.mov \033[0m"), d.theme_colors("daylight", True), 20)
-        self.assertEqual(d.SGR.sub("", row), "\u258c clip.mov ".ljust(20))
+        self.assertEqual(d.SGR.sub("", row), "\033[K" + "\u258c clip.mov ".ljust(20))
         self.assertIn(d.theme_colors("daylight", True)["selected", "blue"] + " clip.mov", row)
 
     def test_keys_and_answers_are_drawn_as_buttons(self):
@@ -841,9 +841,9 @@ class Themes(Base):
         keys = d.themed_row(d.legend([("S", "sort"), ("Esc", "back")], 60)[0], colors, 60)
         for cap in (" S ", " Esc "):
             self.assertIn(colors["selected", "blue"] + cap, keys)
-        self.assertEqual(d.SGR.sub("", keys).rstrip(), " S sort   Esc back")
+        self.assertEqual(d.SGR.sub("", keys).rstrip(), "\033[K S sort   Esc back")
         answers = d.themed_row(d.ANSWERS, colors, 60)
-        self.assertEqual(d.SGR.sub("", answers).rstrip(), d.ANSWERS)  # a click counts by column
+        self.assertEqual(d.SGR.sub("", answers).rstrip(), "\033[K" + d.ANSWERS)  # a click counts by column
         self.assertIn(colors["selected", "green"] + "Y  Yes", answers)
         self.assertIn(colors["selected", "red"] + "N  No", answers)
         self.assertIn(colors["solid", "text"] + " ORGANIZE ", d.themed_row(d.Chrome("\033[1;7;34m ORGANIZE \033[0m"), colors, 60))

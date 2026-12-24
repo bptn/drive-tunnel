@@ -2337,7 +2337,8 @@ def themed_row(line: str, colors: dict, width: int) -> str:
     # Real spaces to the edge: not every terminal clears the rest of a row in the row's own color.
     normal = colors[base, usual]
     room = " " * max(0, width - columns(SGR.sub("", line)))
-    return "\033[0m" + normal + SGR.sub(style, line) + "\033[0m" + normal + room
+    # Cleared first as well, since a name can take fewer columns than counted and leave old text behind.
+    return "\033[0m" + normal + "\033[K" + SGR.sub(style, line) + "\033[0m" + normal + room
 
 
 def screen(lines: list) -> None:
