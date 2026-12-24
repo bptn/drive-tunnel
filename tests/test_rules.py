@@ -3562,6 +3562,14 @@ class OrganizeScreen(Base):
         self.assertIn("An upload is running", browser.note)
         self.assertTrue((root / "alpha plan.pdf").exists())
 
+    def test_other_folder_can_sort_while_an_upload_is_running(self):
+        browser, root, _sent, _frames, _config = self.sorting("y", "y", "y")
+        other = root.parent / "other-event"
+        other.mkdir()
+        browser.uploads.current = {"path": str(other)}
+        self.assertTrue(browser.hold_uploads([root]))
+        browser.release_uploads()
+
     def test_a_refused_key_can_be_replaced(self):
         browser, _root, _sent, _frames, _config = self.sorting("y", "y", "y")
         saved = []

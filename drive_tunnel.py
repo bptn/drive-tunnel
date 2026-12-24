@@ -4776,16 +4776,20 @@ class Browser:
     def hold_uploads(self, folders: list) -> bool:
         """Folders must not move while one of them is being read for an upload."""
         with self.uploads.lock:
-            if self.uploads.current:
-                self.note = "An upload is running. Pause it on the UPLOADS tab first."
-                return False
             places = [folder.resolve() for folder in folders]
-            for item in self.uploads.items:  # paused or failed ones would resume on the old names
-                source = Path(item["path"]).resolve()
-                if item["status"] != "done" and any(
+
+            def overlaps(path_text: str) -> bool:
+                source = Path(path_text).resolve()
+                return any(
                     source == place or place in source.parents or source in place.parents for place in places
-                ):
-                    self.note = "Uploads from this disk are not finished. Finish or remove them first."
+                )
+
+            if self.uploads.current and "path" in self.uploads.current and overlaps(self.uploads.current["path"]):
+                self.note = "An upload is running from this folder. Pause it on the Uploads tab first."
+                return False
+            for item in self.uploads.items:  # paused or failed ones would resume on the old names
+                if item["status"] != "done" and overlaps(item["path"]):
+                    self.note = "Uploads from this folder are not finished. Finish or remove them first."
                     return False
             self.uploads.frozen = True
         return True
