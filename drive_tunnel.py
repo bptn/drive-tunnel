@@ -2120,14 +2120,17 @@ class Keyboard:
         self.pending: list = []
         self.tail = b""
         self.frame = None
-        self.tapped = 0.0  # when a key at the bottom was last clicked
+        self.tapped = float("-inf")  # when a key at the bottom was last clicked
+        self.by_tap = False  # whether the last event was such a click
 
     def wait(self, seconds: float) -> bool:
         """True when there is something to read."""
         return bool(self.pending) or bool(select.select([self.fd], [], [], seconds)[0])
 
     def idle(self, seconds: float) -> bool:
-        """True when nothing more is on its way."""
+        """True when nothing more is on its way. A clicked key is never the start of pasted text."""
+        if self.by_tap:
+            return True  # what follows is the mouse button coming up
         return not self.pending and not select.select([self.fd], [], [], seconds)[0]
 
     def discard_keys(self) -> None:
@@ -2141,6 +2144,7 @@ class Keyboard:
             pass
 
     def next(self) -> tuple[str, str]:
+        self.by_tap = False
         while not self.pending:
             data = os.read(self.fd, 65536)
             if not data:
@@ -2167,8 +2171,11 @@ class Keyboard:
         if self.frame not in (None, size):
             return "key", "RESIZED"  # that frame is gone: draw it again, and act on nothing
         column, row = (int(part) for part in value.split(";"))
+        if time.monotonic() - self.tapped < TAP_WAIT:
+            return "none", ""  # the rest of a double click on a key: whatever that key opened may be here now, even a Yes
         if key := self.keycap(column, row):
-            return ("key", key) if self.takes_tap(key) else ("none", "")
+            self.by_tap = self.takes_tap(key)
+            return ("key", key) if self.by_tap else ("none", "")
         if side < column <= size.columns - side and edge < row <= size.lines - edge:
             return "click", f"{column - side};{row - edge}"  # screens count from inside their margins
         return "none", ""
@@ -2178,14 +2185,12 @@ class Keyboard:
         return next((key for start, end, key in getattr(LOCAL, "keycaps", {}).get(row, ()) if start <= column <= end), "")
 
     def takes_tap(self, key: str) -> bool:
-        """Whether a click on a key counts as pressing it. The second half of a double click never does."""
-        now, last = time.monotonic(), self.tapped
+        """Whether a click on a key counts as pressing it."""
+        now = time.monotonic()
         if now - getattr(LOCAL, "keycaps_since", 0) < TAP_WAIT:  # these keys were not there when the click began
             return False
         if key not in ("UP", "DOWN"):
             self.tapped = now
-            if now - last < TAP_WAIT:
-                return False
         browser = getattr(LOCAL, "browser", None)
         typing = browser and (browser.bar or browser.searching or browser.typed or browser.new_folder is not None)
         return not (typing and key.isprintable() and len(key) == 1)  # it would be typed as a letter
@@ -2306,7 +2311,7 @@ class Keys(Chrome):
     spans: tuple = ()  # (first column, last column, key)
 
 
-TAP_WAIT = 0.4  # seconds
+TAP_WAIT = 0.5  # seconds in which a second click is a double click, as in Browser.twice
 
 
 class Rule(Chrome):
@@ -3849,11 +3854,11 @@ class Browser:
             rows = [row for row in rows if self.search.lower() in row[0].lower()]
         if not self.listed or self.listed[0] != self.trail:
             self.sizes = {}
-        elif not self.trail and not self.search and 0 <= self.cursor < len(self.listed[1]):
+        elif not self.trail and self.search == self.listed[2] and 0 <= self.cursor < len(self.listed[1]):
             # A disk that comes or goes must not move the highlight to another folder.
             here = self.listed[1][self.cursor][1]
             self.cursor = next((at for at, row in enumerate(rows) if row[1] == here), self.cursor)
-        self.listed = (list(self.trail), rows)
+        self.listed = (list(self.trail), rows, self.search)
         if self.trail:
             self.measure_folders([path for label, path, _plan_it in rows if label.endswith("/")])
         lines.append(paint(clip(printable(" / ".join(path.name for path in self.trail)), width), "primary", bold=True)

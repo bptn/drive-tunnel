@@ -1001,6 +1001,40 @@ class Themes(Base):
                 mock.patch.object(d.select, "select", return_value=([], [], [])):
             self.assertEqual([keyboard.next(), keyboard.next()], [("key", "q"), ("none", "")])
 
+    def test_a_double_click_on_a_key_cannot_answer_what_it_opened(self):
+        d = self.d
+        browser, plain = self.roomy(70, 20)
+        browser.draw([])
+        self.ready_for_taps()
+        row = next(n for n, line in enumerate(plain(), 1) if "Q quit" in line)
+        column = plain()[row - 1].index("Q quit") + 1
+        click, keyboard = f"\033[<0;{column};{row}M".encode(), d.Keyboard(0)
+        with mock.patch.object(d.os, "read", return_value=click), \
+                mock.patch.object(d.select, "select", return_value=([], [], [])):
+            self.assertEqual(keyboard.next(), ("key", "q"))
+            d.screen([*[""] * (row - 1), d.ANSWERS])  # a question with its answers where the key was
+            self.assertEqual(keyboard.next(), ("none", ""))
+            keyboard.tapped -= d.TAP_WAIT
+            self.assertEqual(keyboard.next(), ("click", f"{column};{row}"))
+
+    def test_the_button_coming_up_does_not_cancel_a_clicked_key(self):
+        d = self.d
+        browser, plain = self.roomy()
+        browser.ready = True
+        browser.draw([])
+        self.ready_for_taps()
+        row = next(n for n, line in enumerate(plain(), 1) if "O add files" in line)
+        at, keyboard = f"{plain()[row - 1].index('O add files') + 1};{row}", d.Keyboard(0)
+        for data in (f"\033[<0;{at}M\033[<0;{at}m", f"\033[<0;{at}M"):  # released at once, or a moment later
+            keyboard.tapped = 0
+            with mock.patch.object(d.os, "read", return_value=data.encode()), \
+                    mock.patch.object(d.select, "select", return_value=([0], [], [])) as ready:
+                ready.side_effect = [([], [], [])] * 3
+                self.assertEqual(keyboard.next(), ("key", "o"))
+                ready.side_effect, ready.return_value = None, ([0], [], [])
+                self.assertTrue(keyboard.idle(0.1))
+            keyboard.pending = []
+
     def test_a_clicked_letter_is_never_typed_and_never_a_yes(self):
         d = self.d
         browser, plain = self.roomy()
@@ -1043,6 +1077,13 @@ class Themes(Base):
             disks.return_value = []
             browser.draw([])
             self.assertEqual(browser.listing()[browser.cursor][0], "Desktop")
+            browser.search, browser.cursor = "o", 0  # the same with a filter on
+            browser.draw([])
+            before = browser.listing()[browser.cursor][0]
+            disks.return_value = [disk / "o"]
+            (disk / "o").mkdir()
+            browser.draw([])
+            self.assertEqual((browser.listing()[0][0], browser.listing()[browser.cursor][0]), ("o", before))
 
     def test_a_small_window_keeps_the_bright_edge_and_the_arrow_hint(self):
         d = self.d
