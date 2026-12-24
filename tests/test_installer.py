@@ -1,10 +1,15 @@
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import drive_tunnel  # noqa: E402
 
 HERE = Path(__file__).resolve().parents[1] / "installer"
 APP = "/Applications/Drive Tunnel.app/Contents/Resources"
@@ -27,10 +32,21 @@ class TerminalCommand(unittest.TestCase):
         link, elsewhere = self.tmp / "command", self.tmp / "some where"
         link.symlink_to(inside / "drive-tunnel")
         elsewhere.mkdir()
-        for start in (link, inside / "drive-tunnel"):
-            said = subprocess.run([str(start), "sync", "my folder"], cwd=elsewhere, capture_output=True, text=True)
-            self.assertEqual(said.stdout.splitlines(), [str(elsewhere.resolve()), "1", "-I", "-B", f"{inside}/drive_tunnel.py",
+        for start, where in ((link, elsewhere), (inside / "drive-tunnel", elsewhere), ("./drive-tunnel", inside)):
+            said = subprocess.run([str(start), "sync", "my folder"], cwd=where, capture_output=True, text=True)
+            self.assertEqual(said.stdout.splitlines(), [str(where.resolve()), "1", "-I", "-B", f"{inside.resolve()}/drive_tunnel.py",
                                                         "sync", "my folder"], said.stderr)
+
+    def test_people_are_told_to_type_what_really_opens_it(self):
+        mine = str(HERE.parent / "drive-tunnel")
+        link = self.tmp / "command"
+        with mock.patch.dict(os.environ, DRIVE_TUNNEL_APP="1"):
+            self.assertEqual(drive_tunnel.typed_command(str(link)), shlex.quote(mine))  # no link, or someone else's
+            link.symlink_to(mine)
+            self.assertEqual(drive_tunnel.typed_command(str(link)), "drive-tunnel")
+        with mock.patch.dict(os.environ):
+            os.environ.pop("DRIVE_TUNNEL_APP", None)
+            self.assertEqual(drive_tunnel.typed_command(str(link)), "python3 drive_tunnel.py")
 
     def link_step(self, link):
         """Only the part of postinstall that makes the link, with a link somewhere harmless."""

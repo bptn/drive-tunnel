@@ -30,7 +30,11 @@ When a newer version is out, the top of the window says so. Quit Drive Tunnel, d
 
 ## Remove
 
-Press `S` on the UPLOADS tab and sign out. Then drag Drive Tunnel from Applications to the Trash. To remove the Terminal command too, run `sudo rm /usr/local/bin/drive-tunnel`.
+Press `S` on the UPLOADS tab and sign out. Then drag Drive Tunnel from Applications to the Trash. To remove the Terminal command too, run this. It removes the command only if it is Drive Tunnel's own:
+
+```
+[ "$(readlink /usr/local/bin/drive-tunnel)" = "/Applications/Drive Tunnel.app/Contents/Resources/drive-tunnel" ] && sudo rm /usr/local/bin/drive-tunnel
+```
 
 ## For the person who manages the Macs
 

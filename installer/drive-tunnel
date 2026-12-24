@@ -1,4 +1,4 @@
 #!/bin/bash
 # `drive-tunnel` in Terminal: the installed app, in the window you are already in. The installer links to this file.
-here=$(dirname "$(readlink "$0" || echo "$0")")
+here=$(CDPATH="" cd "$(dirname "$(readlink "$0" || echo "$0")")" && pwd -P) || exit 1  # the full path: an update looks for it
 DRIVE_TUNNEL_APP=1 exec "$here/python/bin/python3.14" -I -B "$here/drive_tunnel.py" "$@"

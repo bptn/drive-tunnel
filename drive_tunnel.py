@@ -39,7 +39,17 @@ from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
 VERSION = "1.3.0"
-COMMAND = "drive-tunnel" if os.environ.get("DRIVE_TUNNEL_APP") else "python3 drive_tunnel.py"  # what to type in Terminal
+
+
+def typed_command(link: str = "/usr/local/bin/drive-tunnel") -> str:
+    """What to type in Terminal. Another program may already have had the short name, so then it is the full path."""
+    if not os.environ.get("DRIVE_TUNNEL_APP"):
+        return "python3 drive_tunnel.py"
+    mine = os.path.join(os.path.dirname(os.path.realpath(__file__)), "drive-tunnel")
+    return "drive-tunnel" if os.path.realpath(link) == mine else shlex.quote(mine)
+
+
+COMMAND = typed_command()
 RELEASES = "https://github.com/bptn/drive-tunnel/releases/latest"
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
