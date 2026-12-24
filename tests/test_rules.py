@@ -713,11 +713,12 @@ class Themes(Base):
             browser.theme_menu()
             self.assertEqual([theme for theme, _lines in frames], ["midnight", "midnight", "daylight"])
             plain = [d.SGR.sub("", row) for row in frames[-1][1]]
-            self.assertEqual(plain[2], "Choose a theme")
-            self.assertEqual([row.split()[0] for row in plain[3:8]], list("12345"))
-            self.assertIn("Active", plain[3])
-            self.assertIn("Crisp light mode", plain[5])
-            self.assertEqual(" ".join(plain[8:]), "Click an option or press 1-5. Changes apply immediately and stay saved on this Mac.")
+            self.assertEqual(plain[3], "Choose a theme")
+            self.assertEqual([row.split()[0] for row in plain[5:10]], list("12345"))
+            self.assertIn("Active", plain[5])
+            self.assertIn("Crisp light mode", plain[7])
+            self.assertTrue(all(len(row) < 80 for row in plain))
+            self.assertEqual(" ".join(plain[11:13]), "Click an option or press 1-5. Changes apply immediately and stay saved on this Mac.")
             self.assertFalse(d.CONFIG_PATH.exists())
             self.assertEqual(browser.shown_theme(), "midnight")
             browser.keyboard.next_action.side_effect = [("key", "5")]
@@ -741,7 +742,7 @@ class Themes(Base):
                 self.assertLess(d.columns(tabs), width)
                 self.assertGreater(browser.account_span[0], button + 6)
                 browser.keyboard.next_action.side_effect = [
-                    ("key", "DOWN"), ("key", "DOWN"), ("click", f"2;{4 + min(2, height - 4)}"),
+                    ("key", "DOWN"), ("key", "DOWN"), ("click", f"2;{8 if height == 24 else 4 + min(2, height - 4)}"),
                 ]
                 self.assertTrue(browser.handle("click", f"{button};1", []))
                 self.assertEqual(browser.theme, "daylight")
@@ -760,7 +761,7 @@ class Themes(Base):
         self.assertFalse(browser.yes_no("Upload these?"))
         self.assertEqual(browser.theme, "cyber-light")
         self.assertEqual(frames[0], frames[-1])
-        self.assertIn("Choose a theme", frames[1][2])
+        self.assertIn("Choose a theme", "\n".join(frames[1]))
         self.assertEqual(frames[-1][-1], d.ANSWERS)
 
     def test_bar_commands_work_on_each_tab_and_help_lists_them(self):
@@ -825,6 +826,18 @@ class Themes(Base):
                 self.assertNotIn("[38;", frame)
                 self.assertNotIn("\033[34m", frame)
                 self.assertIn("\033[7mselected", frame)
+
+    def test_the_selected_row_has_an_edge_and_keeps_its_columns(self):
+        d = self.d
+        row = d.themed_row(d.Selected(" \033[7m clip.mov \033[0m"), d.theme_colors("daylight", True))
+        self.assertEqual(d.SGR.sub("", row), "\u258c clip.mov \033[K")
+        self.assertIn(d.theme_colors("daylight", True)["selected", "blue"] + " clip.mov", row)
+
+    def test_faint_colors_move_no_further_than_they_must(self):
+        d = self.d
+        self.assertIn("38;2;91;156;246;", d.theme_colors("midnight", True)["canvas", "blue"])  # as designed
+        changed = [int(n) for n in d.theme_colors("cyber-light", True)["canvas", "blue"][2:-1].split(";")[2:5]]
+        self.assertLess(max(abs(a - b) for a, b in zip(changed, (0x00, 0x8C, 0xB0))), 26)
 
     def test_rendered_text_contrasts_on_each_background(self):
         d = self.d
@@ -2739,6 +2752,165 @@ class OrganizeScreen(Base):
                 answer = browser.read_list(["one", "two"])
             self.assertIn(self.d.ANSWERS, frames[-1], height)
             self.assertEqual(answer == "y", "one" in frames[-1], height)
+
+    def test_a_y_from_before_the_sent_list_appeared_sends_nothing(self):
+        browser, frames = self.browser(), []
+        self.d.screen = lambda lines: frames.append(lines)
+        waiting = [("key", "l"), ("key", "y")]
+
+        class Keys:
+            def discard_keys(self):
+                if frames and any("everything that would be sent" in line for line in frames[-1]):
+                    waiting[:] = [("key", "n")]
+
+            def next_action(self):
+                return waiting.pop(0)
+
+            def idle(self, _seconds):
+                return True
+
+        browser.keyboard = Keys()
+        self.assertFalse(browser.may_send({"rest": [1] * 11, "items": [], "text": "one\ntwo"}))
+
+    def test_z_on_the_folder_list_puts_old_names_back(self):
+        self.rules()
+        for by_folder in (True, False):
+            disk = self.event() if by_folder else self.tmp / "SSD"
+            before = sorted(path.name for path in disk.iterdir())
+            browser = self.browser()
+            browser.keyboard = mock.Mock()
+            browser.trail, browser.yes_no = [disk], lambda *_a, **_k: True
+            browser.use_disk(disk, only=disk / before[0])
+            browser.organize_apply(confirmed=True)
+            self.assertNotEqual(sorted(path.name for path in disk.iterdir()), before)
+            browser.back()
+            browser.trail, browser.cursor = [disk], int(by_folder)
+            browser.draw([])
+            self.assertIsNone(browser.plan)
+            browser.handle("key", "z", [])
+            self.assertEqual(sorted(path.name for path in disk.iterdir()), before)
+            self.assertEqual((browser.plan, browser.trail), (None, [disk]))
+
+    def test_z_leaves_the_new_name_of_another_folder(self):
+        self.rules()
+        disk = self.event()
+        (disk / "Other").mkdir()
+        browser = self.browser()
+        browser.keyboard, browser.trail = mock.Mock(), [disk]
+        browser.yes_no = lambda *_a, **_k: True
+        browser.use_disk(disk, only=disk / "Northstar 2024 Baycity footage")
+        browser.organize_apply(confirmed=True)
+        after = sorted(path.name for path in disk.iterdir())
+        browser.back()
+        browser.trail = [disk]
+        browser.draw([])
+        browser.cursor = next(n for n, row in enumerate(browser.listing()) if row[0] == "Other/")
+        browser.handle("key", "z", [])
+        self.assertIn("nothing to put back", browser.note)
+        self.assertEqual(sorted(path.name for path in disk.iterdir()), after)
+
+    def renamed_twice(self):
+        """Two events renamed one after the other, and a browser on their list."""
+        self.rules()
+        disk = self.event()
+        (disk / "Northstar 2025 Baycity footage").mkdir()
+        browser = self.browser()
+        browser.keyboard, browser.trail = mock.Mock(), [disk]
+        browser.yes_no = lambda *_a, **_k: True
+        for old in ("Northstar 2024 Baycity footage", "Northstar 2025 Baycity footage"):
+            browser.use_disk(disk, only=disk / old)
+            browser.organize_apply(confirmed=True)
+            browser.back()
+
+        def z(name, inside=disk):
+            browser.trail = [inside]
+            browser.listed = ()
+            browser.draw([])
+            browser.cursor = next(n for n, row in enumerate(browser.listing()) if row[0].startswith(name))
+            browser.note = ""
+            browser.handle("key", "z", [])
+
+        return disk, browser, z
+
+    def test_z_says_which_newer_name_comes_first(self):
+        disk, browser, z = self.renamed_twice()
+        after = sorted(path.name for path in disk.iterdir())
+        z("Northstar_2024")
+        self.assertIn("newer name first: highlight Northstar_2025", browser.note)
+        self.assertEqual(sorted(path.name for path in disk.iterdir()), after)
+        z("Northstar_2025")
+        z("Northstar_2024")
+        self.assertEqual(sorted(path.name for path in disk.iterdir() if not path.is_symlink()),
+                         ["Northstar 2024 Baycity footage", "Northstar 2025 Baycity footage"])
+
+    def test_z_works_deep_inside_a_renamed_folder_and_not_on_a_stand_in(self):
+        disk, browser, z = self.renamed_twice()
+        new = next(path for path in disk.iterdir() if path.name.startswith("Northstar_2025"))
+        (new / "one" / "two").mkdir(parents=True)
+        with mock.patch.object(browser, "organize_undo") as undo:
+            z("two", new / "one")
+            self.assertTrue(undo.called)
+        new.rename(disk / "elsewhere")
+        new.mkdir()  # the same name, another folder
+        with mock.patch.object(browser, "organize_undo") as undo:
+            z("Northstar_2025")
+            self.assertFalse(undo.called)
+        self.assertIn("nothing to put back", browser.note)
+
+    def test_a_line_break_in_a_drive_name_moves_no_row(self):
+        browser, _root, _added, frames = self.sending()
+        browser.organizing, browser.stack = False, [{"id": "t", "name": "Te\nam"}]
+        rows = [{"id": str(n), "name": name, "mimeType": self.d.FOLDER_MIME} for n, name in enumerate(("a\nb", "second"))]
+        browser.draw(rows)
+        shown = frames[-1].split("\n")
+        row = next(at for at, what in browser.clicks.items() if what == ("drive", 1))
+        self.assertIn("second", shown[row - 1])
+
+    def test_a_drop_in_pieces_is_not_a_search(self):
+        browser, _root, _added, _frames = self.sending()
+        for organizing in (False, True):
+            browser.ready, browser.typed = False, ""
+            browser.organizing, browser.stack = organizing, [{"id": "t", "name": "Team"}]
+            browser.keyboard = mock.Mock()
+            browser.keyboard.idle.side_effect = lambda seconds: seconds < 0.4
+            browser.handle("key", "/", [])
+            browser.handle("piece", "/Volu", [])
+            browser.handle("key", "m", [])
+            self.assertEqual((browser.typed, browser.bar, browser.search), ("/Volum", "", ""))
+
+    def test_tab_leaves_the_search(self):
+        browser, _root, _added, _frames = self.sending()
+        browser.organizing, browser.stack = False, [{"id": "t", "name": "Team"}]
+        for key in ("/", "w", "\t"):
+            browser.handle("key", key, [])
+        self.assertEqual((browser.ready, browser.bar, browser.search), (True, "", ""))
+
+    def test_a_new_unlock_code_updates_the_running_connection(self):
+        browser, d = self.browser(), self.d
+        browser.auth = mock.Mock(client={"client_id": "c", "client_secret": "old"})
+        browser.keyboard = mock.Mock()
+        for problem, client, kept in (("Wrong code.", "c", "old"), ("", "other", "old"), ("", "c", "new")):
+            browser.keyboard.next_action.side_effect = [("key", "A"), ("key", "\n")]
+            with mock.patch.object(d.sealed, "bundle", return_value="x"), mock.patch.object(d, "unlock", return_value=problem), \
+                    mock.patch.object(d, "load_client", return_value={"client_id": client, "client_secret": "new"}):
+                browser.change_unlock_code()
+            self.assertEqual(browser.auth.client["client_secret"], kept)
+
+    def test_retry_stays_on_screen_below_a_long_error(self):
+        browser, _root, _added, frames = self.sending("1")
+        with mock.patch.object(self.d.shutil, "get_terminal_size", return_value=os.terminal_size((80, 10))):
+            browser.failed_actions(self.queued(self.big, status="failed", detail="long error " * 200))
+        self.assertIn("1  Retry", "\n".join(frames[-1].split("\n")[:10]))
+
+    def test_a_folder_search_keeps_upload_questions_clickable(self):
+        browser, _root, _added, _frames = self.sending()
+        browser.organizing, browser.stack, browser.search = False, [{"id": "t", "name": "Team"}], "zzz"
+        browser.uploads.items = [self.queued(self.big, status="failed", ask="differs", detail="Taken", ended_at=1)]
+        browser.draw([])
+        row = next(at for at, what in browser.clicks.items() if what[0] == "ask")
+        with mock.patch.object(browser, "ask") as asked:
+            browser.handle("click", f"4;{row}", [])
+        self.assertTrue(asked.called)
 
     def test_pause_all_never_resumes(self):
         browser = self.browser()

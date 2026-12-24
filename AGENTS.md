@@ -56,7 +56,7 @@ Everything is in `drive_tunnel.py`.
 - Every yes/no question goes through `question()` and keeps the title bar: what is going on first, then the question, then `Y  Yes       N  No` on the last row, on screen at any window height. Do not put answers at the top or give them other words.
 - The tabs are ORGANIZE, GOOGLE DRIVE and UPLOADS. `S` sorts: naming rules when that file has renames, otherwise Drive Tunnel AI. `A` goes straight to the AI preview. The rename plan asks at the bottom like the AI preview, and a `Y` counts only after the plan was on screen (`plan_shown`). Opening a folder or another tab ends a filter (`close_bar`). On ORGANIZE, `U` uploads and `Z` puts back. `Browser.sending` holds the file or folder while the person picks a place on GOOGLE DRIVE. Nothing is queued, and the upload folder is not saved, before the `Y`. Esc cancels that picker. Sizes are base 1000. Version in `drive_tunnel.py` is 2.0.0. Delete-after-upload is still not built.
 - The title, `[Theme]` and account email share the first row. The tabs stay on row 2. Clicking `[Theme]` during a question opens the picker and returns to the question. The theme stays on the computer when the account changes or signs out.
-- `choose` takes a yes only when the whole question is on screen. A new Google Drive folder is created only after a yes. `/undo` does what `Z` does, in the same order.
+- `choose` takes a yes only when the whole question is on screen. A new Google Drive folder is created only after a yes. `/undo` does what `Z` does: it puts back the last thing done to the highlighted folder, AI sorting or new names.
 - `U`, `Q`, `Tab`, search and drag-and-drop share one keyboard handler, so test them together.
 
 ## Testing

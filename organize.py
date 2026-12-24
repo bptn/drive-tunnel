@@ -980,6 +980,30 @@ def find_undo(root: Path) -> tuple:
     return found or (None, None)
 
 
+def last_round(folder: Path) -> tuple:
+    """(disk, file, record that must be undone first) for the last renames that touched this folder, or three Nones.
+
+    They may have started from any folder above it. A folder counts only if it is the recorded one, not just its name.
+    """
+    records = []
+    for path in UNDO_DIR.glob("*.json") if UNDO_DIR.is_dir() else ():
+        try:
+            records.append((path.stat().st_mtime_ns, path, json.loads(path.read_text(encoding="utf-8"))))
+        except (OSError, ValueError):
+            continue
+    for _when, path, record in sorted(records, key=lambda one: one[0], reverse=True):
+        for disk in (folder, *folder.parents):
+            try:
+                if any(place and (place == folder or place in folder.parents or folder in place.parents)
+                       and is_folder(place, action["identity"])
+                       for action in record["actions"] for place in spots(disk, action)):
+                    first, newest = find_undo(disk)
+                    return disk, path, newest if first and first != path else None
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                continue
+    return None, None, None
+
+
 def finished(root: Path, record: dict) -> bool:
     """Every folder in this record is where the round put it, so another round may follow."""
     if "unfinished" in record:

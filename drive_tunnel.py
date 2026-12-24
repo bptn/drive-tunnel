@@ -105,7 +105,7 @@ COUNT_COLORS = {"uploading": "blue", "done": "green", "failed": "red", "paused":
                 "waiting": "gray", "to review": "yellow"}
 
 THEMES = (
-    ("auto", "Auto", "(Match macOS)"),
+    ("auto", "Auto (Match macOS)", "Follows your Mac's Dark or Light mode"),
     ("midnight", "Midnight", "Studio dark mode"),
     ("daylight", "Daylight", "Crisp light mode"),
     ("cyber-dark", "Cyberpunk Dark", "Dark neon HUD"),
@@ -2279,29 +2279,24 @@ def contrast(first: float, second: float) -> float:
 @functools.lru_cache(maxsize=8)
 def theme_colors(theme: str, truecolor: bool) -> dict:
     """ANSI foreground and background pairs, using the colors the terminal will actually show."""
-    index = THEME_NAMES.index(theme) - 1
-    codes, light = {}, {}
-    for role, shades in PALETTES.items():
-        shade = shades[index]
-        rgb = tuple(int(shade[n:n + 2], 16) for n in (0, 2, 4))
+    shades = {role: tuple(int(each[THEME_NAMES.index(theme) - 1][n:n + 2], 16) for n in (0, 2, 4)) for role, each in PALETTES.items()}
+
+    def shown(rgb: tuple) -> tuple:
+        """(the code for this color, how light it looks)."""
         if truecolor:
-            codes[role] = "2;" + ";".join(map(str, rgb))
-        else:
-            nearest = min(range(len(XTERM_COLORS)), key=lambda n: sum(
-                (a - b) ** 2 for a, b in zip(rgb, XTERM_COLORS[n])))
-            rgb = XTERM_COLORS[nearest]
-            codes[role] = f"5;{nearest + 16}"
-        light[role] = luminance(rgb)
+            return "2;" + ";".join(map(str, rgb)), luminance(rgb)
+        nearest = min(range(len(XTERM_COLORS)), key=lambda n: sum((a - b) ** 2 for a, b in zip(rgb, XTERM_COLORS[n])))
+        return f"5;{nearest + 16}", luminance(XTERM_COLORS[nearest])
 
     colors = {}
     for base in ("canvas", "chrome", "selected"):
+        ground, behind = shown(shades[base])
         for role in ("text", *COLORS):
-            ink, ground = role, base
-            if contrast(light[ink], light[ground]) < 4.5:
-                # Some accents are too light as text. Keep the accent behind readable text.
-                ink = max(("text", "canvas"), key=lambda choice: contrast(light[choice], light[role]))
-                ground = role
-            colors[base, role] = f"\033[38;{codes[ink]};48;{codes[ground]}m"
+            for step in range(21):  # a color too faint to read moves toward the text color, only as far as it must
+                ink, light = shown(tuple(round(a + (b - a) * step / 20) for a, b in zip(shades[role], shades["text"])))
+                if contrast(light, behind) >= 4.5:
+                    break
+            colors[base, role] = f"\033[38;{ink};48;{ground}m"
     return colors
 
 
@@ -2309,6 +2304,8 @@ def themed_row(line: str, colors: dict) -> str:
     base = "selected" if isinstance(line, Selected) else "chrome" if isinstance(line, Chrome) or line == ANSWERS else "canvas"
     background, ink = base, "text"
     normal = colors[base, "text"]
+    if base == "selected" and line.startswith(" "):  # an edge, for whoever can't tell the background apart
+        line = f"\033[34m\u258c\033[39m{line[1:]}"
 
     def style(match: re.Match) -> str:
         nonlocal background, ink
@@ -2319,6 +2316,7 @@ def themed_row(line: str, colors: dict) -> str:
                 background, ink, recolor = base, "text", True
             elif code == "7":
                 background, recolor = "selected", True
+                ink = "blue" if base == "selected" else ink
             elif code == "39":
                 ink, recolor = "text", True
             elif code == "2" or code in INK_ROLES:
@@ -3282,7 +3280,9 @@ class Browser:
             while True:
                 width, height = shutil.get_terminal_size()
                 width = max(1, width - 1)
-                lines = [*self.header_lines(), f"\033[1m{clip('Choose a theme', width)}\033[0m"]
+                roomy = height >= 16 and width >= 72
+                space = [""] if roomy else []
+                lines = [*self.header_lines(), *space, f"\033[1m{clip('Choose a theme', width)}\033[0m", *space]
                 room = max(1, height - len(lines) - bool(problem and height > 4))
                 start = max(0, min(index - room + 1, len(THEMES) - room))
                 choices = {}
@@ -3290,12 +3290,17 @@ class Browser:
                     active = "   Active" if key == self.theme else ""
                     label = f"{number + 1}  {name}"
                     label = clip(label, max(1, width - len(active)))
-                    extra = clip(f"  {description}", max(0, width - len(label) - len(active)))
-                    label = clip(label + extra.rstrip() + active, width)
+                    if roomy:  # names, descriptions and the mark in columns
+                        label = f" {label:<25}{description:<40}{active.strip()}".rstrip()
+                    else:
+                        extra = clip(f"  {description}", max(0, width - len(label) - len(active)))
+                        label = clip(label + extra.rstrip() + active, width)
                     if len(lines) < height:
                         choices[len(lines) + 1] = number
                     lines.append(Selected(f"\033[7m{label}\033[0m") if index == number else label)
-                lines += [*painted(problem, width)] if problem else wrap(instructions, width)
+                lines += space + ([*painted(problem, width)] if problem else [paint(row, "gray") for row in wrap(instructions, width)])
+                if roomy:
+                    lines += ["", *legend([("1-5", "choose"), ("\u2191\u2193", "preview"), ("Enter", "apply"), ("Esc", "back")], width)]
                 screen(lines)
                 kind, value = self.keyboard.next_action()
                 if kind == "click":
@@ -3361,7 +3366,7 @@ class Browser:
         self.note = Toned("\u2713 Signed in.", "green")
 
     def location(self) -> str:
-        return " / ".join(part["name"] for part in self.stack) or "Drives"
+        return printable(" / ".join(part["name"] for part in self.stack)) or "Drives"
 
     def drive_label(self, text: str) -> str:
         color = "teal" if self.stack and self.stack[0]["id"] == MY_DRIVE["id"] else "blue"
@@ -3871,13 +3876,17 @@ class Browser:
             problem = unlock(copied)
             if problem:
                 raise tidy.Trouble(problem)
-            client = load_client()
-            if self.auth and self.auth.client["client_id"] == client["client_id"]:  # a new secret works at once
-                self.auth.client = client  # another connection needs a new sign-in, at the next start
+            self.use_new_client()
         else:
             tidy.save_key(copied)
         subprocess.run(["pbcopy"], input="", text=True)
         return True
+
+    def use_new_client(self) -> None:
+        """After a new unlock code: a new secret works at once, and uploads carry on."""
+        client = load_client() if self.auth else {}
+        if client and self.auth.client["client_id"] == client["client_id"]:
+            self.auth.client = client  # another connection needs a new sign-in, at the next start
 
     def may_send(self, result: dict) -> bool:
         """Y sends the list. Ten names or fewer are shown here. L opens a longer list, where Y and N still answer."""
@@ -3901,7 +3910,7 @@ class Browser:
                 return False
 
     def read_list(self, text: list) -> None:
-        top, rows, fitted = 0, [], 0
+        top, rows, fitted, seen = 0, [], 0, False
         while True:
             columns_, height = shutil.get_terminal_size()
             page = max(1, height - 10)
@@ -3919,6 +3928,9 @@ class Browser:
                 small = [*wrap("Make this window taller to read the list first.", columns_ - 1), ANSWERS]
                 small, answers = self.with_header(small, len(small))
                 screen(small)
+            if fits and not seen:
+                self.keyboard.discard_keys()  # a Y from before the list was on screen sends nothing
+            seen = fits
             kind, value = self.keyboard.next_action()
             if self.theme_click(kind, value):
                 self.keyboard.discard_keys()
@@ -4150,6 +4162,25 @@ class Browser:
         finally:
             self.release_uploads()
 
+    def put_back_highlighted(self) -> None:
+        """Z on the folder list: the last thing done to this folder, sorting or new names."""
+        root = self.highlighted_folder()
+        if not root:
+            return
+        disk, path, first = organize.last_round(root)
+        moved = arrange.find(root)[1]
+        if not disk or moved and moved["when"] >= path.stat().st_mtime:
+            self.sorted_undo(root)
+            return
+        if first:
+            self.note = f"Put back the newer name first: highlight {printable(first['actions'][-1]['new'])} and press Z."
+            return
+        trail = list(self.trail)
+        self.disk, self.only = disk, ()
+        self.organize_undo()
+        self.disk, self.plan, self.only, self.sizes = None, None, (), {}  # back to the list, not to a new plan
+        self.trail = trail
+
     def sorted_undo(self, root: Path) -> None:
         record = arrange.find(root)[1]
         if not record:
@@ -4257,6 +4288,7 @@ class Browser:
                 self.typed = ""
                 self.note = f"Could not find: {value.strip()[-60:]}"
             else:
+                self.close_bar()  # the rest of the path is no search
                 self.typed += value
                 # A drag arrives as a real path. Anything else must not stick and block quit.
                 if not self.typed.lstrip().startswith(("/", "~", "'", '"')):
@@ -4628,7 +4660,7 @@ class Browser:
             self.draw_drive_rows(head, rows, below, asking_rows, width, height)
             return
         if self.stack:
-            here = named(self.stack[-1]["name"])
+            here = named(printable(self.stack[-1]["name"]))
             below.append(f"\033[1mDrag files in to upload them to {here}, or press U.\033[0m")
             keys.append(("N", "new folder"))
         else:
@@ -4650,7 +4682,7 @@ class Browser:
         shared_started = False
         for number, item in enumerate(rows[start : start + window], start=start):
             folder = item.get("mimeType") == FOLDER_MIME
-            label = item["name"] + ("/" if folder else "")
+            label = printable(item["name"]) + ("/" if folder else "")
             if not folder and item.get("size"):
                 label += f"  ({human(int(item['size']))})"
             badge = ""
@@ -4762,7 +4794,10 @@ class Browser:
         """Enter on a failed upload: retry it, or copy the error, without learning a terminal shortcut."""
         detail = printable(item.get("detail") or "The upload failed.")
         width = max(20, shutil.get_terminal_size().columns - 1)
-        lines = [*self.header_lines(), "", *wrap(detail, width), "",
+        told, room = wrap(detail, width), max(1, shutil.get_terminal_size().lines - 8)  # the choices stay on screen
+        if len(told) > room:
+            told = [*told[:room - 1], paint("\u2026", "gray")]
+        lines = [*self.header_lines(), "", *told, "",
                  "\033[4m1  Retry\033[24m", *(["\033[4m2  Copy error\033[24m"] if shutil.which("pbcopy") else []), "", "Esc  back"]
         options = {}
         for index, row in enumerate(lines, start=1):
@@ -4899,6 +4934,8 @@ class Browser:
                 kind, value = "key", "\n"
             if value in ("\n", "\r") and kind == "key":
                 problem = unlock(code)
+                if not problem:
+                    self.use_new_client()
                 self.note = Toned(problem, "red") if problem else Toned("This Mac is unlocked.", "green")
                 return
             if kind == "key" and value in ("\x7f", "\b") and code:
@@ -5277,7 +5314,7 @@ class Browser:
             self.organize_click(item)
             return
         with self.uploads.lock:
-            listed = self.upload_items()
+            listed = self.upload_items() if self.ready else self.uploads.listed()  # a folder search hides no uploads
             if item not in listed:
                 return
             self.chosen, self.following = listed.index(item), False
@@ -5317,7 +5354,8 @@ class Browser:
                 self.note = Toned(f"Can't find {value.strip()[-60:]}", "red")
                 return True
             if not paths:
-                # Possibly only the first piece. Keep it and show it.
+                # Possibly only the first piece. Keep it and show it. The rest is no search.
+                self.close_bar()
                 self.typed += value
                 self.ready = bool(self.stack)
                 self.note = "" if self.stack else Toned("Open a drive first, then drag it in again.", "yellow")
@@ -5340,6 +5378,8 @@ class Browser:
                 return True
             return False
         self.quit_asked = False
+        if self.bar and value == "\t":
+            self.close_bar()
         if self.bar:
             going = self.bar_key(value)
             if not self.bar and self.organizing and (self.sorted or self.plan is not None):
@@ -5363,9 +5403,7 @@ class Browser:
                 self.send_to_drive(self.highlighted_folder() if self.plan is not None else
                                    listed[max(0, min(self.cursor, len(listed) - 1))][1] if listed else None)
             elif value in ("z", "Z") and self.plan is None:
-                root = self.highlighted_folder()
-                if root:
-                    self.sorted_undo(root)
+                self.put_back_highlighted()
             elif value in ("o", "O"):
                 self.organize_choose()
             elif value in ("c", "C"):
