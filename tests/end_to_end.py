@@ -193,8 +193,9 @@ def session(steps):
     os.close(fd)
     return out.decode(errors="replace")
 paste = lambda p: b"\x1b[200~" + str(p).replace(" ", "\\ ").encode() + b" \x1b[201~"
-# open My Drive, folder a, folder b; drop, cancel; drop both, confirm; back; quit
-out = session([b"\r", b"\x1b[C", b"\r", paste(one), b"n", paste(drop) + b"", paste(one), b"y", b"", b"", b"q"])
+# No folder is saved yet, so this opens on step 3. Enter inside a folder would choose it.
+# Right opens the next folder: My Drive, then a, then b. Drop, cancel, drop both, confirm.
+out = session([b"\r", b"\x1b[C", b"\x1b[C", paste(one), b"n", paste(drop) + b"", paste(one), b"y", b"", b"", b"q"])
 b_id = next(i for i, f in files.items() if f["name"] == "b" and f["mime"] == FOLDER)
 names = lambda pid: sorted(f["name"] for f in files.values() if f["parent"] == pid)
 assert "solo file.bin" in names(b_id) and "My Folder" in names(b_id), names(b_id)
@@ -211,13 +212,13 @@ print("VIEW upload to shared drive OK")
 d.save_json(d.CONFIG_PATH, saved)
 # reopens in the same folder, takes an unbracketed drop, Left goes up
 (tmp / "plain.bin").write_bytes(b"123")
-out = session([str(tmp / "plain.bin").encode(), b"y", b" ", b"\x1b[D", b"\x1b", b"q"])
+out = session([b"\t", str(tmp / "plain.bin").encode(), b"y", b" ", b"\x1b[D", b"\x1b", b"q"])
 assert "plain.bin" in names(b_id); print("VIEW reopen OK")
 print(out.split("\x1b[H\x1b[2J")[-1])
 
 # u -> drop screen -> quoted unbracketed drop (as VS Code sends it) -> y
 (tmp / "vs code.zip").write_bytes(b"zipzip")
-out = session([b"u", ("'%s'" % (tmp / "vs code.zip")).encode(), b"y", b"", b"", b"q"])
+out = session([b"\t", b"u", ("'%s'" % (tmp / "vs code.zip")).encode(), b"y", b"", b"", b"q"])
 assert "DRAG FILES" in out and "vs code.zip" in names(b_id); print("READY screen OK")
 # dest picker: u goes straight to the drop screen
 d.save_json(d.CONFIG_PATH, {"client_id": "x", "client_secret": "y", "share_list": True})
@@ -306,6 +307,7 @@ d.save_json(d.CONFIG_PATH, {"client_id": "x", "client_secret": "y", "share_list"
 def view(chunks, gap):
     pid, fd = pty.fork()
     if pid == 0:
+        os.environ.update(LINES="30", COLUMNS="100")
         d.command_start(None); os._exit(0)
     seen = b""
     def drain(t):
@@ -335,7 +337,7 @@ for how, make in cases.items():
         f = tmp / f"q quit {how} {on_list}.bin"; f.write_bytes(os.urandom(100 + len(files)))
         data = [("file://" + urllib.parse.quote(str(f))).encode()] if how == "fileurl" else None
         chunks = [(data[0], .1)] if data else make(q(f) + " ")
-        view(([] if on_list else [(b"u", .5)]) + chunks, 0)
+        view([(b"\t", .4)] + ([] if on_list else [(b"u", .5)]) + chunks, 0)
         ok = f.name in names(b_id) and not any(x["mime"] == FOLDER and x["name"] == tmp.name for x in files.values()); print("DRAG", how, "on list" if on_list else "on drop screen", "OK" if ok else "FAIL", flush=True); assert ok
 
 # the queue itself
@@ -389,8 +391,8 @@ h.close()
 # in the real view: add while another is uploading, open the queue screen, quit
 (d.APP_DIR / "queue.json").unlink()
 one, two = mk("view1.bin", 30_000_001), mk("view2.bin", 900)
-out = session([b"u", paste(one), b"y", paste(two), b"y", b"\t", b"", b"", b"", b"\x1b", b"q"])
-assert "view1.bin" in names(b_id) and "view2.bin" in names(b_id) and "choose files" in out and "fix or retry" in out; print("QUEUE in the view OK")
+out = session([b"\t", b"u", paste(one), b"y", paste(two), b"y", b"\t", b"", b"", b"", b"\x1b", b"q"])
+assert "view1.bin" in names(b_id) and "view2.bin" in names(b_id) and "add files" in out and "fix/retry" in out; print("QUEUE in the view OK")
 
 # several files at once, and the new keys
 d.save_json(d.APP_DIR / "queue.json", [])
@@ -398,22 +400,22 @@ many = [mk(f"multi {i}.bin", 100 + i) for i in range(3)]
 assert d.dropped_paths(" ".join(q(p) for p in many) + " ") == many
 assert d.dropped_paths("\n".join(map(str, many))) == many
 assert d.dropped_paths(" ".join(f"'{p}'" for p in many)) == many
-out = session([b"u", b"\x1b[200~" + " ".join(q(p) for p in many).encode() + b"\x1b[201~", b"y", b"", b"q"])
+out = session([b"\t", b"u", b"\x1b[200~" + " ".join(q(p) for p in many).encode() + b"\x1b[201~", b"y", b"", b"q"])
 assert all(p.name in names(b_id) for p in many); print("MULTI drop OK")
 picked = [mk("picked1.bin", 201), mk("picked2.bin", 202)]
 d.choose_in_finder = lambda: picked
 d.sys.platform, real_platform = "darwin", d.sys.platform  # the Finder window is replaced anyway
 d.save_json(d.APP_DIR / "queue.json", [])
-out = session([b"u", b"o", b"y", b"", b"q"])
+out = session([b"\t", b"u", b"o", b"y", b"", b"q"])
 assert all(p.name in names(b_id) for p in picked); print("MULTI Finder pick OK (window itself replaced)")
 d.sys.platform = real_platform
 def item(i, st): return {"id": i, "path": str(many[0]), "folder_id": b_id, "location": "x", "size": 1, "status": st, "detail": ""}
 for key in (b"x", b"\x7f", b"\x1b[3~"):
     d.save_json(d.APP_DIR / "queue.json", [item("1", "failed"), item("2", "done")])
-    session([b"u", key, b"q"]); assert [i["id"] for i in d.load_json(d.APP_DIR / "queue.json", [])] == ["2"], key
+    session([b"\t\t", key, b"q"]); assert [i["id"] for i in d.load_json(d.APP_DIR / "queue.json", [])] == ["2"], key
 d.save_json(d.APP_DIR / "queue.json", [item("1", "failed"), item("2", "done")])
-session([b"\t", b"c", b"q"]); assert [i["id"] for i in d.load_json(d.APP_DIR / "queue.json", [])] == ["1"]
-print("KEYS x, Delete, c, Tab OK")
+session([b"\t\t", b"/", b"c", b"\r", b"q"]); assert [i["id"] for i in d.load_json(d.APP_DIR / "queue.json", [])] == ["1"]
+print("KEYS x, Delete, /clear, Tab OK")
 
 # per-item pause, order, and the keys
 (d.APP_DIR / "queue.json").unlink(missing_ok=True); d.STOP.clear()
@@ -425,14 +427,16 @@ assert "p1.bin" not in names(b_id); d.send_rest = send; u.toggle(u.items[0]); se
 u.close(); d.SINK = None; d.STOP.clear()
 def state(): return [(i["id"], i["status"]) for i in d.load_json(d.APP_DIR / "queue.json", [])]
 def three(): d.save_json(d.APP_DIR / "queue.json", [dict(item(n, "paused")) for n in "123"])
-for down, up in ((b"d", b"u"), (b"\x1b[1;2B", b"\x1b[1;2A")):
-    three(); session([b"\t", down, down, b"q"]); assert [i for i, _ in state()] == ["2", "3", "1"], state()
-    three(); session([b"\t", b"\x1b[B", b"\x1b[B", up, b"q"]); assert [i for i, _ in state()] == ["1", "3", "2"], state()
+for down, up in ((b"]", b"["), (b"\x1b[1;2B", b"\x1b[1;2A")):
+    # Everything is paused, so the window opens on UPLOADS.
+    three(); session([down, down, b"q"]); assert [i for i, _ in state()] == ["2", "3", "1"], state()
+    three(); session([b"\x1b[B", b"\x1b[B", up, b"q"]); assert [i for i, _ in state()] == ["1", "3", "2"], state()
 print("ITEM reorder OK")
 d.save_json(d.APP_DIR / "queue.json", [item(n, "done") for n in "12"] + [item("3", "failed")])
-session([b"\t", b" ", b"p", b"q"]); assert len(state()) == 3; print("ITEM space and p leave finished alone OK")
+session([b"\t\t", b" ", b"/", b"p", b"\r", b"q"]); assert len(state()) == 3; print("ITEM space and /pause-all leave finished alone OK")
 d.save_json(d.APP_DIR / "queue.json", [item("1", "done")])
-session([b"\t", b"some x c text", b"q"]); assert len(state()) == 1; print("ITEM pasted text does not act as keys OK")
+# Letters in the middle of one burst are not keys. The last letter opens the filter, so Esc closes it before quit.
+session([b"\t\t", b"some x c text", b"\x1b", b"q"]); assert len(state()) == 1; print("ITEM pasted text does not act as keys OK")
 
 # switching accounts
 def ids(): return d.load_json(d.APP_DIR / "queue.json", [])
@@ -466,10 +470,10 @@ def answer(*keys):
     local = fresh("taken.bin", os.urandom(1234))
     for i in [i for i, f in files.items() if f["name"].startswith("taken") and f["parent"] == b_id]: del files[i]
     files["clash"] = {"name": "taken.bin", "parent": b_id, "mime": "application/octet-stream", "data": b"someone else"}
-    out = session([b"u", paste(local), b"y", b"", b"", *keys, b"", b"", b"q"])
+    out = session([b"\t", b"u", paste(local), b"y", b"", b"", *keys, b"", b"", b"q"])
     return local, out
 local, out = answer()
-assert files["clash"]["data"] == b"someone else" and "\x1b[33mneeds attention" in out; print("CLASH nothing replaced, shown in red OK")
+assert files["clash"]["data"] == b"someone else" and "\x1b[33mNeeds attention" in out; print("CLASH nothing replaced, shown in red OK")
 local, out = answer(b"r", b"1")
 assert files["clash"]["data"] == b"someone else" and any(f["name"] == "taken (2).bin" and f["data"] == local.read_bytes() for f in files.values()) and "\x1b[32mdone" in out; print("CLASH copy OK")
 assert 'saved in Drive as "taken (2).bin"' in out; print("CLASH copy name shown OK")
@@ -482,12 +486,13 @@ same = b"z" * 1234
 def twin():
     d.save_json(d.APP_DIR / "queue.json", [])
     files["twin"] = {"name": "twin.bin", "parent": b_id, "mime": "application/octet-stream", "data": same}
-    return session([b"u", paste(fresh("twin.bin", bytes(reversed(range(256))) * 4 + b"q" * 210)), b"y", b"", b"", b"q"])
+    return session([b"\t", b"u", paste(fresh("twin.bin", bytes(reversed(range(256))) * 4 + b"q" * 210)), b"y", b"", b"", b"q"])
 out = twin()
-assert files["twin"]["data"] == same and "needs attention" in out and "1 to review" in out; print("SAME SIZE different contents is asked about OK")
-# "/" searches; letters are then only text, so q and u do not act
-out = session([b"/", b"u", b"q", b"\x1b", b"q"])
-assert "Search: uq" in out and "DRAG FILES" not in out.split("Search: uq")[0]; print("SEARCH with u and q OK")
+assert files["twin"]["data"] == same and "Needs attention" in out and "1 to review" in out; print("SAME SIZE different contents is asked about OK")
+# On Google Drive, letters after / are only text, so u does not open the drop screen and q does not quit.
+d.save_json(d.APP_DIR / "queue.json", [])
+out = session([b"\t", b"/", b"u", b"q", b"\x1b", b"q"])
+assert "/uq" in out and "DRAG FILES" not in out.split("/uq")[0]; print("SEARCH with u and q OK")
 local, out = answer(b"r", b"3")
 assert files["clash"]["data"] == b"someone else" and "taken (2).bin" not in names(b_id); print("CLASH leave it OK")
 # a second computer, signed in to the same account, shows what the first one uploaded and what it sent
@@ -500,10 +505,13 @@ def sign_in_on(computer):
             "stack": [{"id": "root", "name": "My Drive"}, {"id": b_id, "name": "b"}]}})
     d.computer_name = lambda: computer
 lists.clear()
-sign_in_on("Laptop"); session([b"u", paste(fresh("both.bin", os.urandom(4321))), b"y", b"", b"", b"q"])
+sign_in_on("Laptop"); session([b"\t", b"u", paste(fresh("both.bin", os.urandom(4321))), b"y", b"", b"", b"q"])
+assert "both.bin" in names(b_id)
 sign_in_on("Mini"); d.forget_work(); d.remember_destination(json.loads((tmp / "Laptop/config.json").read_text())["destination"])
-out = session([b"u", b"s", b"l", b"y", b"", b"", b"", b"c", b"", b"", b"q"])
-assert "both.bin  (4.2 KB)  \x1b[32mdone on Laptop" in out and "1 done" in out; print("SHARED list on a second computer OK")
-sign_in_on("Laptop"); out = session([b"u", b"", b"", b"", b"q"])
+# forget_work turns the shared list off. 3 answers yes to turn it on. Wait for the other Mac, then /clear.
+out = session([b"\t\t", b"/", b"a", b"\r", b"3", b"y", b"", b"", b"", b"/", b"c", b"\r", b"", b"", b"q"])
+assert "both.bin  (4.3 KB)  \x1b[32mdone on Laptop" in out and "UPLOADS (1)" in out
+print("SHARED list on a second computer OK")
+sign_in_on("Laptop"); out = session([b"\t\t", b"", b"", b"", b"q"])
 assert out.rstrip().rfind("No uploads yet") > out.rfind("both.bin"); print("SHARED clearing reaches the first computer OK")
 assert len(lists) == 2 and sum(sum(l["body"]["sent"].values()) for l in lists.values()) == 4321; print("SHARED daily count OK")

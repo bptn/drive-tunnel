@@ -12,8 +12,8 @@ The word lists (which events, cities, and contractors exist) come from a rules f
 
 Open Drive Tunnel. Click the **ORGANIZE** tab.
 
-1. Drag in your naming steps file once. It is saved on this computer and is not uploaded. Without it, folders can be compressed but not renamed.
-2. Pick a folder: move with the arrow keys, open with Enter or Right, go back with Left or Esc, and choose **Organize the folders inside** it. To organize just one folder, highlight it and press `S`: the plan covers its own name and every folder inside it, and nothing beside it. Or press `O` for a Finder window, or drag a folder onto the window. Tab moves between ORGANIZE, FOLDERS and UPLOADS.
+1. Drag in your naming rules file once. It is saved on this computer and is not uploaded. Without it, `S` sorts with Drive Tunnel AI.
+2. Pick a folder: move with the arrow keys, open with Enter or Right, go back with Left or Esc, and choose **Sort the folders inside** it. To sort just one folder, highlight it and press `S`. With a naming rules file, `S` shows that plan when it has renames, and Drive Tunnel AI otherwise. Or press `O` for a Finder window, or drag a folder onto the window. Tab moves between ORGANIZE, GOOGLE DRIVE and UPLOADS.
 3. Read the plan. `skip` means that folder is left alone.
 4. Click **Rename these folders**, then click **Yes**.
 
@@ -24,7 +24,7 @@ If this computer has no Google sign-in, Drive Tunnel opens on Organize. Uploads 
 ## Upload from this tab
 
 1. Highlight a file or folder and press `U`. After sorting, `U` uploads the sorted folder.
-2. Drive Tunnel opens your Drive folders, starting at the one you used last. Open the one you want and press `U` again. `Tab` cancels.
+2. Drive Tunnel opens your Google Drive folders, starting at the one you used last. The screen says where the upload will go. Open the one you want and press `U` again. `Esc` cancels. `N` makes a new folder there.
 3. Read what will be sent, then press `Y` for Yes or `N` for No.
 
 ## Compress

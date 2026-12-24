@@ -85,6 +85,40 @@ class Preview(unittest.TestCase):
         with self.assertRaises(tidy.Trouble):
             plan(card, ask=self.fail)
 
+    def test_a_large_camera_card_is_refused_without_stating_every_child(self):
+        card = self.root.parent / "100CANON"
+        card.mkdir()
+        for n in range(405):
+            (card / f"IMG_{n:04d}.JPG").write_text("x")
+        real_lstat = Path.lstat
+        child_lstats = []
+
+        def tracked_lstat(path):
+            if path.parent == card:
+                child_lstats.append(path)
+            return real_lstat(path)
+
+        with mock.patch.object(Path, "lstat", tracked_lstat):
+            with self.assertRaisesRegex(tidy.Trouble, "camera card"):
+                tidy.refuse_one_piece(card)
+        self.assertEqual(child_lstats, [])
+
+        # A large plain folder is allowed and also does not stat every child.
+        dump = self.root.parent / "Photos"
+        dump.mkdir()
+        for n in range(405):
+            (dump / f"IMG_{n:04d}.JPG").write_text("x")
+        dump_lstats = []
+
+        def tracked_dump_lstat(path):
+            if path.parent == dump:
+                dump_lstats.append(path)
+            return real_lstat(path)
+
+        with mock.patch.object(Path, "lstat", tracked_dump_lstat):
+            tidy.refuse_one_piece(dump)
+        self.assertEqual(dump_lstats, [])
+
     def test_vague_folders_are_opened_and_clear_ones_kept(self):
         self.make("New Folder/IMG_1.jpg", "New Folder/IMG_2.jpg", "Cottage/IMG_1.jpg", "Cottage/IMG_2.jpg")
         self.assertEqual(sorted(self.groups()), [("", ["Cottage"]), ("New Folder", ["IMG_1.jpg", "IMG_2.jpg"])])

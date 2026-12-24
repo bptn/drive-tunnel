@@ -38,7 +38,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 
 
 def typed_command(link: str = "/usr/local/bin/drive-tunnel") -> str:
@@ -100,7 +100,7 @@ SENT: dict = {"pending": 0, "saved": 0.0}
 
 
 # The terminal's own sixteen colors, so they read on light and dark backgrounds.
-COLORS = {"red": "31", "green": "32", "yellow": "33", "blue": "34", "gray": "90"}
+COLORS = {"red": "31", "green": "32", "yellow": "33", "blue": "34", "teal": "36", "gray": "90"}
 COUNT_COLORS = {"uploading": "blue", "done": "green", "failed": "red", "paused": "yellow",
                 "waiting": "gray", "to review": "yellow"}
 
@@ -276,21 +276,22 @@ def backoff(attempt: int) -> None:
 
 
 def human(n: float) -> str:
+    """Sizes the way Finder and Google Drive show them: 1 KB is 1,000 bytes."""
     value = float(n)
     for unit in ("B", "KB", "MB", "GB", "TB"):
-        if value < 1024 or unit == "TB":
+        if value < 1000 or unit == "TB":
             if unit == "B":
                 return f"{int(value)} {unit}"
             return f"{value:.1f} {unit}"
-        value /= 1024
+        value /= 1000
     return f"{n:.0f} B"
 
 
 def speed(rate: float) -> str:
-    """Bytes per second in both units: MB/s for files, Mbps as internet plans and speed tests say."""
+    """Bytes per second as MB/s, the unit on the upload row."""
     mb = rate / 1e6
     places = 1 if mb < 10 else 0
-    return f"{mb:.{places}f} MB/s ({mb * 8:.0f} Mbps)"
+    return f"{mb:.{places}f} MB/s"
 
 
 def eta(seconds: float) -> str:
@@ -1022,7 +1023,7 @@ class Progress:
             remaining = (self.total - done) / rate if rate else float("inf")
             percent = 100 * done / self.total if self.total else 100
             show_progress(
-                f"{human(done)} / {human(self.total)}  {percent:.0f}%  {speed(rate)}  {time_left(remaining)}"
+                f"{percent:.0f}%  ·  {human(done)} of {human(self.total)}  ·  {speed(rate)}  ·  {time_left(remaining)}"
             )
 
 
@@ -2236,7 +2237,7 @@ def drive_has(path: Path, item: dict, size: int) -> int:
         return 0
 
 
-VIEW_OPTIONS = "Click to choose what to do"
+VIEW_OPTIONS = "Enter to fix"
 
 
 class Uploads:
@@ -2573,7 +2574,7 @@ class Uploads:
         count["failed"] -= review
         count["to review"] = review
         text = ", ".join(f"{number} {status}" for status, number in count.items() if number) or "none yet"
-        return f"Uploads: {text}    Last 24 hours: {sent_last_day() / 1e9:.0f} of {DAILY_LIMIT / 1e9:.0f} GB"
+        return text
 
     def line(self, item: dict) -> str:
         if "computer" in item:  # already printable
@@ -2583,6 +2584,7 @@ class Uploads:
         state = item["status"]
         if item is self.current:
             state = self.progress or self.message or "starting"
+            return f"{name}  {state}"
         elif needs_choice(item):
             folder = item["location"].split(" / ")[-1]
             if item["ask"] == "check":
@@ -2591,11 +2593,11 @@ class Uploads:
                 why = f'"{folder}" already has files with some of these names.'
             else:
                 why = f'"{folder}" already has a file with this name.'
-            state = f"needs attention | {why} {VIEW_OPTIONS}"
+            state = f"Needs attention · {why}. Enter to fix"
         elif item["detail"]:
             if state == "done" and item.get("unchecked"):
                 state = "done (not checked)"  # said first, so a narrow window cannot cut it off
-            state = f"{state}: {item['detail']}"
+            state = f"Failed · {item['detail']} [Enter: Retry / Copy]" if state == "failed" else f"{state}: {item['detail']}"
         return f"{name}  ({human(item['size'])})  {state}"
 
     def color_of(self, item: dict) -> str:
@@ -2611,15 +2613,25 @@ class Uploads:
         """The item as screen rows. One that needs a choice or failed wraps, so what to do is never cut off."""
         whole_story = needs_choice(item) or (item["status"] == "failed" and not short)
         text, color = self.line(item), self.color_of(item)
-        marker = f"  ({human(item['size'])})  "
-        name, _, state = text.partition(marker)
+        current = item is self.current and "computer" not in item
+        marker = "  " if current else f"  ({human(item['size'])})  "
+        if current:
+            state = self.progress or self.message or "starting"
+            if text.endswith(marker + state):
+                name = text[: -(len(marker) + len(state))]
+            else:
+                name, _, state = text.partition(marker)
+        else:
+            name, _, state = text.partition(marker)
         if not whole_story and columns(text) > width and len(name) > 12:
             # Shorten the file name before the message: the message is what matters.
             keep = max(11, width - columns(marker + state) - 1)
-            text = f"{clip(name, keep)}…{marker}{state}"
+            name = f"{clip(name, keep)}…"
+            text = f"{name}{marker}{state}"
         elif whole_story and not needs_choice(item) and columns(name) > max(24, width // 2):
-            text = f"{clip(name, max(24, width // 2) - 1)}\u2026{marker}{state}"  # the reason needs the room
-        start = text.find(marker) + len(marker)
+            name = f"{clip(name, max(24, width // 2) - 1)}\u2026"
+            text = f"{name}{marker}{state}"  # the reason needs the room
+        start = len(name) + len(marker)
         if not whole_story or item is self.current:
             text = clip(text, width)
             return [text[:start] + paint(text[start:], color)]
@@ -2935,12 +2947,27 @@ def needs_choice(item: dict) -> bool:
 
 
 def leaving_warning(unfinished: int, shared: bool) -> str:
-    cleared = (f"uploads list ({unfinished} unfinished), upload folder choice and upload progress" if unfinished
-               else "uploads list and upload folder choice")
-    kept = "" if not shared else (" The list saved in your Google Drive will keep finished uploads only." if unfinished
-                                  else " The list saved in your Google Drive stays there.")
-    return (f"Signing out or switching to a different account clears your {cleared} from this Mac.{kept} "
-            "Your files aren't deleted.")
+    """Said above the account choices, before anyone acts."""
+    return ("Signing out or switching accounts clears your uploads list on this Mac. "
+            "Your files on this Mac and in Google Drive are never deleted.")
+
+
+def today_quota() -> tuple[str, str]:
+    """(line, color). Amber only after half of Google's daily upload limit."""
+    used = sent_last_day()
+    line = f"Today: {used / 1e9:.0f} / {DAILY_LIMIT / 1e9:.0f} GB"
+    return line, ("yellow" if used > DAILY_LIMIT / 2 else "gray")
+
+
+COMMANDS = (
+    ("/account", "Open Account and shared uploads settings"),
+    ("/clear", "Clear finished uploads from the list (files are never deleted)"),
+    ("/pause-all", "Pause the entire upload queue"),
+    ("/resume-all", "Resume the entire upload queue"),
+    ("/rules", "View or replace the naming rules file"),
+    ("/undo", "Put back the last sort on this Mac"),
+    ("/help", "Open the keyboard and mouse reference"),
+)
 
 
 def plural(number: int, word: str) -> str:
@@ -2970,7 +2997,7 @@ def only_window():
     return handle
 
 
-ACTS_ON_ONE = (" ", "MOVE_UP", "MOVE_DOWN", "u", "d", "r", "x", "\x7f", "\b", "DELETE")  # keys for the selected upload
+ACTS_ON_ONE = (" ", "\n", "\r", "MOVE_UP", "MOVE_DOWN", "[", "]", "u", "d", "r", "x", "\x7f", "\b", "DELETE")  # keys for the selected upload
 
 
 ANSWERS = "Y  Yes       N  No"  # columns 1 to 6 and 14 to 18
@@ -3050,6 +3077,45 @@ class Browser:
         self.search = ""
         self.note = ""
         self.cache: dict = {}
+        self.account_span: tuple = ()
+        self.last_click: tuple = ()
+        self.bar = ""  # the / search and command line, empty when it is closed
+        self.new_folder = None  # a name being typed for a new Drive folder
+
+    def header_lines(self) -> list:
+        """The title, tabs and account, on every screen including a question."""
+        width, _height = shutil.get_terminal_size()
+        email = self.account if self.uploads_open and self.account and "@" in self.account else ""
+        who = email or ("Not signed in" if not self.uploads_open else self.account)
+        who = who[: max(0, width - 16)]
+        where = f"ask {contact()} for it" if sealed.bundle() else RELEASES.removeprefix("https://")
+        news = f"  Version {self.update} is out: {where}" if self.update else ""
+        room = width - 1 - len("DRIVE TUNNEL") - 2 - len(who)
+        if len(news) > room:
+            news = f"  Version {self.update} is out"
+            news = news if len(news) <= room else ""
+        gap = " " * max(2, width - 1 - len("DRIVE TUNNEL") - len(news) - len(who))
+        visible = f"DRIVE TUNNEL{news}{gap}{who}"
+        start = columns(visible) - columns(who) + 1
+        self.account_span = (start, columns(visible)) if email else ()
+        shown = f"\033[1mDRIVE TUNNEL\033[0m{paint(news, 'yellow') if news else ''}{gap}\033[4;36m{who}\033[0m" if email else (
+            f"\033[1mDRIVE TUNNEL\033[0m{paint(news, 'yellow') if news else ''}{gap}\033[1m{who}\033[0m")
+        return [shown, self.tab_bar()]
+
+    def with_header(self, lines: list, answers: int) -> tuple:
+        """Keep the title bar above a question, and move the answer row down with it."""
+        head = self.header_lines()
+        lines, answers = head + lines, answers + len(head)
+        height = shutil.get_terminal_size().lines
+        if len(lines) >= height:
+            keep = max(len(head) + 2, height - 1)
+            body = lines[len(head):]
+            body_keep = keep - len(head)
+            if len(body) > body_keep:
+                body = [body[0], *body[-(body_keep - 1):]]
+            lines = head + body
+            answers = len(lines)
+        return lines, answers
 
     def open_saved_folder(self) -> None:
         dest = load_config().get("destination") or {}
@@ -3068,7 +3134,7 @@ class Browser:
         self.cache, self.search, self.index, self.chosen, self.drawn = {}, "", 0, 0, ()
         self.account, self.uploads_open, self.organizing = account, True, False
         self.setup = not load_config().get("destination")
-        self.note = Toned(f"\u2713 Signed in as {account}", "green")
+        self.note = Toned("\u2713 Signed in.", "green")
 
     def location(self) -> str:
         return " / ".join(part["name"] for part in self.stack) or "Drives"
@@ -3086,17 +3152,8 @@ class Browser:
 
     def draw(self, rows: list) -> None:
         width, height = shutil.get_terminal_size()
-        who = (f"Signed in as {self.account}" if self.uploads_open else "Not signed in")[: max(0, width - 15)]
-        where = f"ask {contact()} for it" if sealed.bundle() else RELEASES.removeprefix("https://")  # the public one has no keys
-        news = f"  Version {self.update} is out: {where}" if self.update else ""
-        room = width - 1 - len("DRIVE TUNNEL") - 2 - len(who)
-        if len(news) > room:
-            news = f"  Version {self.update} is out"
-            news = news if len(news) <= room else ""
-        gap = " " * max(2, width - 1 - len("DRIVE TUNNEL") - len(news) - len(who))
-        head = [f"\033[1mDRIVE TUNNEL\033[0m{paint(news, 'yellow') if news else ''}{gap}\033[1m{who}\033[0m"]
         self.clicks = {}
-        head.append(self.tab_bar())
+        head = self.header_lines()
         if self.organizing:
             self.draw_organize(head, width, height)
         elif self.ready:
@@ -3128,7 +3185,7 @@ class Browser:
         queue_name = f"UPLOADS ({count}, {extra})" if extra else f"UPLOADS ({count})"
         specs = [
             ("organize", "ORGANIZE", self.organizing),  # in the order the work is done
-            ("folders", "FOLDERS", not self.ready and not self.organizing),
+            ("folders", "GOOGLE DRIVE", not self.ready and not self.organizing),
             ("queue", queue_name, self.ready),
         ]
         visible = "Tabs:  "
@@ -3156,14 +3213,22 @@ class Browser:
         self.chosen = self.chosen if found is None else found
         return found is not None
 
+    def upload_items(self, items: list | None = None) -> list:
+        """Uploads shown on the UPLOADS tab, after any search filter. Call with uploads.lock held."""
+        items = self.uploads.listed() if items is None else items
+        if not self.search:
+            return items
+        needle = self.search.lower()
+        return [item for item in items if needle in Path(item.get("path", "")).name.lower()]
+
     def draw_upload(self, head: list, width: int, height: int) -> None:
         uploads = self.uploads
         with uploads.lock:
-            items = uploads.listed()
+            items = self.upload_items()
             if self.following:
                 self.chosen = next((n for n, item in enumerate(items) if item is uploads.current), None)
                 if self.chosen is None:
-                    self.chosen = next((n for n, item in enumerate(uploads.items) if item["status"] != "done"), 0)
+                    self.chosen = next((n for n, item in enumerate(items) if "computer" not in item and item["status"] != "done"), 0)
             else:
                 self.find_drawn(items)
             self.chosen = max(0, min(self.chosen, len(items) - 1))
@@ -3180,11 +3245,11 @@ class Browser:
         if chosen and not (self.stack and chosen["location"] == self.location()):
             below.append(f"Selected item goes to: {printable(chosen['location'])}"[:width])
         one = "resume" if chosen.get("status") == "paused" else "pause"
-        every = "resume all" if uploads.paused else "pause all"
+        remove = "cancel" if chosen.get("status") == "waiting" else "remove from list"
+        below += painted(Toned("Removing or clearing items only updates this list. Your files are never deleted.", "gray"), width - 1)
         below += legend(
-            [("\u2191\u2193", "select"), ("Space", f"{one} selected"), ("P", every), ("U/D", "move up/down"),
-             ("X", "remove"), ("R", "fix or retry"), ("C", "clear finished"), ("O", "choose files"),
-             ("S", "account / sign out"), ("Esc", "back to folders"), ("Q", "quit")],
+            [("Space", one), ("Enter", "fix/retry"), ("O", "add files"), ("X", remove),
+             ("/", "search"), ("Q", "quit")],
             width,
         )
         typed = [f"Received: {self.typed[-width:]}", "Press Enter to continue, or Esc to clear."] if self.typed else []
@@ -3204,19 +3269,21 @@ class Browser:
         if vscode:
             lines.append(paint("Dragging from VS Code? Hold Shift when you drop. For several items, press O instead."[:width], "gray"))
         lines += [*typed, ""]
+        if self.bar:
+            lines.append(f"{self.bar}_")
         if height - len(lines) - 1 - len(below) < min(len(items), 8):
             # A short window: the list matters more than how to add to it.
             lines = head + ([f"To: \033[1;36m{clip(self.location(), width - 4)}\033[0m"] if self.stack else []) + typed
             if height - len(lines) - 1 - len(below) < 3:
-                below = said + legend([("X", "remove"), ("O", "choose files"), ("Esc", "folders"), ("Q", "quit")], width)[:1]
+                below = said + legend([("X", "remove from list"), ("Enter", "fix/retry"), ("Q", "quit")], width)[:2]
         room = max(1, height - len(lines) - 1 - len(below))
         with uploads.lock:
             shown = self.queue_rows(items, width, room)
-        counts = uploads.summary()
+        quota, quota_color = today_quota()
         first, last = (shown[0][0] + 1, shown[-1][0] + 1) if shown else (0, 0)
         if last - first + 1 < len(items):
-            counts = f"{first}-{last} of {len(items)}.  {counts}"
-        lines.append(paint_counts(counts[:width]))
+            quota = f"{first}-{last} of {len(items)}.  {quota}"
+        lines.append(paint(quota[:width], quota_color) + paint("   Reorder: Shift+\u2191\u2193 or [ ]", "gray"))
         for number, label in shown:
             self.clicks[len(lines) + 1] = ("ask" if needs_choice(items[number]) else "select", items[number])
             lines.append(f" \033[7m {label} \033[0m" if number == self.chosen else f"  {label}")
@@ -3317,9 +3384,9 @@ class Browser:
         if self.note:
             lines.append(printable(self.note)[:width])
         lines.append("")
-        lines += legend([("R", "rename"), ("A", "sort with AI"), ("C", "compress"),
-                         ("U", "upload"), ("Z", "put files back" if sorted_last else "put names back"), ("Esc", "choose another"), ("Tab", "folders"),
-                         ("Q", "quit")], width)
+        lines += legend([("Y", "sort"), ("C", "compress"),
+                         ("U", "upload"), ("Z", "put back"), ("Esc", "choose another"),
+                         ("/", "search"), ("Q", "quit")], width)
         screen(lines)
 
     def places(self) -> list:
@@ -3341,7 +3408,7 @@ class Browser:
                 folders.append(path)
             elif path.is_file():
                 files.append(path)
-        return [(f"Organize the folders inside {here.name}", here, True),
+        return [(f"Sort the folders inside {here.name}", here, True),
                 *((f"{path.name}/", path, False) for path in folders),
                 *((path.name, path, False) for path in files)]
 
@@ -3377,21 +3444,17 @@ class Browser:
 
     def draw_places(self, lines: list, width: int, height: int) -> None:
         rows = self.places()
+        if self.search:
+            rows = [row for row in rows if self.search.lower() in row[0].lower()]
         if not self.listed or self.listed[0] != self.trail:
             self.sizes = {}
         self.listed = (list(self.trail), rows)
         if self.trail:
             self.measure_folders([path for label, path, _plan_it in rows if label.endswith("/")])
-        if self.no_rules and not self.trail:
-            text_width = min(79, width - 1)
-            lines += ["\033[1mAdd your naming steps\033[0m", *wrap(
-                "Drag your naming steps file into this window. It's a text file that tells Drive Tunnel how to name "
-                "your folders. You only need to add it once, and it stays on this Mac.", text_width), "",
-                *wrap(f"Don't have it? Ask {contact()}.", text_width), "",
-                "Without it, you can still sort a folder with AI (press A), or open a folder and compress it:"]
-        else:
-            lines.append(clip(printable(" / ".join(path.name for path in self.trail)), width)
-                         if self.trail else "\033[1mWhich folder do you want to organize?\033[0m")
+        lines.append(clip(printable(" / ".join(path.name for path in self.trail)), width)
+                     if self.trail else "\033[1mWhich folder do you want to sort?\033[0m")
+        if self.bar:
+            lines.append(f"{self.bar}_")
         below = []
         if self.result:
             below = ["", paint(clip(printable(self.result[0]), width), "green" if self.result[0].startswith("Done") else "yellow")]
@@ -3402,20 +3465,19 @@ class Browser:
             below += ["", *painted(self.note, width - 1)]
         below.append("")
         self.cursor = max(0, min(self.cursor, len(rows) - 1))
-        keys = [("\u2191\u2193", "move"), ("Enter", "open"), ("\u2190", "back"), ("O", "Finder window")]
-        if rows and not self.no_rules:
-            label, chosen, plan_it = rows[self.cursor]
-            if plan_it or not self.trail or label.endswith("/"):
-                keys.insert(1, ("S", f"organize {named(chosen.name)}"))
-        if rows and (rows[self.cursor][2] or rows[self.cursor][1].is_dir()):
-            keys.insert(1, ("A", "sort with AI"))
-            if arrange.find(rows[self.cursor][1])[1]:
-                keys.append(("Z", "put files back"))
+        keys = []
         if rows:
-            keys.append(("U", "upload"))
-        if self.trail:
-            keys.append(("C", "compress"))
-        below += legend([*keys, ("Tab", "folders"), ("Q", "quit")], width)
+            label, chosen, plan_it = rows[self.cursor]
+            if plan_it or not self.trail or label.endswith("/") or chosen.is_dir():
+                keys.append(("S", "sort"))
+            if not plan_it and chosen.is_file():
+                below.append(paint("Press C to compress or U to upload.", "gray"))
+            if (plan_it or chosen.is_dir()) and arrange.find(chosen)[1]:
+                keys.append(("Z", "put back"))
+        if not self.trail:
+            below.append(paint("Using Drive Tunnel AI. Drag a naming rules file here anytime to customize.", "gray"))
+        below += legend([*keys, ("U", "upload"), ("C", "compress"), ("O", "Finder"),
+                         ("/", "search"), ("Q", "quit")], width)
         room = max(3, height - len(lines) - len(below))
         start = max(0, min(self.cursor - room // 2, len(rows) - room))
         most = max((columns(printable(label)) for label, _path, plan_it in rows if not plan_it), default=0)
@@ -3484,7 +3546,7 @@ class Browser:
             return
         _label, path, plan_it = rows[max(0, min(self.cursor, len(rows) - 1))]
         if path.is_file():
-            self.note = "That is a file. Highlight a folder to organize it."
+            self.note = "That is a file. Highlight a folder to sort it."
         elif not path.is_dir() or path.is_symlink():
             self.note = f"{path.name} is no longer there."
         elif plan_it or not self.trail:  # a drive, or Documents: what is inside it
@@ -3528,8 +3590,8 @@ class Browser:
     def ergo_ready(self, again: bool = False) -> bool:
         """Turned on for this Mac, with a key. Asks for what is missing."""
         if not ergo_allowed():
-            if not self.yes_no("Sort folders with AI on this Mac?", (
-                    "Drive Tunnel can ask Amazon's Ergo to suggest a clear layout. Ergo gets file and folder names, "
+            if not self.yes_no("Sort folders with Drive Tunnel AI on this Mac?", (
+                    "Drive Tunnel AI (powered by Amazon) suggests a clear layout. It gets file and folder names, "
                     "and nothing that is inside your files. Names that look private stay on this Mac, but some may be "
                     "missed, so you can check the list each time.", "",
                     "Amazon says it doesn't keep the names or train on them.", "",
@@ -3543,7 +3605,7 @@ class Browser:
                 return True
         except tidy.KeyTrouble:
             pass
-        what = "unlock code" if sealed.bundle() else "Ergo key"
+        what = "unlock code" if sealed.bundle() else "Drive Tunnel AI key"
         if not self.yes_no(f"Have you copied your {what}?", (
                 f"Sorting with AI needs your {what}.", "",
                 f"Copy the {what.split()[-1]} from the person who looks after Drive Tunnel, then come back here and press Y.",
@@ -3564,17 +3626,21 @@ class Browser:
         return True
 
     def may_send(self, result: dict) -> bool:
-        """Y sends the list, L shows it first."""
+        """Y sends the list. Ten names or fewer are shown here. L opens a longer list, where Y and N still answer."""
         lines, private = len(result["rest"]), sum(len(item["names"]) for item in result["items"] if item["private"])
+        shown = result["text"].splitlines()
+        inline = shown if lines <= 10 else []
         while True:
-            answer, event = self.choose(f"Send {plural(lines, 'name')} to Amazon's Ergo?", (
-                "Only names go, not your files. Similar names are sent as one.",
+            answer, event = self.choose(f"Send {plural(lines, 'name')} to Drive Tunnel AI?", (
+                "Only file and folder names are sent, never their contents. Similar names are sent as one.",
                 *([f"{plural(private, 'name')} that look private stay on this Mac."] if private else []),
-                "Press L to read the list first."), whole=True)
+                *(["", *inline] if inline else ["Press L to read the list. Y and N work on that list too."])), whole=True)
             if answer:
                 return answer == "y"
             if event[1] in ("l", "L"):
-                self.read_list(result["text"].splitlines())
+                listed = self.read_list(shown)
+                if listed in ("y", "n"):
+                    return listed == "y"
             elif event[1] in ("q", "Q", "QUIT"):
                 return False
 
@@ -3586,12 +3652,16 @@ class Browser:
             if columns_ != fitted:  # a long list takes a moment, so only when the window changes
                 rows, fitted = [row for line in text for row in whole_line(printable(line), columns_ - 1)], columns_
             top = max(0, min(top, len(rows) - page))
-            screen(["\033[1mThis is everything that would be sent\033[0m", "",
+            screen([*self.header_lines(), "",
+                    "\033[1mThis is everything that would be sent\033[0m", "",
                     *rows[top:top + page], "",
-                    *legend([("\u2191\u2193", "scroll"), ("Space", "next page"), ("Esc", "back")], columns_ - 1)])
+                    ANSWERS, "",
+                    *legend([("\u2191\u2193", "scroll"), ("Space", "next page"), ("Y", "send"), ("N", "don't send"), ("Esc", "back")], columns_ - 1)])
             kind, value = self.keyboard.next_action()
-            if value in ("ESC", "LEFT", "QUIT", "q", "Q", "\n", "\r"):
-                return
+            if value in ("y", "Y"):
+                return "y"
+            if value in ("n", "N", "ESC", "LEFT", "QUIT", "q", "Q"):
+                return "n" if value in ("n", "N") else ""
             top += {"UP": -1, "DOWN": 1, " ": page}.get(value, 0) if kind == "key" else 0
 
     def highlighted_folder(self) -> Path | None:
@@ -3604,6 +3674,26 @@ class Browser:
             self.note = "Highlight a folder first."
             return None
         return path.resolve()
+
+    def sort_unified(self) -> None:
+        """S: naming rules first, when a rules file is here, then Drive Tunnel AI for what is left."""
+        try:
+            rules = load_organize_rules()
+        except SystemExit as exc:
+            self.note = str(exc)
+            return
+        self.organize_highlighted()
+        if self.plan is None and self.note:
+            return
+        if not rules:
+            if self.disk:
+                self.sort_with_ai()
+            return
+        changes = (self.plan or {}).get("changes") or []
+        if changes:
+            return
+        self.disk, self.plan, self.only = None, None, ()
+        self.sort_with_ai()
 
     def sort_with_ai(self) -> None:
         """A on the folder list: a clearer layout for what is inside this folder. Nothing moves yet."""
@@ -3626,10 +3716,10 @@ class Browser:
                     self.note = self.note or "Nothing was sent."
                     return
             total = len(result["rest"])
-            finished = self.wait_for("Ergo is thinking\u2026 This can take a minute.", lambda tell: tidy.finish(
+            finished = self.wait_for("Drive Tunnel AI is thinking\u2026 This can take a minute.", lambda tell: tidy.finish(
                 result, send=send, tell=lambda done, _all: tell(
-                    f"Ergo is thinking\u2026 {done} of {total} names sorted." if done
-                    else "Ergo is thinking\u2026 This can take a minute.")))
+                    f"Drive Tunnel AI is thinking\u2026 {done} of {total} names sorted." if done
+                    else "Drive Tunnel AI is thinking\u2026 This can take a minute.")))
             if finished is None:
                 self.note = "Stopped. Nothing was moved."
                 return
@@ -3640,9 +3730,9 @@ class Browser:
                 return
             try:
                 if self.ergo_ready(again=True):
-                    self.note = Toned("The key is saved. Press A again.", "green")
+                    self.note = Toned("The key is saved. Press S again.", "green")
             except tidy.Trouble as again:
-                self.note = f"{again} Copy it again, then press A."
+                self.note = f"{again} Copy it again, then press S."
             return
         except tidy.Trouble as trouble:
             self.note = str(trouble)
@@ -3664,7 +3754,7 @@ class Browser:
         if now["done"]:
             lines.append(paint(clip(f"Done. Moved {plural(now['done'], 'item')} in {name}. Press Z to put them back.", width), "green"))
         elif moves:
-            lines.append(clip(f"A clearer layout for {name}. Nothing has moved yet.", width))
+            lines.append(clip(f"A clearer layout for {name}.", width))
         else:
             lines.append(clip(f"{name} is fine as it is. Nothing needs to move.", width))
         lines.append(f"\033[1m{'BEFORE' if self.sorted_before else 'AFTER'}\033[0m")
@@ -3675,26 +3765,29 @@ class Browser:
         if seen["notes"]:
             body += ["", "\033[1mNotes\033[0m"]
             body += [paint(row, "gray") for line in seen["notes"] for row in wrap(f"  {printable(line)}", width)]
-        body += ["", paint(f"Cost of asking Ergo: {seen['cost']}.", "gray")]
         below, answers = [""], 0
         if self.note:
             below += painted(self.note, width)
         if moves and not now["done"]:  # after everything there is to read
-            if tidy.edit_projects(now["result"]):
+            if now["result"].get("shortcuts"):
+                below.append(paint("Old folder links will keep working.", "green"))
+            elif tidy.edit_projects(now["result"]):
                 below += [paint(row, "yellow") for row in wrap(
-                    "There are edit projects here. If footage they use moves, they may ask you to find it again.", width)]
+                    "There are edit projects here. Files that move into a new folder can make an old link miss them.", width)]
+            below.append(paint("Nothing has moved yet.", "yellow"))
             below += [f"\033[1m{row}\033[0m" for row in wrap(f"Sort it this way? {plural(moves, 'item')} will move. You can put them back.", width)]
             answers = len(below)
             below += [ANSWERS, ""]
-        actions = [("U", "upload"), ("Z", "put them back")] if now["done"] else [] if moves else [("U", "upload")]
-        below += legend([*actions, ("\u2191\u2193", "scroll"), ("Space", "next page"),
-                         ("B", "after" if self.sorted_before else "before"), ("Esc", "back"), ("Q", "quit")], width)
+        actions = [("U", "upload"), ("Z", "put back")] if now["done"] else [] if moves else [("U", "upload")]
+        below += legend([*actions, ("\u2191\u2193", "scroll"), ("B", "before" if not self.sorted_before else "after"),
+                         ("Esc", "back"), ("Q", "quit")], width)
         if answers and height - len(lines) - len(below) < 3:
             below = below[:answers + 1]  # the answers matter more than the list of keys
         fits = height - len(lines) - len(below) >= 3
         if answers and not fits:
-            below, answers, now["shown"] = wrap("Make this window taller to see the layout first.", width), 0, False
-            body = []
+            # N stays on screen. Y does not sort until the layout itself has been shown.
+            below = [*wrap("Make this window taller to see the layout first.", width), ANSWERS]
+            answers, now["shown"], body = len(below) - 1, False, []
         self.sorted_page = page = max(3, height - len(lines) - len(below))
         self.sorted_top = max(0, min(self.sorted_top, len(body) - page))
         seen_rows = body[self.sorted_top:self.sorted_top + page]
@@ -3844,7 +3937,7 @@ class Browser:
             self.only = (only.name, organize.identity(only)) if only else ()
             if not only:  # open it, so the keys act on the folder that was dropped in
                 self.trail, self.cursor = self.trail if self.trail[-1:] == [path] else [path], 0
-            self.note = Toned("Add your naming steps file first. Then choose the folder again.", "yellow")
+            self.note = ""
             return
         if not keep_note:
             self.result = []
@@ -3877,10 +3970,10 @@ class Browser:
             self.note = str(exc)[:180]
             return
         if not rules.get("events"):
-            self.note = Toned("That isn't a naming steps file: it has no list of events.", "red")
+            self.note = Toned("That isn't a naming rules file: it has no list of events.", "red")
             return
         save_organize_rules(rules)
-        self.note = Toned("\u2713 Naming steps added", "green")
+        self.note = Toned("\u2713 Naming rules added", "green")
         if self.disk:
             self.use_disk(self.disk, only=Path(self.disk) / self.only[0] if self.only else None)
 
@@ -3896,7 +3989,7 @@ class Browser:
                 # A drag arrives as a real path. Anything else must not stick and block quit.
                 if not self.typed.lstrip().startswith(("/", "~", "'", '"')):
                     self.typed = ""
-                    self.note = "Drag in a folder, or your naming steps file."
+                    self.note = "Drag in a folder, or your naming rules file."
             return True
         self.typed = ""
         texts = [path for path in paths if path.is_file() and path.suffix.lower() in {".txt", ".json"}]
@@ -3907,7 +4000,7 @@ class Browser:
             self.sorted = {}
             self.use_disk(folders[0])
         elif not texts:
-            self.note = "Drag in a folder, or your naming steps file."
+            self.note = "Drag in a folder, or your naming rules file."
         return True
 
     def ask_to_share(self) -> None:
@@ -3917,7 +4010,7 @@ class Browser:
             "own Google Drive.", "",
             "The file has your file and folder names, sizes, upload results, daily total and this Mac's name. "
             "Drive Tunnel won't share it with anyone.", "",
-            "You'll need to turn this on for each Mac. To change it later, press S on the UPLOADS tab."), True)
+            "You'll need to turn this on for each Mac. To change it later, type /account."), True)
         answer = ""
         while not answer:
             answer, event = self.choose(*question)
@@ -3928,7 +4021,7 @@ class Browser:
         set_sharing(yes)
         self.uploads.shared.started = time.monotonic()  # the wait for the others' counts starts now
         self.uploads.shared.wake.set()
-        self.note = (Toned("\u2713 On for this Mac. On your other Macs, press S then L on the UPLOADS tab.", "green") if yes else
+        self.note = (Toned("\u2713 On for this Mac. On your other Macs, type /account.", "green") if yes else
                      Toned("OK, your uploads list stays on this Mac only.", "gray"))
 
     def stop_sharing(self) -> None:
@@ -3957,9 +4050,11 @@ class Browser:
         width = max(20, min(80, shutil.get_terminal_size().columns) - 1)
         told = [row for text in more for row in (wrap(printable(text), width) or [""])]
         lines, answers = question(printable(title), told, width)
+        lines, answers = self.with_header(lines, answers)
         fits = not whole or all(row in lines for row in told)
         if not fits:
-            lines, answers = question(printable(title), wrap("Make this window larger to read about this first.", width), width)
+            lines, answers = self.with_header(*question(
+                printable(title), wrap("Make this window larger to read about this first.", width), width))
         screen(lines)
         self.keyboard.discard_keys()
         asked = time.monotonic()
@@ -3975,7 +4070,7 @@ class Browser:
             return ("y" if fits and self.keyboard.idle(0.1) else ""), event
         return "n", event
 
-    def organize_apply(self) -> None:
+    def organize_apply(self, confirmed: bool = False) -> None:
         if not self.disk or not self.plan:
             self.note = "Drop a drive first."
             return
@@ -3983,7 +4078,7 @@ class Browser:
         if not ready:
             self.note = "Nothing is ready to rename."
             return
-        if not self.yes_no(f"{organize.counted(ready, 'Rename', 'move').capitalize()} in {self.organizing_what()}? No files are deleted."):
+        if not confirmed and not self.yes_no(f"{organize.counted(ready, 'Rename', 'move').capitalize()} in {self.organizing_what()}? No files are deleted."):
             self.note = "Cancelled. Nothing was changed."
             return
         touched = [Path(self.disk)]
@@ -4004,7 +4099,7 @@ class Browser:
             self.release_uploads()
         self.result = [f"Done. {organize.counted(done, 'Renamed', 'moved').capitalize()} in {name}.",
                        *(f"{entry['old']}  ->  {entry.get('to') or entry['new']}" for entry in reversed(done))]
-        self.note = "Old project links still work. To upload, open UPLOADS and drag a folder in."
+        self.note = "Old folder links will keep working. Press U to upload."
         self.use_disk(self.disk, keep_note=True)
 
     def organize_undo(self) -> None:
@@ -4103,7 +4198,7 @@ class Browser:
         first = (f"Done. Compressed {plural(done, what)}." if done == len(ready)
                  else f"Compressed {done} of {plural(len(ready), what)}.")
         self.result = [first, *lines, *skipped]
-        self.note = "Nothing was deleted. To upload a zip, open UPLOADS and drag it in." if done else ""
+        self.note = "Nothing was deleted. Press U to upload." if done else ""
 
     def zip_one(self, folder: Path, which: str) -> str:
         """Zip in the background while showing how far it is. Esc, twice, stops it."""
@@ -4210,9 +4305,12 @@ class Browser:
         if self.setup:
             head = head + [*(painted(self.note, width - 1) if self.note else [""]), "",
                            "\033[1mStep 3 of 3: Choose your upload folder\033[0m",
-                           *wrap("Where in Google Drive should your files go? You can change this any time.", min(79, width - 1)), ""]
-            below = ["", *legend([("\u2191\u2193", "move"), ("Enter", "open"), ("\u2190", "back"),
-                                  *([("U", f"upload to {named(self.stack[-1]['name'])}")] if self.stack else []), ("Q", "quit")], width)]
+                           *wrap("Where in Google Drive should your files go? You can change this any time.", min(79, width - 1)),
+                           paint("Team projects usually belong in a Shared drive.", "gray")]
+            use = [("Space", "use this folder"), ("Enter", "use this folder")] if self.stack else [("Enter", "open")]
+            back = [("\u2190", "back")] if self.stack else []
+            chosen = ["", "\033[4mUse this folder\033[24m"] if self.stack else []
+            below = [*chosen, "", *legend([("\u2191\u2193", "move"), *use, ("\u2192", "open"), *back, ("Q", "quit")], width)]
             self.draw_drive_rows(head, rows, below, {}, width, height)
             return
         below = ["", paint_counts(uploads.summary()[:width])]
@@ -4233,38 +4331,58 @@ class Browser:
         below.append("")
         if self.note:
             below += painted(self.note, width - 1)
-        keys = [("\u2191\u2193", "move"), ("\u2192/Enter", "open"), ("\u2190/Esc", "back"), ("/", "search")]
+        keys = [("Enter", "open"), ("U", "upload here")]
         if self.sending:
-            below += [f"\033[1m{row}\033[0m" for row in wrap(f"Where should {printable(self.sending.name)} go?", width - 1)]
-            below += wrap("Open the folder you want, then press U." if self.stack else "Open a drive first.", width - 1)
-            here = [("U", f"upload to {named(self.stack[-1]['name'])}")] if self.stack else []
-            below += legend([*here, *keys, ("Tab", "cancel"), ("Q", "quit")], width)
+            name = printable(self.sending.name)
+            head = head + ["", f"\033[1mWhere should {name} go?\033[0m",
+                           paint(f"Uploading into: {self.location()}", "blue")]
+            here = [("U", "upload here"), ("N", "new folder")] if self.stack else [("U", "upload here")]
+            below += legend([*here, ("Enter", "open"), ("Esc", "cancel"), ("Tab", "switch"), ("Q", "quit")], width)
             self.draw_drive_rows(head, rows, below, asking_rows, width, height)
             return
         if self.stack:
             here = named(self.stack[-1]["name"])
             below.append(f"\033[1mDrag files in to upload them to {here}, or press U.\033[0m")
-            keys.append(("U", f"upload to {here}"))
+            keys.append(("N", "new folder"))
         else:
             below.append("Open a drive, then drag your files in.")
-        below += legend(keys + [("Tab", "uploads & account"), ("Q", "quit")], width)
+        below += legend(keys + [("/", "search"), ("Q", "quit")], width)
         self.draw_drive_rows(head, rows, below, asking_rows, width, height)
 
     def draw_drive_rows(self, head: list, rows: list, below: list, asking_rows: dict, width: int, height: int) -> None:
+        self.drive_rows = rows
         window = max(3, height - len(below) - len(head) - 2)
         start = max(0, min(self.index - window // 2, len(rows) - window))
         lines = head + [f"\033[1;36m{self.location()}\033[0m"]
-        lines.append(f"Search: {self.search}" if self.searching else "")
+        if self.bar:
+            lines.append(f"{self.bar}_")
+        elif self.new_folder is not None:
+            lines.append(f"New folder: {self.new_folder}_")
+        else:
+            lines.append(f"Search: {self.search}" if self.searching else "")
+        if not self.stack and not self.search and not self.setup:
+            lines.append(paint("Team projects usually belong in a Shared drive.", "gray"))
+        shared_started = False
         for number, item in enumerate(rows[start : start + window], start=start):
             folder = item.get("mimeType") == FOLDER_MIME
             label = item["name"] + ("/" if folder else "")
             if not folder and item.get("size"):
                 label += f"  ({human(int(item['size']))})"
-            label = label[: width - 4]
+            badge = ""
+            if not self.stack and item.get("id") == MY_DRIVE["id"]:
+                badge = paint("  Personal", "teal")
+            elif not self.stack:
+                if not shared_started:
+                    lines.append(paint("Shared drives", "gray"))
+                    shared_started = True
+                badge = paint("  Team", "blue")
+            label = clip(label, max(1, width - 4 - (10 if badge else 0)))
+            shown = f"{label}{badge}"
+            self.clicks[len(lines) + 1] = ("drive", number)
             if number == self.index:
-                lines.append(f" \033[7m {label} \033[0m")
+                lines.append(f" \033[7m {shown} \033[0m")
             else:
-                lines.append(f"  {label}" if folder else f"  \033[2m{label}\033[0m")
+                lines.append(f"  {shown}" if folder else f"  \033[2m{shown}\033[0m")
         if not rows:
             lines.append(paint("  (no matches)" if self.search else "  (this folder is empty)", "gray"))
         for offset, item in asking_rows.items():
@@ -4275,12 +4393,16 @@ class Browser:
         """Keys that act on the queue, on the upload screen."""
         uploads = self.uploads
         with uploads.lock:
-            listed = uploads.listed()
+            all_items = uploads.listed()
+            listed = self.upload_items(all_items)
             there = self.find_drawn(listed)
             item = listed[self.chosen] if there and self.chosen < len(listed) else None
+            filtered_out = not there and bool(self.search) and bool(self.drawn) and any(
+                (one["id"], one.get("computer")) == self.drawn[1:] for one in all_items
+            )
         asked, self.remove_asked = self.remove_asked, None
         value = value.lower() if len(value) == 1 else value  # Shift or Caps Lock changes nothing
-        if value not in ("c", "o", "p", "s"):  # these are not about the selected item
+        if value != "o":  # adding files is not about the selected item
             self.following = False
         if value == "UP":
             self.chosen = max(0, self.chosen - 1)
@@ -4288,38 +4410,47 @@ class Browser:
             self.chosen += 1
         elif not self.keyboard.idle(0.05):
             return  # part of pasted text, not a key press
-        elif not there and value in ACTS_ON_ONE:
+        elif not there and not filtered_out and value in ACTS_ON_ONE:
             self.note = Toned("That upload was just cleared on another computer. Nothing was changed.", "yellow")
         elif item and "computer" in item and value in ACTS_ON_ONE:
             self.note = Toned(
-                "This one is finished. Press C to clear finished uploads." if item["status"] == "done"
+                "This one is finished. Type /clear to clear finished uploads." if item["status"] == "done"
                 else f"This upload is on {item['computer']}. Open Drive Tunnel there to change it.", "yellow")
-        elif value == " " and item:
-            uploads.toggle(item)
-        elif value in ("MOVE_UP", "u") and item:
-            self.chosen = uploads.move(item, -1)
-        elif value in ("MOVE_DOWN", "d") and item:
-            self.chosen = uploads.move(item, 1)
-        elif value == "p":
-            uploads.toggle_all()
-        elif value == "r" and item:
-            if item["status"] == "failed" and item.get("ask"):
-                self.ask(item)
-            else:
-                uploads.retry(item)
-        elif value in ("x", "\x7f", "\b", "DELETE") and item:
-            if item is uploads.current and asked != item["id"]:
-                self.remove_asked = item["id"]
-                self.note = Toned("This is still uploading. Press X again to stop and remove it.", "yellow")
-            else:
-                uploads.remove(item)
-        elif value == "c":
-            self.following = True
-            uploads.clear_done()
+        elif value == " ":
+            if item:
+                uploads.toggle(item)
+        elif value in ("\n", "\r"):
+            if item:
+                if needs_choice(item):
+                    self.ask(item)
+                elif item["status"] == "failed":
+                    self.failed_actions(item)
+        elif value in ("MOVE_UP", "["):
+            if item:
+                self.chosen = uploads.move(item, -1)
+        elif value in ("MOVE_DOWN", "]"):
+            if item:
+                self.chosen = uploads.move(item, 1)
+        elif value == "r":
+            if item:
+                if needs_choice(item):
+                    self.ask(item)
+                elif item["status"] == "failed":
+                    self.failed_actions(item)
+                else:
+                    uploads.retry(item)
+        elif value in ("x", "\x7f", "\b", "DELETE"):
+            if item:
+                if item is uploads.current and asked != item["id"]:
+                    self.remove_asked = item["id"]
+                    self.note = Toned("This is still uploading. Press X again to stop and remove it.", "yellow")
+                else:
+                    uploads.remove(item)
         elif value == "o":
             self.pick()
-        elif value == "s":
-            self.account_menu()
+        elif len(value) == 1 and value.isprintable():
+            self.bar = value
+            self.search = value
 
     def pick(self) -> None:
         if not self.stack:
@@ -4333,6 +4464,26 @@ class Browser:
         self.keyboard.discard_keys()
         if paths and self.confirm(paths):
             self.enqueue(paths)
+
+    def failed_actions(self, item: dict) -> None:
+        """Enter on a failed upload: retry it, or copy the error, without learning a terminal shortcut."""
+        detail = printable(item.get("detail") or "The upload failed.")
+        width = max(20, shutil.get_terminal_size().columns - 1)
+        lines = [*self.header_lines(), "", *wrap(detail, width), "",
+                 "\033[4m1  Retry\033[24m", "\033[4m2  Copy error\033[24m", "", "Esc  back"]
+        options = {}
+        for index, row in enumerate(lines, start=1):
+            if row.startswith("\033[4m1"):
+                options[index] = "1"
+            elif row.startswith("\033[4m2"):
+                options[index] = "2"
+        kind, value, _clicked = self.answer(
+            lines, lambda column, row: options.get(row, "") if column < 24 else "")
+        if value == "1":
+            self.uploads.retry(item)
+        elif value == "2":
+            subprocess.run(["pbcopy"], input=item.get("detail") or "", text=True)
+            self.note = Toned("Error copied. Your files were not changed.", "green")
 
     def ask(self, item: dict) -> None:
         """A name is taken in Drive. Nothing there changes unless the person says so."""
@@ -4429,6 +4580,142 @@ class Browser:
             if value in ("n", "N", "ESC"):
                 return False
 
+    def change_unlock_code(self) -> None:
+        """Option 4. The code is not shown, and a wrong one changes nothing."""
+        if not sealed.bundle():
+            self.note = Toned(f"This copy has no locked installer. Ask {contact()} for the one with your unlock code.", "yellow")
+            return
+        code = ""
+        while True:
+            screen([*self.header_lines(), "", "Enter or change unlock code",
+                    "Type or paste it, then press Enter. Esc cancels.", "", "•" * min(len(code), 16)])
+            kind, value = self.keyboard.next_action()
+            if kind == "key" and value in ("ESC", "QUIT"):
+                return
+            if kind in ("drop", "piece"):
+                code += "".join(char for char in value if char.isprintable())
+                if "\n" not in value and "\r" not in value:
+                    continue
+                kind, value = "key", "\n"
+            if value in ("\n", "\r") and kind == "key":
+                problem = unlock(code)
+                self.note = Toned(problem, "red") if problem else Toned("This Mac is unlocked.", "green")
+                return
+            if kind == "key" and value in ("\x7f", "\b") and code:
+                code = code[:-1]
+            elif kind == "key" and len(value) == 1 and value.isprintable():
+                code += value
+
+    def run_command(self, name: str) -> None:
+        """A / command. These are the actions that used to hide behind a letter."""
+        if name == "/account":
+            self.account_menu()
+        elif name == "/clear":
+            self.following = True
+            self.uploads.clear_done()
+            self.note = Toned("Finished uploads were cleared from this list. Your files were not deleted.", "green")
+        elif name == "/pause-all":
+            if not self.uploads.paused:
+                self.uploads.toggle_all()
+        elif name == "/resume-all":
+            if self.uploads.paused:
+                self.uploads.toggle_all()
+        elif name == "/rules":
+            path = rules_path()
+            self.note = (f"Naming rules: {path}" if path.exists()
+                         else "No naming rules file yet. Drag one onto ORGANIZE.")
+        elif name == "/undo":
+            root = self.sorted["root"] if self.sorted else self.highlighted_folder() if self.organizing else None
+            if root and arrange.find(root)[1]:
+                self.sorted_undo(root)
+            elif self.disk:
+                self.organize_undo()
+            else:
+                self.note = "There is nothing to put back."
+        elif name == "/help":
+            self.show_help()
+
+    def bar_key(self, value: str) -> bool:
+        if value in ("ESC", "QUIT"):
+            self.bar = self.search = ""
+            self.searching = False
+            return value != "QUIT"
+        if value in ("\n", "\r"):
+            names = [name for name, _what in COMMANDS if name.startswith(self.bar)]
+            if self.bar in dict(COMMANDS) or len(names) == 1:
+                chosen = self.bar if self.bar in dict(COMMANDS) else names[0]
+                self.bar = ""
+                self.searching = False
+                self.run_command(chosen)
+            elif not names:
+                self.search, self.bar, self.searching = self.bar_query(), "", False
+            return not self.signed_out
+        if value in ("\x7f", "\b"):
+            self.bar = self.bar[:-1]
+            self.search = self.bar_query()
+            if not self.bar:
+                self.searching = False
+            return True
+        if len(value) == 1 and value.isprintable():
+            self.bar += value
+            self.search = self.bar_query()
+        return True
+
+    def bar_query(self) -> str:
+        """What the list is filtered by. A command being typed filters nothing."""
+        if not self.bar.startswith("/"):
+            return self.bar
+        if self.bar == "/" or any(name.startswith(self.bar) for name, _what in COMMANDS):
+            return ""
+        return self.bar[1:]
+
+    def folder_name_key(self, value: str) -> bool:
+        if value in ("ESC", "QUIT"):
+            self.new_folder = None
+            return value != "QUIT"
+        if value in ("\n", "\r"):
+            self.make_named_folder()
+            return True
+        if value in ("\x7f", "\b"):
+            self.new_folder = self.new_folder[:-1]
+            return True
+        if len(value) == 1 and value.isprintable():
+            self.new_folder += value
+        return True
+
+    def show_help(self) -> None:
+        lines = [*self.header_lines(), "", "Keys stay the same on every tab.", "",
+                 "ORGANIZE   S sort   U upload   C compress   O Finder   Z put back   B before",
+                 "GOOGLE DRIVE   Enter open   U upload here   N new folder",
+                 "UPLOADS   Space pause   Enter fix or retry   X remove from list   [ ] reorder",
+                 "Everywhere   Tab next tab   Esc back   / search or a command   Q quit", "",
+                 "Commands: " + "  ".join(name for name, _what in COMMANDS), "", "Esc back"]
+        screen(lines)
+        self.keyboard.next_action()
+
+    def make_named_folder(self) -> None:
+        name = (self.new_folder or "").strip()
+        self.new_folder = None
+        if not name or not self.stack or not self.auth:
+            self.note = "Open a drive first." if not self.stack else "Type a folder name first."
+            return
+        try:
+            create_folder(self.auth, self.stack[-1]["id"], name)
+        except SystemExit as exc:
+            self.note = str(exc)
+            return
+        self.cache.pop(self.stack[-1]["id"], None)
+        self.note = Toned(f"Created folder {name}.", "green")
+
+    def open_drive_row(self, number: int, rows: list) -> None:
+        if not rows or not (0 <= number < len(rows)):
+            return
+        item = rows[number]
+        if item.get("mimeType") != FOLDER_MIME:
+            return
+        self.stack.append({"id": item["id"], "name": item["name"]})
+        self.index, self.search, self.searching, self.bar = 0, "", False, ""
+
     def account_menu(self) -> None:
         """Switch to another account, or sign out. Anything but s or o changes nothing."""
         uploads = self.uploads
@@ -4444,27 +4731,37 @@ class Browser:
         uploads = self.uploads
         with uploads.lock:
             if uploads.current:
-                self.note = Toned("Pause your uploads first: press P, then S.", "yellow")
+                self.note = Toned("Pause your uploads first: type /pause-all.", "yellow")
                 return
             uploads.frozen = True
             unfinished = sum(item["status"] != "done" for item in uploads.items)
         try:
-            screen(
-                [f"\033[1mSigned in as {self.account}\033[0m", "",
-                 "S  switch accounts", "O  sign out and quit",
-                 f"L  {'stop using' if sharing() else 'use'} one uploads list on all your Macs",
-                 "N  stay signed in", "",
-                 *painted(Toned(
-                     leaving_warning(unfinished, bool(sharing())), "yellow"),
-                     shutil.get_terminal_size().columns - 1,
-                 )]
-            )
+            lines = [*self.header_lines(), "",
+                     f"Account · {self.account}", "",
+                     *painted(Toned(leaving_warning(unfinished, bool(sharing())), "yellow"),
+                              shutil.get_terminal_size().columns - 1),
+                     "",
+                     "\033[4m1  Switch Google account\033[24m",
+                     "\033[4m2  Sign out\033[24m",
+                     f"\033[4m3  One list on all your Macs\033[24m  {'on' if sharing() else 'off'}",
+                     "If you use Drive Tunnel on more than one Mac, you can see the same uploads list on all of them.",
+                     "\033[4m4  Enter or change unlock code\033[24m",
+                     "", "Esc  back"]
+            options = {index + 1: str(number) for number, index in enumerate(
+                (n for n, row in enumerate(lines) if row.startswith("\033[4m")), start=1)}
+            screen(lines)
             self.keyboard.discard_keys()
             kind, value = self.keyboard.next_action()
             value = value.lower() if len(value) == 1 else value
-            if kind != "key" or value not in ("s", "o", "l") or not self.keyboard.idle(0.1):
+            if kind == "click":
+                _column, row = (int(part) for part in value.split(";"))
+                value = options.get(row, "")
+            if kind not in ("key", "click") or value not in ("1", "2", "3", "4") or not self.keyboard.idle(0.1):
                 return
-            if value == "l":
+            if value == "4":
+                self.change_unlock_code()
+                return
+            if value == "3":
                 if sharing():
                     self.stop_sharing()
                 else:
@@ -4472,8 +4769,8 @@ class Browser:
                 uploads.shared.forget(fresh=uploads.shared.fresh)
                 uploads.shared.wake.set()
                 return
-            if value == "o":
-                screen([paint("Signing out...", "blue")])
+            if value == "2":
+                screen([*self.header_lines(), "", paint("Signing out...", "blue")])
                 uploads.shared.sync(leaving=True)
                 try:
                     self.leftover = sign_out()
@@ -4482,12 +4779,16 @@ class Browser:
                         uploads.auth, self.auth, self.signed_out = None, None, True
                         uploads.clear()
                 return
-            self.switch_account()
+            if value == "1":
+                self.switch_account()
         finally:
             uploads.frozen = False
             uploads.wake.set()
 
     def switch_account(self) -> None:
+        if not self.auth:
+            self.note = Toned("You're not signed in. Open GOOGLE DRIVE to sign in.", "yellow")
+            return
         screen([WAITING[0], "", paint(WAITING[1], "gray")])
         self.keyboard.discard_keys()
         try:
@@ -4498,7 +4799,7 @@ class Browser:
                 return
             email = account_of(token)
         except SystemExit as exc:
-            self.note = Toned(f"{exc} You're still signed in as {self.account}.", "red")
+            self.note = Toned(f"{exc} You're still signed in.", "red")
             return
         if email != self.account:
             self.uploads.shared.sync(leaving=True)
@@ -4506,7 +4807,7 @@ class Browser:
             keep_sign_in(token, email)
             self.auth.client, self.auth.token = client, token  # the queue uses the same sign-in
             if email == self.account:
-                self.note = Toned(f"You're still signed in as {email}. Nothing changed.", "green")
+                self.note = Toned("You're still signed in. Nothing changed.", "green")
                 return
             self.uploads.clear()
         self.account, self.stack, self.cache = email, [], {}
@@ -4515,7 +4816,7 @@ class Browser:
         self.chosen, self.clicks, self.remove_asked = 0, {}, None
         self.keyboard.discard_keys()
         self.keyboard.pending = []  # a file dropped while switching must be dropped again
-        self.note = Toned(f"Signed in as {email}. Open a drive to get started.", "green")
+        self.note = Toned("Signed in. Open a drive to get started.", "green")
 
     def confirm(self, paths: list) -> bool:
         """Show what will be sent, then ask. More drops add to the list."""
@@ -4544,8 +4845,10 @@ class Browser:
             if told and len(lines) + 1 + len(told) <= window.lines - 5:
                 lines += ["", *told]
             if not fits:
-                lines = wrap("Make this window taller to see what will be sent.", width)
-            shown, answers = question("Upload these?", lines, width)
+                lines = ["Make this window taller.", f"\033[1mUpload these?\033[0m", ANSWERS]
+                shown, answers = self.with_header(lines, len(lines))
+            else:
+                shown, answers = self.with_header(*question("Upload these?", lines, width))
             screen(shown)
             self.keyboard.discard_keys()
             asked = time.monotonic()
@@ -4582,8 +4885,17 @@ class Browser:
         self.note = (Toned(f"Added {added} to your uploads. You can keep adding more.", "green") if added
                      else Toned("Already in your uploads.", "gray"))
 
+    def twice(self, key: tuple) -> bool:
+        """True when this is the second click on the same thing, soon enough to count as a double click."""
+        now = time.monotonic()
+        last, self.last_click = self.last_click, (now, key)
+        return bool(last) and last[1] == key and now - last[0] <= 0.5
+
     def click(self, value: str) -> None:
         column, row = (int(part) for part in value.split(";"))
+        if row == 1 and self.account_span and self.account_span[0] <= column <= self.account_span[1]:
+            self.account_menu()
+            return
         if row == 2:  # the tab bar
             self.tab_bar()
             for start, end, key in self.tab_spans:
@@ -4592,13 +4904,22 @@ class Browser:
                     return
             return
         action, item = self.clicks.get(row, ("", None))
+        if action == "drive":
+            self.index = item
+            if self.twice(("drive", item)) and getattr(self, "drive_rows", None):
+                self.open_drive_row(item, self.drive_rows)
+            return
         if action == "organize":
             if item[0] == "answer":
                 item = ({"y": "accept", "n": "decline"}.get(clicked(item[1], value), ""),)
+            elif item[0] == "place":
+                self.cursor = item[1]
+                if not self.twice(("place", item[1])):
+                    return
             self.organize_click(item)
             return
         with self.uploads.lock:
-            listed = self.uploads.listed()
+            listed = self.upload_items()
             if item not in listed:
                 return
             self.chosen, self.following = listed.index(item), False
@@ -4612,7 +4933,7 @@ class Browser:
         if kind == "click":
             self.note = ""
             self.click(value)
-            return True
+            return not self.signed_out
         # Typed quickly, "'s" arrives in one read like a dropped path. While searching it is one
         # only if a path follows the quote.
         if (kind == "piece" and self.searching and not self.ready and value[0] in "'\"~"
@@ -4642,16 +4963,20 @@ class Browser:
             return True
         self.note = ""
         # On Organize, q quits even after a folder search or a half-received drop.
-        if value == "QUIT" or (
+        if not self.bar and (self.new_folder is None or self.organizing) and (value == "QUIT" or (
             value in ("q", "Q") and (self.organizing or not self.typed)
             and (self.ready or self.organizing or not self.searching)
-        ):
+        )):
             if self.uploads.current and not self.quit_asked and value in ("q", "Q"):
                 self.quit_asked = True
                 self.note = Toned("Still uploading. Press Q again to quit. You can finish next time.", "yellow")
                 return True
             return False
         self.quit_asked = False
+        if self.bar:
+            return self.bar_key(value)
+        if self.new_folder is not None and not self.organizing:
+            return self.folder_name_key(value)
         if self.organizing:
             if self.typed and len(value) == 1 and value.isprintable():  # the rest of a dropped path
                 return self.organize_receive("piece", value)
@@ -4659,6 +4984,8 @@ class Browser:
                 self.show_tab("folders")
             elif self.sorted:
                 self.sorted_key(value)
+            elif value == "/" and not self.text_follows():
+                self.bar, self.search, self.searching = "/", "", True
             elif value in ("a", "A"):
                 self.sort_with_ai()
             elif value in ("u", "U"):
@@ -4677,9 +5004,9 @@ class Browser:
                 else:
                     self.organize_zip()
             elif value in ("s", "S") and self.plan is None:
-                self.organize_highlighted()
-            elif value in ("r", "R"):
-                self.organize_apply()
+                self.sort_unified()
+            elif value in ("y", "Y", "r", "R") and self.plan is not None:
+                self.organize_apply(confirmed=value in ("y", "Y"))
             elif value in ("z", "Z"):
                 root = self.sorted_last()
                 if root:
@@ -4696,6 +5023,9 @@ class Browser:
                 self.open_place()
             elif value in ("LEFT", "ESC"):
                 self.back()
+            elif (self.plan is None and not self.sorted and len(value) == 1
+                  and value.isprintable() and not value.isspace()):
+                self.bar, self.search = value, value
             return True
         if value == "\t":  # Folders, Uploads, Organize, and round again
             if self.sending:
@@ -4708,11 +5038,21 @@ class Browser:
         if self.ready:
             if value in ("ESC", "LEFT"):
                 self.ready = False
+            elif value == "/" and not self.text_follows():
+                self.bar, self.search, self.searching = "/", "", True
             elif value in ("/", "'", '"', "~", "f"):  # a path arriving key by key
                 return self.collect(value, rows)
             else:
                 self.queue_key(value)
             return not self.signed_out
+        if self.setup and self.stack and value in (" ", "\n", "\r"):
+            self.ready = True
+            self.use_this_folder()
+            self.welcome = True
+            return True
+        if value in ("n", "N") and not self.searching and self.stack and not self.setup:
+            self.new_folder = ""
+            return True
         if value in ("/", "'"):  # a drop brings the rest at once
             # While searching, an apostrophe is part of a name unless a path starts right after it.
             if self.text_follows("/" if value == "'" and self.searching else ""):
@@ -4723,7 +5063,7 @@ class Browser:
                     return True
             elif not self.searching:
                 if value == "/":
-                    self.searching = True
+                    self.bar, self.search, self.searching = "/", "", True
                 elif self.stack:
                     self.ready = True
                     return self.collect(value, rows)
@@ -4750,7 +5090,9 @@ class Browser:
                 self.stack.append({"id": item["id"], "name": item["name"]})
                 self.index, self.search, self.searching = 0, "", False
         elif value in ("LEFT", "ESC"):
-            if self.searching:
+            if self.sending and value == "ESC":
+                self.stop_sending()
+            elif self.searching:
                 self.search, self.index, self.searching = "", 0, False
             elif self.stack:
                 left = self.stack.pop()
@@ -4762,6 +5104,8 @@ class Browser:
             self.search, self.index = self.search[:-1], 0
         elif self.searching and len(value) == 1 and value.isprintable():
             self.search, self.index = self.search + value, 0
+        elif not self.bar and len(value) == 1 and value.isprintable() and not value.isspace():
+            self.bar, self.search = value, value
         return True
 
     def text_follows(self, first: str = "") -> bool:
@@ -5049,9 +5393,10 @@ def waiting_key(keyboard) -> str:
 def set_up() -> tuple:
     """Steps 1 and 2, from the first unfinished one: (sign-in, account, ""), or (None, ..., what skipping means)."""
     numbered = not load_config().get("destination")  # someone signing back in is not setting up
-    skipped = "Skipped for now. You can organize folders. To upload, open the FOLDERS tab and "
+    skipped = "Skipped for now. You can sort folders. To upload, open the GOOGLE DRIVE tab and "
     if "client_id" not in load_config() and not first_time():
-        return None, "not signed in", skipped + "add your connection file."
+        again = "enter your unlock code." if sealed.bundle() else "add your connection file."
+        return None, "not signed in", skipped + again
     account = sign_in_step(numbered)
     if not account:
         return None, "not signed in", skipped + "sign in."
@@ -5101,17 +5446,21 @@ def command_start(_args, ready: bool = False) -> None:
     global SINK
     uploads = Uploads(auth)
     browser = Browser(auth, account, Keyboard(fd), uploads)
-    browser.ready = ready and not organizing
-    browser.organizing = organizing
+    attention = False
+    if auth and load_config().get("destination"):
+        with uploads.lock:
+            attention = bool(uploads.paused or any(needs_choice(item) for item in uploads.items))
+    browser.ready = (ready and not organizing) or (attention and not organizing)
+    browser.organizing = organizing or (bool(auth) and not browser.ready and not organizing and bool(load_config().get("destination")))
     browser.uploads_open = not organizing
     if os.environ.get("DRIVE_TUNNEL_APP"):  # the installed app; a git copy is updated with git
         threading.Thread(target=lambda: setattr(browser, "update", newer_version()), daemon=True).start()
     if organizing:
         browser.note = Toned(skipped, "yellow")
     elif not load_config().get("destination"):
-        browser.setup, browser.note = True, Toned(f"\u2713 Signed in as {account}", "green")
+        browser.setup, browser.note = True, Toned("\u2713 Signed in.", "green")
     elif uploads.paused:
-        browser.note = Toned("Some uploads are paused. Press Tab, then P to resume all or Space for one.", "yellow")
+        browser.note = Toned("Some uploads are paused. Press Space for one, or type /resume-all.", "yellow")
     # own screen, bracketed paste, no cursor, clicks reported
     view_on, view_off = ("\033[?1049h\033[?2004h\033[?25l\033[?1000h\033[?1006h\033[?7l",
                          "\033[?7h\033[?1006l\033[?1000l\033[?25h\033[?2004l\033[?1049l")

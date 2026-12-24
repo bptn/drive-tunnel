@@ -225,6 +225,43 @@ class Sealed(unittest.TestCase):
                     self.assertTrue(browser.ergo_ready(again=True))
         self.assertEqual(browser.auth.client["client_secret"], "made-up-secret")
 
+    def test_change_unlock_code_accepts_q_and_paste_and_cancels_only_on_esc(self):
+        code = "QQQQQ-23456-789AB-CDEFG"
+        self.install(codes=[code])
+
+        def run_with(events):
+            browser = d.Browser.__new__(d.Browser)
+            browser.note = ""
+            browser.header_lines = lambda: ["DRIVE TUNNEL", "Tabs"]
+            remaining = list(events)
+            browser.keyboard = type("Keys", (), {"next_action": lambda self: remaining.pop(0)})()
+            with mock.patch.object(d, "screen"):
+                browser.change_unlock_code()
+            return browser
+
+        # Typing a code containing lowercase q and uppercase Q does not cancel and unlocks.
+        typed = [("key", ch) for ch in code[:5].lower() + code[5:]] + [("key", "\n")]
+        browser = run_with(typed)
+        self.assertEqual(browser.note, "This Mac is unlocked.")
+        self.assertEqual(d.load_config()["client_id"], "made-up-id")
+
+        # Pasting via bracketed paste ("drop") then pressing Enter unlocks.
+        d.CONFIG_PATH.unlink()
+        browser = run_with([("drop", code), ("key", "\n")])
+        self.assertEqual(browser.note, "This Mac is unlocked.")
+        self.assertEqual(d.load_config()["client_id"], "made-up-id")
+
+        # Pasting with a trailing newline unlocks immediately.
+        d.CONFIG_PATH.unlink()
+        browser = run_with([("drop", f"{code}\n")])
+        self.assertEqual(browser.note, "This Mac is unlocked.")
+        self.assertEqual(d.load_config()["client_id"], "made-up-id")
+
+        # Esc cancels without calling unlock.
+        with mock.patch.object(d, "unlock", side_effect=AssertionError("should not unlock")):
+            browser = run_with([("key", "q"), ("key", "Q"), ("key", "ESC")])
+        self.assertEqual(browser.note, "")
+
 
 if __name__ == "__main__":
     unittest.main()
