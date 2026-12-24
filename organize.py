@@ -13,7 +13,6 @@ import json
 import os
 import re
 import secrets
-import stat
 import sys
 import tempfile
 from collections import Counter
@@ -746,9 +745,14 @@ def settle_targets(changes: list) -> None:
 def identity(path: Path) -> list:
     """Which folder this is, so that another one with the same name is not mistaken for it."""
     info = os.stat(path, follow_symlinks=False)
-    # exFAT makes up a new number for an empty file now and then, so an empty one goes by its date alone.
-    number = info.st_ino if info.st_size or not stat.S_ISREG(info.st_mode) else 0
-    return [number, getattr(info, "st_birthtime", 0)]
+    return [info.st_ino, getattr(info, "st_birthtime", 0)]
+
+
+MADE_UP = 2 ** 63  # exFAT gives an empty file a number from here up, and a new one now and then
+
+
+def same_identity(now: list, known: list) -> bool:
+    return now == known or (len(known) == 2 and now[1] == known[1] and min(now[0], known[0]) >= MADE_UP)
 
 
 def digest(text: str) -> str:
@@ -929,7 +933,7 @@ def write_text_safely(path: Path, text: str) -> None:
 def is_folder(path: Path, known: list) -> bool:
     """True if this is the very folder the organizer renamed, not another with its name."""
     try:
-        return not path.is_symlink() and (path.is_dir() or path.is_file()) and identity(path) == known
+        return not path.is_symlink() and (path.is_dir() or path.is_file()) and same_identity(identity(path), known)
     except OSError:
         return False
 
@@ -1063,7 +1067,7 @@ def apply_plan(root: Path, plan: dict) -> list:
         raise SystemExit("No renames are ready. Nothing was changed.")
     preflight(root, renames)
     if plan.get("identity") != identity(root) or any(
-        item.get("identity") != identity(root / item["path"]) for item in renames
+        not same_identity(identity(root / item["path"]), item.get("identity") or []) for item in renames
     ):
         raise SystemExit("These are not the folders that were previewed. Make a new plan.")
     done = []

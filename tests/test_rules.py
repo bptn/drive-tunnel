@@ -1926,6 +1926,10 @@ class OrganizeScreen(Base):
         d.set_ergo = lambda yes: config.update(ergo=yes)
         d.screen = lambda lines: frames.append("\n".join(lines))
         waiting = list(events)
+        clean = mock.patch.dict(os.environ)  # a key set for the person running the tests must not count
+        clean.start()
+        self.addCleanup(clean.stop)
+        os.environ.pop("AWS_BEARER_TOKEN_BEDROCK", None)
         browser.keyboard = type("Keys", (), {
             "discard_keys": lambda self: None, "idle": lambda self, seconds: True, "pending": [],
             "next": lambda self: ("key", waiting.pop(0)), "next_action": lambda self: ("key", waiting.pop(0))})()
@@ -2039,6 +2043,9 @@ class OrganizeScreen(Base):
         self.assertEqual(browser.highlighted_folder(), root.resolve())
         browser.trail, browser.cursor = [root.parent], 2
         self.assertEqual(browser.highlighted_folder(), other.resolve())
+        browser.trail, browser.cursor = [root.parent, root], 0
+        browser.use_disk(root)  # Enter on the first row: the way back stays
+        self.assertEqual(browser.trail, [root.parent, root])
 
     def test_sorting_can_be_put_back_after_the_folder_is_dropped_in_again(self):
         browser, root, _sent, frames, _config = self.sorting("y", "y", "y", "y")

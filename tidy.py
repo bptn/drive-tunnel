@@ -169,7 +169,7 @@ def look(root: Path) -> dict:
 
     def private_inside(folder: Path) -> bool:
         return any(is_private(name) for _, folders, files in os.walk(folder) for name in folders + files
-                   if not name.startswith("."))
+                   if name != arrange.FINDER_FILE and not name.startswith(arrange.BESIDE))
 
     def total(folder: Path) -> int:
         return sum(len([n for n in files if not n.startswith(".")])

@@ -91,11 +91,17 @@ class Moving(unittest.TestCase):
 
     def test_a_folder_that_got_something_new_since_the_preview_stops_it(self):
         self.make("Cottage/IMG_1.jpg", "alpha plan.pdf")
-        for change in ("Cottage/IMG_2.jpg", "Cottage/IMG_1.jpg"):
+        for change in ("Cottage/IMG_2.jpg", "Cottage/IMG_1.jpg", "swap"):
             result = self.preview("Photos: 1, 2")
             moves, _stays = arrange.plan_moves(self.root, result)
             self.assertEqual(len(moves), 2)
-            (self.root / change).write_text("arrived a moment ago, and longer")
+            if change == "swap":  # another file with the same name, size and date
+                old, new = self.root / "Cottage/IMG_1.jpg", self.root.parent / "new"
+                new.write_text("X" * old.stat().st_size)
+                os.utime(new, ns=(old.stat().st_mtime_ns,) * 2)
+                os.replace(new, old)
+            else:
+                (self.root / change).write_text("arrived a moment ago, and longer")
             with self.assertRaises(SystemExit):
                 arrange.apply(self.root, moves, result["root_mark"])
             self.assertTrue((self.root / "Cottage").is_dir() and (self.root / "alpha plan.pdf").is_file())
@@ -104,9 +110,9 @@ class Moving(unittest.TestCase):
         self.assertEqual(arrange.apply(self.root, moves, arrange.mark(self.root)), 2)
 
     def test_a_folder_holding_something_private_stays(self):
-        self.make("Reports/index.html", "Reports/deep/payroll.xlsx", "Cottage/IMG_1.jpg")
-        moves, stays = arrange.plan_moves(self.root, self.preview("Archive: 1, 2"))
-        self.assertEqual(stays, [("Reports", "something inside looks private")])
+        self.make("Reports/index.html", "Reports/deep/payroll.xlsx", "Site/index.html", "Site/.server.pem", "Cottage/IMG_1.jpg")
+        moves, stays = arrange.plan_moves(self.root, self.preview("Archive: 1-3"))
+        self.assertEqual(stays, [(name, "something inside looks private") for name in ("Reports", "Site")])
         self.assertEqual([one["from"] for one in moves], ["Cottage"])
 
     def test_a_broken_shortcut_in_the_way_only_stops_its_own_item(self):
@@ -126,6 +132,17 @@ class Moving(unittest.TestCase):
         self.replug()
         self.assertEqual(arrange.undo(self.root), [])
         self.assertEqual(self.tree(), before)
+
+    def test_only_the_macs_own_notes_are_cleared_from_an_empty_folder(self):
+        for number, (text, gone) in enumerate(((b"mine", False), (b"\x00\x05\x16\x07more", True))):
+            folder = self.root / f"f{number}"
+            folder.mkdir()
+            (folder / "._.DS_Store").write_bytes(text)
+            if os.listdir(folder) == ["._.DS_Store"]:
+                self.assertFalse(arrange.drop_if_empty(folder))  # nothing beside it that it could be about
+            (folder / ".DS_Store").write_bytes(b"x")
+            if (folder / "._.DS_Store").is_file() and (folder / "._.DS_Store").read_bytes() == text:
+                self.assertEqual(arrange.drop_if_empty(folder), gone)
 
     def test_a_problem_part_way_puts_everything_back(self):
         self.make("alpha plan.pdf", "beta notes.pdf", "gamma list.pdf")

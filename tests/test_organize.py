@@ -958,5 +958,14 @@ class FullNames(unittest.TestCase):
         self.assertEqual(rules["written_as"], {"Harbor Gala": "Harbor_Gala"})
 
 
+class SameThing(unittest.TestCase):
+    def test_only_an_empty_file_on_exfat_goes_by_its_date(self):
+        high = organize.MADE_UP + 5
+        self.assertTrue(organize.same_identity([high, 1.5], [high + 9, 1.5]))
+        self.assertFalse(organize.same_identity([high, 1.5], [high, 1.6]))
+        self.assertFalse(organize.same_identity([7, 1.5], [8, 1.5]))
+        self.assertFalse(organize.same_identity([7, 1.5], []))
+
+
 if __name__ == "__main__":
     unittest.main()

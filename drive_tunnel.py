@@ -3431,11 +3431,12 @@ class Browser:
                 return False
 
     def read_list(self, text: list) -> None:
-        top = 0
+        top, rows, fitted = 0, [], 0
         while True:
             columns_, height = shutil.get_terminal_size()
             page = max(1, height - 5)
-            rows = [row for line in text for row in whole_line(printable(line), columns_ - 1)]
+            if columns_ != fitted:  # a long list takes a moment, so only when the window changes
+                rows, fitted = [row for line in text for row in whole_line(printable(line), columns_ - 1)], columns_
             top = max(0, min(top, len(rows) - page))
             screen(["\033[1mThis is everything that would be sent\033[0m", "",
                     *rows[top:top + page], "",
@@ -3514,7 +3515,10 @@ class Browser:
         else:
             lines.append(clip(f"{name} is fine as it is. Nothing needs to move.", width))
         lines.append(f"\033[1m{'BEFORE' if self.sorted_before else 'AFTER'}\033[0m")
-        body = [row for line in seen["before" if self.sorted_before else "after"] for row in whole_line(line, width)]
+        side = "before" if self.sorted_before else "after"
+        if now.get("fitted", ("", 0))[:2] != (side, width):
+            now["fitted"] = (side, width, [row for line in seen[side] for row in whole_line(line, width)])
+        body = list(now["fitted"][2])
         for title, color in (("questions", "yellow"), ("notes", "gray")):
             if seen[title]:
                 body += ["", f"\033[1m{title.capitalize()}\033[0m"]
@@ -3625,7 +3629,7 @@ class Browser:
         if rules is None:
             self.disk, self.plan = path, None
             self.only = (only.name, organize.identity(only)) if only else ()
-            if not only:  # open it, so the keys act on the folder that was dropped in
+            if not only and self.trail[-1:] != [path]:  # open it, so the keys act on the folder that was dropped in
                 self.trail, self.cursor = [path], 0
             self.note = Toned("Add your naming steps file first. Then choose the folder again.", "yellow")
             return

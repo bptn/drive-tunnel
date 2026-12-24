@@ -22,6 +22,7 @@ import tidy
 
 RECORDS = organize.UNDO_DIR.parent / "arrange-undo"  # on this Mac, not on the drive
 FINDER_FILE = ".DS_Store"  # how a Finder window looked. The Mac makes a new one when it needs it
+MAC_NOTE = b"\x00\x05\x16\x07"  # how such a hidden file starts
 BESIDE = "._"  # on exFAT the Mac keeps its notes about a file in a hidden file beside it, and moves the two together
 
 
@@ -57,7 +58,9 @@ def held(folder: Path) -> str:
                 path = os.path.join(here, name)
                 info = os.lstat(path)
                 inner = stat.S_ISDIR(info.st_mode)
+                # exFAT can give an empty file a new number at any time, so those go by their dates.
                 seen.update(repr((os.path.relpath(path, folder), stat.S_IFMT(info.st_mode),
+                                  info.st_ino if inner or info.st_size else 0, getattr(info, "st_birthtime", 0),
                                   0 if inner else info.st_size, 0 if inner else info.st_mtime_ns)).encode())
     except OSError:
         return ""
@@ -164,7 +167,10 @@ def drop_if_empty(folder: Path) -> bool:
         if folder.is_symlink() or not folder.is_dir():
             return False
         left = set(os.listdir(folder))
-        notes = {FINDER_FILE, BESIDE + FINDER_FILE}
+        notes = {FINDER_FILE}
+        beside = folder / (BESIDE + FINDER_FILE)
+        if left == {FINDER_FILE, beside.name} and beside.is_file() and beside.read_bytes()[:4] == MAC_NOTE:
+            notes.add(beside.name)  # really the Mac's note about the other one
         if left - notes or any((folder / name).is_dir() for name in left):
             return False
         for name in left:
