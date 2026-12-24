@@ -43,8 +43,13 @@ class Preview(unittest.TestCase):
         self.assertEqual(len(self.groups()), 4)
 
     def test_a_cameras_count_is_not_a_year(self):
-        self.make("IMG_2041.HEIC", "IMG_2042.HEIC", "IMG_1999.HEIC", "C2024.MP4", "C0001.MP4", "BBQ 2024.pdf", "BBQ 2025.pdf")
-        self.assertEqual(sorted(len(names) for _, names in self.groups()), [1, 1, 2, 3])
+        self.make("IMG_2041.HEIC", "IMG_2042.HEIC", "IMG_1999.HEIC", "C2024.MP4", "C0001.MP4", "BBQ 2024.pdf", "BBQ 2025.pdf",
+                  "P2024.pdf", "P2025.pdf")
+        self.assertEqual(sorted(len(names) for _, names in self.groups()), [1, 1, 1, 1, 2, 3])
+
+    def test_copies_and_side_files_stay_with_their_photo(self):
+        self.make("IMG_2041.CR3", "IMG_2041.xmp", "IMG_2041 (1).CR3", "IMG_0001.CR3", "IMG_0001.xmp", "IMG_0007.MOV")
+        self.assertEqual(sorted(len(names) for _, names in self.groups()), [1, 5])
 
     def test_photos_and_video_from_one_camera_stay_apart(self):
         self.make("IMG_1.JPG", "IMG_2.MOV")
