@@ -97,6 +97,14 @@ final class Engine: ObservableObject {
     @Published var version = ""
     @Published var contact = ""
 
+    // UI chrome state (Theme Switcher sheet & Command Bar)
+    /// Collector skins stay behind this feature flag (off by default per spec).
+    static let collectorThemesEnabled = false
+    @Published var showThemes = false
+    @Published var showCommands = false
+    @Published var themeBeforePreview: String?
+    @Published var pickedUpload: String?
+
     // ORGANIZE
     @Published var disks: [FileRow] = []
     @Published var trail: [String] = []
@@ -127,10 +135,42 @@ final class Engine: ObservableObject {
 
     static func darkNow() -> Bool { UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark" }
 
+    /// Picker rows visible in the Theme Switcher (Core only when collectorThemesEnabled is false).
+    var visiblePickerRows: [PickerRow] {
+        picker.filter { row in
+            if row.id == "auto" { return true }
+            guard let look = themes[row.id] else { return false }
+            return Engine.collectorThemesEnabled || look.pack == "core"
+        }
+    }
+
     var theme: Theme {
         let wanted = trying ?? state.theme
-        let id = wanted == "auto" ? (macIsDark ? "midnight" : "daylight") : wanted
-        return themes[id] ?? themes["midnight"] ?? .plain
+        let resolvedId: String
+        if wanted == "auto" {
+            resolvedId = macIsDark ? "midnight" : "daylight"
+        } else if let candidate = themes[wanted], candidate.pack == "collector", !Engine.collectorThemesEnabled {
+            resolvedId = macIsDark ? "midnight" : "daylight"
+        } else {
+            resolvedId = wanted
+        }
+        return themes[resolvedId] ?? themes["midnight"] ?? .plain
+    }
+
+    func openThemeSwitcher() {
+        showCommands = false
+        themeBeforePreview = state.theme
+        trying = nil
+        showThemes = true
+    }
+
+    func closeThemeSwitcher(apply: Bool, choice: String? = nil) {
+        if apply, let target = choice ?? trying ?? state.theme as String? {
+            say("theme", ["theme": target])
+        }
+        trying = nil
+        themeBeforePreview = nil
+        showThemes = false
     }
 
     var signedIn: Bool { !state.account.isEmpty }

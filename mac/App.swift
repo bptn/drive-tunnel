@@ -13,12 +13,14 @@ struct DriveTunnelApp: App {
             MainView().environmentObject(engine)
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1120, height: 720)
+        .defaultSize(width: 1120, height: 700)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Choose a Folder to Organize\u{2026}") { engine.tab = .organize; engine.chooseFolder() }.keyboardShortcut("o")
                 Button("Choose Files to Upload\u{2026}") { engine.tab = .uploads; engine.chooseFiles(to: engine.state.destination) }
                     .keyboardShortcut("u").disabled(engine.state.destination.isEmpty)
+                Divider()
+                Button("Search & Commands\u{2026}") { engine.showCommands.toggle(); engine.showThemes = false }.keyboardShortcut("k")
             }
             CommandGroup(replacing: .saveItem) {
                 Button("Close") { NSApp.keyWindow is NSPanel ? NSApp.keyWindow?.close() : NSApp.terminate(nil) }.keyboardShortcut("w")

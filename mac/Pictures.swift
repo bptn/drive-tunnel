@@ -21,11 +21,13 @@ struct Pictures {
                 engine.picked = set["picked"] as? String ?? engine.picked
                 engine.sending = set["sending"] as? String ?? engine.sending
                 if let name = set["tab"] as? String { engine.tab = Tab(rawValue: name)! }
+                if set["showThemes"] as? Bool == true { engine.openThemeSwitcher() }
+                if set["showCommands"] as? Bool == true { engine.showCommands = true }
             } else {
                 engine.take(data)
             }
         }
-        draw(given.contains("themes") ? AnyView(ThemePicker().environmentObject(engine).environment(\.theme, engine.theme)) : nil, size, to: given[2])
+        draw(nil, size, to: given[2])
     }
 
     @MainActor static func draw(_ other: AnyView?, _ size: NSSize, to file: String) {
