@@ -227,6 +227,20 @@ class DailyLimit(Base):
         with self.assertRaises(KeyboardInterrupt):
             self.d.make_folders(None, {Path("b")}, "top")
 
+    def test_ctrl_c_stops_folders_that_are_waiting_to_try_again(self):
+        self.pretend_drive()
+        waited = []
+
+        def create(auth, parent, name, quiet=False):
+            if name == "a":
+                raise KeyboardInterrupt
+            waited.append(self.d.STOP.wait(10))
+        self.d.create_folder = create
+        self.addCleanup(self.d.STOP.clear)
+        with self.assertRaises(KeyboardInterrupt):
+            self.d.make_folders(None, {Path("a"), Path("b")}, "top")
+        self.assertNotIn(False, waited)
+
     def test_a_folder_stops_before_the_limit(self):
         d = self.d
         d.DAILY_LIMIT, d.SINK = 1000, d.Uploads(None)

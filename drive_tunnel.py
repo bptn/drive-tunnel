@@ -595,7 +595,8 @@ class Auth:
             if transient and patient and attempt < MAX_ATTEMPTS and not STOP.is_set():
                 attempt += 1
                 backoff(attempt)
-                continue
+                if not STOP.is_set():
+                    continue
             return status, response_headers, payload
 
 
@@ -1815,8 +1816,12 @@ def make_folders(auth: Auth, wanted: set, parent_id: str) -> tuple:
                     SINK.message = told
                 elif sys.stderr.isatty():
                     show_progress(told)
-    finally:
-        pool.shutdown(cancel_futures=True)  # after a problem, the ones not started are left out
+    except BaseException as exc:
+        if isinstance(exc, KeyboardInterrupt):
+            STOP.set()  # before waiting, so nothing is still trying again
+        pool.shutdown(cancel_futures=True)  # the ones not started are left out
+        raise
+    pool.shutdown()
     if total and not SINK:
         say(f"{plural(total, 'folder')} ready in Drive", "green")
     return folder_ids, listings
