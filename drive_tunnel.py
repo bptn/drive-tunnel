@@ -38,7 +38,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 
 
 def typed_command(link: str = "/usr/local/bin/drive-tunnel") -> str:
@@ -2120,14 +2120,22 @@ class Keyboard:
         self.pending: list = []
         self.tail = b""
         self.frame = None
+        self.tapped = float("-inf")  # when a key at the bottom was last clicked
+        self.by_tap = False  # whether the last event was such a click
 
     def wait(self, seconds: float) -> bool:
         """True when there is something to read."""
         return bool(self.pending) or bool(select.select([self.fd], [], [], seconds)[0])
 
     def idle(self, seconds: float) -> bool:
-        """True when nothing more is on its way."""
-        return not self.pending and not select.select([self.fd], [], [], seconds)[0]
+        """True when nothing more is on its way. The mouse button coming up after a clicked key is nothing."""
+        if self.by_tap:
+            if not self.pending and select.select([self.fd], [], [], seconds)[0]:
+                self.read()
+            if self.pending and self.pending[0][0] == "none":
+                self.pending.pop(0)
+                self.by_tap = False
+        return not self.pending and not select.select([self.fd], [], [], 0 if self.by_tap else seconds)[0]
 
     def discard_keys(self) -> None:
         """Forget keys typed before now. Dropped files are kept."""
@@ -2139,26 +2147,32 @@ class Keyboard:
         except (ImportError, OSError, termios.error):
             pass
 
+    def read(self) -> None:
+        """Turn what has been typed or clicked into events."""
+        data = os.read(self.fd, 65536)
+        if not data:
+            self.pending = [("key", "QUIT")]
+            return
+        data = self.tail + data
+        # A drop without paste markers can arrive in pieces. A piece may name a
+        # parent folder, so wait until it goes quiet before looking at it.
+        if len(data) > 1 and data.lstrip()[:1] in (b"/", b"~", b"'", b'"'):
+            while select.select([self.fd], [], [], 0.4)[0]:
+                more = os.read(self.fd, 65536)
+                if not more:
+                    break
+                data += more
+        # Give the rest of an escape sequence a moment to arrive.
+        while data.rfind(b"\x1b") >= len(data) - 5 and b"\x1b" in data and select.select([self.fd], [], [], 0.05)[0]:
+            data += os.read(self.fd, 65536)
+        self.pending, self.tail = split_input(data)
+        self.frame = getattr(LOCAL, "size", None)  # the window size of the frame these clicks were made on
+        self.pending = [("press", value) if kind == "click" else (kind, value) for kind, value in self.pending]
+
     def next(self) -> tuple[str, str]:
+        self.by_tap = False
         while not self.pending:
-            data = os.read(self.fd, 65536)
-            if not data:
-                return "key", "QUIT"
-            data = self.tail + data
-            # A drop without paste markers can arrive in pieces. A piece may name a
-            # parent folder, so wait until it goes quiet before looking at it.
-            if len(data) > 1 and data.lstrip()[:1] in (b"/", b"~", b"'", b'"'):
-                while select.select([self.fd], [], [], 0.4)[0]:
-                    more = os.read(self.fd, 65536)
-                    if not more:
-                        break
-                    data += more
-            # Give the rest of an escape sequence a moment to arrive.
-            while data.rfind(b"\x1b") >= len(data) - 5 and b"\x1b" in data and select.select([self.fd], [], [], 0.05)[0]:
-                data += os.read(self.fd, 65536)
-            self.pending, self.tail = split_input(data)
-            self.frame = getattr(LOCAL, "size", None)  # the window size of the frame these clicks were made on
-            self.pending = [("press", value) if kind == "click" else (kind, value) for kind, value in self.pending]
+            self.read()
         kind, value = self.pending.pop(0)
         if kind != "press":
             return kind, value
@@ -2166,9 +2180,29 @@ class Keyboard:
         if self.frame not in (None, size):
             return "key", "RESIZED"  # that frame is gone: draw it again, and act on nothing
         column, row = (int(part) for part in value.split(";"))
+        if time.monotonic() - self.tapped < TAP_WAIT:
+            return "none", ""  # the rest of a double click on a key: whatever that key opened may be here now, even a Yes
+        if key := self.keycap(column, row):
+            self.by_tap = self.takes_tap(key)
+            return ("key", key) if self.by_tap else ("none", "")
         if side < column <= size.columns - side and edge < row <= size.lines - edge:
             return "click", f"{column - side};{row - edge}"  # screens count from inside their margins
         return "none", ""
+
+    def keycap(self, column: int, row: int) -> str:
+        """The key drawn at this place in the window, or ""."""
+        return next((key for start, end, key in getattr(LOCAL, "keycaps", {}).get(row, ()) if start <= column <= end), "")
+
+    def takes_tap(self, key: str) -> bool:
+        """Whether a click on a key counts as pressing it."""
+        now = time.monotonic()
+        if now - getattr(LOCAL, "keycaps_since", 0) < TAP_WAIT:  # these keys were not there when the click began
+            return False
+        if key not in ("UP", "DOWN"):
+            self.tapped = now
+        browser = getattr(LOCAL, "browser", None)
+        typing = browser and (browser.bar or browser.searching or browser.typed or browser.new_folder is not None)
+        return not (typing and key.isprintable() and len(key) == 1)  # it would be typed as a letter
 
     def next_action(self) -> tuple[str, str]:
         """The next thing the person did, passing over mouse releases."""
@@ -2265,6 +2299,11 @@ def margins() -> tuple:
     return (2, 1) if themed and size.columns >= 80 and size.lines >= 26 else (0, 0)
 
 
+def edge_room() -> str:
+    """A free column for the bright edge of a highlighted row. A window with margins has it there."""
+    return "" if margins()[0] else " "
+
+
 def view_size() -> os.terminal_size:
     """The room a screen has, inside its margins. `screen` adds them, and `Keyboard` takes them off a click."""
     size, (side, edge) = shutil.get_terminal_size(), margins()
@@ -2276,7 +2315,12 @@ class Chrome(str):
 
 
 class Keys(Chrome):
-    """The keys at the bottom. Each one is drawn as a key cap."""
+    """The keys at the bottom. Each one is drawn as a key cap, and a click on it presses it."""
+
+    spans: tuple = ()  # (first column, last column, key)
+
+
+TAP_WAIT = 0.5  # seconds in which a second click is a double click, as in Browser.twice
 
 
 class Rule(Chrome):
@@ -2312,6 +2356,14 @@ def themed_row(line: str, theme: themes.ThemeTokens, truecolor: bool, width: int
     return themes.with_gradient(row, theme, truecolor, width, kind, down, columns)
 
 
+def keycaps_at(lines: list, side: int) -> None:
+    """Note where each key is drawn, so that `Keyboard` can turn a click on it into the key."""
+    found = {row: tuple((start + side, end + side, key) for start, end, key in line.spans)
+             for row, line in enumerate(lines, start=1) if isinstance(line, Keys) and line.spans}
+    if found != getattr(LOCAL, "keycaps", None):
+        LOCAL.keycaps, LOCAL.keycaps_since = found, time.monotonic()
+
+
 def screen(lines: list) -> None:
     # Clicks are matched by row, so a frame must never scroll. Wrapping is switched off in the view.
     size = shutil.get_terminal_size()
@@ -2322,7 +2374,7 @@ def screen(lines: list) -> None:
     if browser and not themes.no_color():
         truecolor = themes.is_truecolor()
         theme = browser.current_theme()
-        if edge:  # the keys go to the bottom of the window, under a line. Nothing there is clicked.
+        if edge:  # the keys go to the bottom of the window, under a line
             split = len(lines)
             while split and isinstance(lines[split - 1], Keys):
                 split -= 1
@@ -2334,11 +2386,13 @@ def screen(lines: list) -> None:
             if len(lines) > 3 and isinstance(lines[2], Chrome) and not isinstance(lines[2], Rule) and not lines[3]:
                 lines[3] = Rule()  # under a header of two rows
         lines = [*lines, *[""] * (size.lines - len(lines))]
+        keycaps_at(lines, side)
         ends = next((at for at, line in enumerate(lines) if isinstance(line, Keys)), len(lines))
         rows = [themed_row(line, theme, truecolor, size.columns, side, at / max(1, size.lines - 1),
                            footer=at >= ends - 1 and isinstance(line, Chrome)) for at, line in enumerate(lines)]
         frame = "\033[H" + "\n".join(rows)
     else:
+        keycaps_at(lines if browser else [], 0)
         if browser:  # NO_COLOR keeps bold, underlining and selection, in the terminal's own colors.
             plain_lines = []
             for line in lines:
@@ -3345,7 +3399,8 @@ class Browser:
                 roomy = height >= 16 and width >= 72
                 space = [""] if roomy else []
                 title, hint = clip("Choose a theme", width), "Opened via [Theme] or /themes"
-                foot = painted(problem, width) if problem else [paint(row, "textMuted") for row in wrap(instructions, width)]
+                said = instructions if roomy else "\u2191\u2193 and Enter choose. You can also click, or press 1\u20135."
+                foot = painted(problem, width) if problem else [paint(row, "textMuted") for row in wrap(said, width)]
                 if roomy and len(entries) + 1 > height - 8 - len(foot):  # the list is cut: say so
                     hint = f"{index + 1} of {len(entries)}   \u2191\u2193 for more"
                 hint = paint(hint.rjust(width - columns(title)), "textMuted") if roomy else ""
@@ -3625,7 +3680,7 @@ class Browser:
             row_kind, row_bg = ((Selected, "surfaceHover") if number == self.chosen else
                                 (Attention, "attentionBg") if needs_choice(item) else (str, "bg"))
             mark = uploads.mark_of(item) if number != above_it else " "  # once for each item
-            lines.append(row_kind(paint(mark, uploads.color_of(item), bg=row_bg, bold=True) + f" {label}"))
+            lines.append(row_kind(edge_room() + paint(mark, uploads.color_of(item), bg=row_bg, bold=True) + f" {label}"))
             above_it = number
         if not items:
             lines.append(paint("  No uploads yet.", "textMuted"))
@@ -3753,7 +3808,7 @@ class Browser:
         """(label, folder, plan_it) rows: where to start, or what is inside the open folder."""
         if not self.trail:
             mine = [Path.home() / name for name in ("Desktop", "Documents", "Downloads")]
-            return [(path.name, path, False) for path in [*mine, *connected_disks()] if path.is_dir()]
+            return [(path.name, path, False) for path in [*connected_disks(), *mine] if path.is_dir()]
         here = self.trail[-1]
         try:
             seen = sorted((path for path in here.iterdir()
@@ -3808,7 +3863,11 @@ class Browser:
             rows = [row for row in rows if self.search.lower() in row[0].lower()]
         if not self.listed or self.listed[0] != self.trail:
             self.sizes = {}
-        self.listed = (list(self.trail), rows)
+        elif not self.trail and self.search == self.listed[2] and 0 <= self.cursor < len(self.listed[1]):
+            # A disk that comes or goes must not move the highlight to another folder.
+            here = self.listed[1][self.cursor][1]
+            self.cursor = next((at for at, row in enumerate(rows) if row[1] == here), self.cursor)
+        self.listed = (list(self.trail), rows, self.search)
         if self.trail:
             self.measure_folders([path for label, path, _plan_it in rows if label.endswith("/")])
         lines.append(paint(clip(printable(" / ".join(path.name for path in self.trail)), width), "primary", bold=True)
@@ -3857,9 +3916,9 @@ class Browser:
             opens = not plan_it and (label.endswith("/") or not self.trail)
             if not self.trail and path.parent != Path.home():
                 at = max(name_width + 4, (width - 4) // 2)
-                if columns(text) < at and at + len("External disk") + 2 <= width:
+                if columns(text) < at and at + len("External disk") + 3 <= width:
                     text += " " * (at - columns(text)) + paint("External disk", "personal", bg=row_bg, bold=True)
-            row = f"{OPENS if opens else '  '}{text}"
+            row = f"{edge_room()}{OPENS if opens else '  '}{text}"
             lines.append(Selected(row) if is_selected else row)
         screen(lines + below)
 
@@ -4748,9 +4807,11 @@ class Browser:
                            *wrap("Where in Google Drive should your files go? You can change this any time.", min(79, width - 1)),
                            paint("Team projects usually belong in a Shared drive.", "textMuted")]
             use = [("Space", "use this folder")] if self.stack else []
+            on_folder = bool(rows) and rows[min(self.index, len(rows) - 1)].get("mimeType") == FOLDER_MIME
+            opens = [("Enter", "open")] if on_folder else []  # with nothing to open, Enter does what Space does
             back = [("\u2190", "back")] if self.stack else []
             chosen = ["", "\033[4mUse this folder\033[24m"] if self.stack else []
-            below = [*chosen, "", *legend([("\u2191\u2193", "move"), *use, ("Enter", "open"), *back, ("Q", "quit")], width)]
+            below = [*chosen, "", *legend([("\u2191\u2193", "move"), *use, *opens, *back, ("Q", "quit")], width)]
             self.draw_drive_rows(head, rows, below, {}, width, height, use=1 if self.stack else 0)
             return
         below = ["", paint_counts(f"Uploads: {uploads.summary()}"[:width])]
@@ -4804,7 +4865,7 @@ class Browser:
         if hint:
             lines.append(paint(clip("Team projects usually belong in a Shared drive.", width - 1), "textMuted"))
         shared_started = False
-        longest = max((columns(printable(item["name"])) + 1 for item in rows), default=0)
+        longest = 0 if self.stack else max((columns(printable(item["name"])) + 1 for item in rows), default=0)
         badges = min(width - 14, max(longest + 4, width // 2))  # the badges stand in one column
         for number, item in enumerate(rows[start : start + window], start=start):
             folder = item.get("mimeType") == FOLDER_MIME
@@ -4830,7 +4891,7 @@ class Browser:
             else:
                 name_shown = label if (folder or is_selected) else paint(label, "textSecondary", bg=row_bg)
             self.clicks[len(lines) + 1] = ("drive", number)
-            row = f"{OPENS if folder else '  '}{name_shown}{mark}"
+            row = f"{edge_room()}{OPENS if folder else '  '}{name_shown}{mark}"
             lines.append(Selected(row) if is_selected else row)
         if not rows:
             lines.append(paint("  (no matches)" if self.search else "  (this folder is empty)", "textMuted"))
@@ -5754,11 +5815,14 @@ def named(name: str) -> str:
     return f'"{name}"' if columns(name) <= 24 else f'"{clip(name, 23)}\u2026"'
 
 
+KEYCAPS = {"Enter": "\r", "Esc": "ESC", "Tab": "\t", "Space": " ", "\u2190": "LEFT"}  # the others are the letter itself
+
+
 def legend(keys: list, width: int) -> list:
     """The key list at the bottom, wrapped so none of it is cut off."""
     theme, tc = current_theme(), themes.is_truecolor()
     plain = themes.no_color()
-    lines, used = [""], 0
+    lines, spans, used = [""], [[]], 0
     for key, action in keys:
         if plain:
             item_w = columns(key) + 1 + columns(action) + 3
@@ -5766,7 +5830,14 @@ def legend(keys: list, width: int) -> list:
             item_w = columns(key) + 2 + columns(action) + 2
         if used and used + item_w > width:
             lines.append("")
+            spans.append([])
             used = 0
+        cap = used + columns(key) + 2 * (not plain)  # a key cap has a space at each side
+        if key == "\u2191\u2193":
+            half = used + (cap - used) // 2
+            spans[-1] += [(used + 1, half, "UP"), (half + 1, cap, "DOWN")]
+        elif key in KEYCAPS or len(key) == 1 and key != "Y":  # a yes is only ever the answer row
+            spans[-1].append((used + 1, cap + plain + columns(action), KEYCAPS.get(key, key.lower())))
         if plain:
             lines[-1] += f"\033[1m{key}\033[22m {action}   "
         else:
@@ -5774,7 +5845,10 @@ def legend(keys: list, width: int) -> list:
             rest = paint(f"{action}  ", "textSecondary", bg="surface")
             lines[-1] += chip + rest
         used += item_w
-    return [Keys(line) for line in lines]
+    rows = [Keys(line) for line in lines]
+    for row, places in zip(rows, spans):
+        row.spans = tuple(places)
+    return rows
 
 
 def upload_dropped(

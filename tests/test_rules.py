@@ -968,6 +968,152 @@ class Themes(Base):
                 mock.patch.object(self.d.select, "select", return_value=([], [], [])):
             return self.d.Keyboard(0).next()
 
+    def ready_for_taps(self):
+        self.d.LOCAL.keycaps_since = 0  # these keys have been on screen for a while
+
+    def test_keys_at_the_bottom_can_be_clicked(self):
+        d = self.d
+        films = [{"id": "s", "name": "Films", "mimeType": d.FOLDER_MIME}]
+        for size in ((120, 36), (60, 20)):  # with margins, and without
+            browser, plain = self.roomy(*size)
+            browser.draw(films)
+            self.assertEqual(self.where(plain, "Enter open"), ("none", ""))  # they have only just appeared
+            for words, event in (("Enter open", ("key", "\r")), ("open   /", ("key", "\r")), ("/ search", ("key", "/")),
+                                 ("Q quit", ("key", "q"))):
+                self.ready_for_taps()
+                self.assertEqual(self.where(plain, words), event, (size, words))
+            self.click_on(browser, plain, "Enter open")
+            self.assertEqual(browser.stack, [{"id": "s", "name": "Films"}])
+            browser.draw(films)  # other keys now: the second half of a double click presses none of them
+            self.assertEqual(self.where(plain, "U upload here"), ("none", ""))
+            d.LOCAL.browser = None
+            d.LOCAL.keycaps = {}
+
+    def test_a_double_click_on_a_key_presses_it_once(self):
+        d = self.d
+        browser, plain = self.roomy()
+        browser.draw([])
+        self.ready_for_taps()
+        row = next(n for n, line in enumerate(plain(), 1) if "Q quit" in line)
+        click = f"\033[<0;{plain()[row - 1].index('Q quit') + 1};{row}M".encode()
+        keyboard = d.Keyboard(0)
+        with mock.patch.object(d.os, "read", return_value=click * 2), \
+                mock.patch.object(d.select, "select", return_value=([], [], [])):
+            self.assertEqual([keyboard.next(), keyboard.next()], [("key", "q"), ("none", "")])
+
+    def test_a_double_click_on_a_key_cannot_answer_what_it_opened(self):
+        d = self.d
+        browser, plain = self.roomy(70, 20)
+        browser.draw([])
+        self.ready_for_taps()
+        row = next(n for n, line in enumerate(plain(), 1) if "Q quit" in line)
+        column = plain()[row - 1].index("Q quit") + 1
+        click, keyboard = f"\033[<0;{column};{row}M".encode(), d.Keyboard(0)
+        with mock.patch.object(d.os, "read", return_value=click), \
+                mock.patch.object(d.select, "select", return_value=([], [], [])):
+            self.assertEqual(keyboard.next(), ("key", "q"))
+            d.screen([*[""] * (row - 1), d.ANSWERS])  # a question with its answers where the key was
+            self.assertEqual(keyboard.next(), ("none", ""))
+            keyboard.tapped -= d.TAP_WAIT
+            self.assertEqual(keyboard.next(), ("click", f"{column};{row}"))
+
+    def test_the_button_coming_up_does_not_cancel_a_clicked_key(self):
+        d = self.d
+        browser, plain = self.roomy()
+        browser.ready = True
+        browser.draw([])
+        self.ready_for_taps()
+        row = next(n for n, line in enumerate(plain(), 1) if "O add files" in line)
+        at, keyboard = f"{plain()[row - 1].index('O add files') + 1};{row}", d.Keyboard(0)
+        press, release = f"\033[<0;{at}M".encode(), f"\033[<0;{at}m".encode()
+        # (what each read brings, whether nothing else is on its way)
+        for reads, idle in (([press + release], True), ([press, release], True), ([press], True),
+                            ([press + release + b"\x1b"], False), ([press, release, b"\x1b"], False), ([press, b"1"], False)):
+            left = list(reads)
+            keyboard.pending, keyboard.tapped = [], float("-inf")
+            with mock.patch.object(d.os, "read", side_effect=lambda *_: left.pop(0)), \
+                    mock.patch.object(d.select, "select", side_effect=lambda *_: ([0] if left else [], [], [])):
+                self.assertEqual(keyboard.next(), ("key", "o"))
+                self.assertEqual(keyboard.idle(0.1), idle, reads)
+                if not idle:  # and what is on its way is still read
+                    self.assertIn(keyboard.next(), (("key", "ESC"), ("key", "1")))
+
+    def test_setup_offers_enter_only_when_it_opens_something(self):
+        browser, plain = self.roomy()
+        browser.setup, browser.stack = True, [{"id": "s", "name": "Films"}]
+        for rows, offered in (([], False), ([{"id": "f", "name": "a.mov", "mimeType": "video/mp4"}], False),
+                              ([{"id": "g", "name": "Raw", "mimeType": self.d.FOLDER_MIME}], True)):
+            browser.draw(rows)
+            self.assertEqual("Enter open" in "\n".join(plain()), offered)
+            self.assertIn("Space use this folder", "\n".join(plain()))
+
+    def test_a_clicked_letter_is_never_typed_and_never_a_yes(self):
+        d = self.d
+        browser, plain = self.roomy()
+        browser.bar = "fi"
+        browser.draw([])
+        for words, event in (("Q quit", ("none", "")), ("Enter open", ("key", "\r"))):
+            self.ready_for_taps()
+            self.assertEqual(self.where(plain, words), event)
+        rows = d.legend([("\u2191\u2193", "scroll"), ("Y", "send"), ("N", "don't send"), ("1-5", "pick")], 100)
+        self.assertEqual([key for _start, _end, key in rows[0].spans], ["UP", "DOWN", "n"])
+        text = d.SGR.sub("", rows[0])
+        for start, _end, key in rows[0].spans[:2]:
+            self.assertIn({"UP": "\u2191", "DOWN": "\u2193"}[key], text[start - 1:_end])
+
+    def test_a_wrapped_key_list_is_clicked_on_the_right_row(self):
+        for plain_colors in ("", "1"):
+            with mock.patch.dict(os.environ, {"NO_COLOR": plain_colors}):
+                rows = self.d.legend([("S", "sort"), ("U", "upload"), ("C", "compress"), ("Esc", "back")], 24)
+                self.assertGreater(len(rows), 1)
+                found = [(self.d.SGR.sub("", row)[start - 1:end].split(), key) for row in rows for start, end, key in row.spans]
+                self.assertEqual(found, [(["S", "sort"], "s"), (["U", "upload"], "u"),
+                                         (["C", "compress"], "c"), (["Esc", "back"], "ESC")])
+
+    def test_plugged_in_disks_come_first_and_never_move_the_highlight(self):
+        d = self.d
+        browser, plain = self.roomy()
+        disk = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, disk)
+        home = disk / "home"
+        (home / "Desktop").mkdir(parents=True)
+        (home / "Documents").mkdir()
+        browser.organizing = True
+        with mock.patch.object(d.Path, "home", return_value=home), mock.patch.object(d, "connected_disks", return_value=[]) as disks:
+            browser.draw([])
+            self.assertEqual([row[0] for row in browser.listing()], ["Desktop", "Documents"])
+            disks.return_value = [disk]
+            browser.draw([])
+            self.assertEqual([row[0] for row in browser.listing()], [disk.name, "Desktop", "Documents"])
+            self.assertEqual(browser.listing()[browser.cursor][0], "Desktop")
+            disks.return_value = []
+            browser.draw([])
+            self.assertEqual(browser.listing()[browser.cursor][0], "Desktop")
+            browser.search, browser.cursor = "o", 0  # the same with a filter on
+            browser.draw([])
+            before = browser.listing()[browser.cursor][0]
+            disks.return_value = [disk / "o"]
+            (disk / "o").mkdir()
+            browser.draw([])
+            self.assertEqual((browser.listing()[0][0], browser.listing()[browser.cursor][0]), ("o", before))
+
+    def test_a_small_window_keeps_the_bright_edge_and_the_arrow_hint(self):
+        d = self.d
+        browser, plain = self.roomy(70, 20)
+        browser.draw([{"id": "s", "name": "Films", "mimeType": d.FOLDER_MIME}])
+        self.assertTrue(any(row.startswith("\u258c\u25b8 Films") for row in plain()))
+        browser.keyboard.next_action.return_value = ("key", "ESC")
+        browser.theme_menu()
+        self.assertTrue(any("\u2191\u2193 and Enter choose" in row for row in plain()))
+
+    def test_a_big_folder_does_not_measure_every_name(self):
+        browser, _plain = self.roomy()
+        browser.stack = [{"id": "s", "name": "Films"}]
+        rows = [{"id": str(n), "name": f"{n}.mov", "mimeType": "video/mp4"} for n in range(500)]
+        with mock.patch.object(self.d, "printable", side_effect=self.d.printable) as cleaned:
+            browser.draw(rows)
+        self.assertLess(cleaned.call_count, 200)
+
     def test_a_click_after_resizing_answers_nothing(self):
         d = self.d
         browser, plain = self.roomy(80, 26)
