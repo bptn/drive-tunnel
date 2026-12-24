@@ -268,7 +268,8 @@ class Preview(unittest.TestCase):
 
     def test_an_event_in_order_on_a_drive_is_left_alone_and_its_loose_files_are_not(self):
         self.make("Northstar_2024_Harbor/Northstar_2024_Video_Rivera/a.mov", "Northstar_2024_Harbor/loose.mov",
-                  "Northstar_2024_Harbor/stuff/b.mov", "Northstar_2025_Audio/c.mp3")
+                  "Northstar_2024_Harbor/stuff/b.mov", "Northstar_2025_Audio/c.mp3",
+                  "Projects/Northstar_2024_Baycity/Northstar_2024_Video/odd name/d.mov")
         rest = {(item["where"], item["names"][0]) for item in tidy.prepare(self.root)["rest"]}
         self.assertEqual(rest, {("Northstar_2024_Harbor", "loose.mov"), ("Northstar_2024_Harbor/stuff", "b.mov"),
                                 ("", "Northstar_2025_Audio")})
@@ -284,6 +285,29 @@ class Preview(unittest.TestCase):
         self.assertEqual(tidy.full_name("Harbor_Gala_2024", ["Harbor walk"], {"photo"}), "Harbor_Gala_2024_Photos_Harbor_Walk")
         self.assertTrue(name("word " * 60, {"photo"}).startswith(f"{top}_Photos_Word"))
         self.assertLessEqual(len(name("word " * 60, {"photo"})), 120)
+
+    def test_long_names_stay_apart(self):
+        names = {tidy.full_name("Northstar_2024_Baycity", ["word" * 19, "more" * 19, f"Day {day}"], {"video"}) for day in (1, 2)}
+        self.assertEqual(len(names), 2)
+        self.assertTrue(all(len(name) <= 120 for name in names))
+
+    def test_a_card_and_a_noted_folder_in_the_chosen_event(self):
+        self.root = self.root.rename(self.root.parent / "Northstar_2025_Baycity")
+        self.make("Cam A/DCIM/100CANON/C1.MOV", "Interviews/a.wav", "Interviews/Interviews_README.txt")
+        top = "Northstar_2025_Baycity"
+        self.assertEqual(self.places(f"{top}: 1, 2"), {"Cam A": f"{top}_Video_RawFootage_Cam_A",
+                                                       "Interviews": f"{top}_Audio_Interviews"})
+
+    def test_a_private_file_in_something_like_a_card_is_noticed(self):
+        self.make("Records/101_HR/payroll.pdf")
+        self.assertTrue(tidy.look(self.root)["items"][0]["holds_private"])
+
+    def test_a_shortcut_by_another_name_for_the_same_place_counts(self):
+        self.make("Clips/a.mov")
+        other = self.root.parent / "other name"
+        other.symlink_to(self.root)
+        os.symlink(other / "Clips/a.mov", self.root / "talk")
+        self.assertIn("Clips/a.mov", tidy.shortcuts(self.root))
 
     def test_event_places_that_need_care(self):
         self.make("agenda.pdf", "Cam A/DCIM/100CANON/C1.MOV", "DCIM/100CANON/C2.MOV", "Northstar_2025_Baycity/n1.jpg",

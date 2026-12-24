@@ -3583,7 +3583,7 @@ class Browser:
         self.sorted_page = page = max(3, height - len(lines) - len(below))
         self.sorted_top = max(0, min(self.sorted_top, len(body) - page))
         screen(lines + body[self.sorted_top:self.sorted_top + page] + below)
-        if not now.get("shown") and height - len(lines) >= 3:  # a Y or a click from before the preview was on screen accepts nothing
+        if not now.get("shown") and not self.sorted_before and height - len(lines) >= 3:  # a Y or a click from before the preview was on screen accepts nothing
             self.keyboard.discard_keys()
             now["shown"] = True
 

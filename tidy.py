@@ -230,8 +230,8 @@ def look(root: Path) -> dict:
                 if len(found["items"]) == known:
                     return
                 found["items"][-1]["held"] = held
-                # An app or a photo library is one file to a person, and a camera names what is on its card.
-                found["items"][-1]["holds_private"] = why not in ("one item on a Mac", "camera card") and private_inside(folder)
+                # An app or a photo library is one file to a person.
+                found["items"][-1]["holds_private"] = why != "one item on a Mac" and private_inside(folder)
                 found["items"][-1]["inside"] = names_inside(folder)
                 found["items"][-1]["links"] = len(links)  # they travel with the folder
                 if not why:
@@ -261,9 +261,10 @@ def shortcuts(root: Path) -> list:
             with os.scandir(here) as entries:
                 for entry in entries:
                     if entry.is_symlink():
-                        path = os.path.normpath(os.path.join(here, os.readlink(entry.path)))
-                        if path.startswith(f"{root}{os.sep}"):
-                            leads.append(os.path.relpath(path, root))
+                        # Where it says it leads, and where that really is: /tmp is another name for /private/tmp.
+                        for path in {os.path.normpath(os.path.join(here, os.readlink(entry.path))), os.path.realpath(entry.path)}:
+                            if path.startswith(f"{root}{os.sep}"):
+                                leads.append(os.path.relpath(path, root))
                     elif entry.is_dir():
                         waiting.append(entry.path)
         except OSError:
@@ -272,17 +273,13 @@ def shortcuts(root: Path) -> list:
 
 
 def in_order(item: dict, root: str) -> bool:
-    """True if this is already where the naming puts it: every folder down to it says the same event and year.
+    """True if this is, or is anywhere inside, a named folder of its own event: both say the same event and year.
 
     Those folders also say who filmed and when, which would be lost if things moved out of them.
     """
-    above = [part for part in item["where"].split("/") if part]
-    chain = [root, *above] if event_year(root) else above
-    ours = event_year(chain[0]) if chain else ""
-    named = lambda name: bool(EVENT.fullmatch(name)) and event_year(name) == ours  # noqa: E731
-    if not ours or not all(named(part) for part in above):
-        return False
-    return len(chain) > 1 or (item["folder"] and named(item["names"][0]))
+    chain = [part for part in [root, *item["where"].split("/"), *(item["names"] if item["folder"] else [])] if part]
+    return any(event_year(above) and EVENT.fullmatch(below) and event_year(above) == event_year(below)
+               for above, below in zip(chain, chain[1:]))
 
 
 def obvious(item: dict, root: str = "") -> str | None:
@@ -515,7 +512,8 @@ def split_event(path: str, root: str = "") -> tuple:
 def kinds_in(item: dict) -> set:
     if item["why"] == "camera card":
         return {"card"}
-    names = [name for name in item.get("inside", []) if Path(name).suffix] if item["folder"] else item["names"]
+    note = f"{item['names'][0]}_README.txt"
+    names = [name for name in item.get("inside", []) if Path(name).suffix and name != note] if item["folder"] else item["names"]
     return {kind_of(name) for name in names if Path(name).suffix.lower() not in HELPERS | {".aae"}}
 
 
@@ -535,7 +533,9 @@ def full_name(head: str, below: list, kinds: set) -> str:
     elif kind == "Video" and lower & (EDITED | CUTS):
         kind, drop = "Video_Edited", drop | EDITED
     name = "_".join([head, *([kind] if kind else []), *(word for word in words if word.casefold() not in drop)])
-    return name[:120].rstrip("_- ")
+    if len(name) > 120:  # the end can be what tells two of them apart, so a short code stands for it
+        name = f"{name[:113].rstrip('_- ')}_{hashlib.sha256(name.encode()).hexdigest()[:6]}"
+    return name
 
 
 def name_events(items: list, root: str = "") -> None:
@@ -578,7 +578,7 @@ def name_events(items: list, root: str = "") -> None:
     for item in mine:
         event, head, below = split_event(item["folder_to"], root)
         if not head:
-            if item["folder"] and not item["why"] and event_year(root) and not item["folder_to"]:
+            if item["folder"] and item["why"] in ("", "camera card") and event_year(root) and not item["folder_to"]:
                 folders.append((item, re.sub(r"\s+", "_", root), []))
             continue
         if item["folder"] and (not item["why"] or item["why"] == "camera card"):  # websites and projects keep their names

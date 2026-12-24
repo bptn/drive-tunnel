@@ -2076,6 +2076,11 @@ class OrganizeScreen(Base):
         browser.handle("key", "y", [])
         self.assertTrue((root / "alpha plan.pdf").exists())
         self.assertIn("taller", browser.note)
+        browser.handle("key", "b", [])
+        self.d.shutil.get_terminal_size = lambda *a: os.terminal_size((100, 40))
+        browser.draw([])
+        browser.handle("key", "y", [])  # only how things are now has been on screen
+        self.assertTrue((root / "alpha plan.pdf").exists())
 
     def test_the_edit_project_warning_is_beside_accept(self):
         browser, root, _sent, frames, _config = self.sorting("y", "y")
