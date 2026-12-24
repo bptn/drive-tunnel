@@ -43,7 +43,7 @@ On a Mac that is already signed in ([setup](docs/setup.md), once), double-click 
 2. Press `U` in the folder you want, then drag a file or folder from Finder into the window.
 3. Check the list and the upload folder, then press `Y`.
 
-Click **ORGANIZE** to rename folders on a plugged-in drive. Highlight one folder and press `S` to organize it and everything inside it. Drop the naming-steps text file once, click the drive or drop it, then click **Rename these folders** and **Yes**. Nothing is deleted. Open **Uploads** and drop a folder when you want it in Drive. If this Mac is not signed in, the window opens on Organize and uploads stay closed. Details are in [docs/organize.md](docs/organize.md).
+Click **ORGANIZE** to rename folders on a plugged-in drive. Highlight one folder and press `S` to organize it and everything inside it. Drag in your naming steps file once, click the drive or drop it, then click **Rename these folders** and **Yes**. Nothing is deleted. Open **Uploads** and drop a folder when you want it in Drive. If this Mac is not signed in, the window opens on Organize and uploads stay closed. To sort any folder into a clearer layout, highlight it and press `A`. You see the before and after first, and `U` puts everything back. Details are in [docs/organize.md](docs/organize.md).
 
 To select several at once, press `O` on the upload screen and pick them in the Finder window.
 

@@ -83,7 +83,7 @@ class Plan(unittest.TestCase):
     def test_child_repeats_the_parent_event_and_year(self):
         self.folder("Northstar 2024 Baycity/Day1", filename="talk.mp4")
         item = self.names()["Northstar 2024 Baycity/Day1"]
-        self.assertEqual(item["new_name"], "Northstar_2024_Video_Day1")
+        self.assertEqual(item["new_name"], "Northstar_2024_Baycity_Video_Day1")
 
     def test_mixed_media_parent_stops_at_event_year_location(self):
         self.folder("Northstar 2024 Baycity/stills", filename="face.JPG")
@@ -149,7 +149,7 @@ class Plan(unittest.TestCase):
         self.folder("Northstar_2024_Baycity_Video_RawFootage_UPLOADED-TO-DRIVE")
         rows = self.names()
         self.assertEqual(rows["Northstar 2024 Baycity/00_Opening remarks"]["new_name"],
-                         "Northstar_2024_Video_Opening_remarks")
+                         "Northstar_2024_Baycity_Video_Opening_remarks")
         self.assertEqual(rows["Northstar_2024_Baycity_Video_RawFootage_UPLOADED-TO-DRIVE"]["action"], "keep")
 
     def test_card_copies_and_ingest_records_are_left_alone(self):
@@ -192,6 +192,108 @@ class Plan(unittest.TestCase):
         self.assertEqual(plan["counts"]["files"], 0)
 
 
+    def test_camera_raw_photos_and_video_are_recognized(self):
+        for number, (filename, kind) in enumerate({"a.CR3": "Photos", "a.arw": "Photos", "a.NEF": "Photos",
+                "a.dng": "Photos", "a.braw": "Video", "a.R3D": "Video", "a.mts": "Video", "a.avi": "Video",
+                "a.m4a": "Audio"}.items()):
+            folder = self.folder(f"Northstar 2024 Baycity/pics {number}", filename)
+            self.assertEqual(organize.file_kinds(folder), {kind: 1}, filename)
+            self.assertIn(f"_{kind}_", self.names()[f"Northstar 2024 Baycity/{folder.name}"]["new_name"])
+
+    def test_every_kind_of_media_is_counted_before_and_after(self):
+        folder = self.folder("Northstar 2024 Baycity", "a.CR3")
+        (folder / "a.xmp").touch()
+        plan = organize.build_plan(self.root, RULES)
+        self.assertEqual((plan["counts"]["photos"], plan["counts"]["files"]), (1, 1))
+        self.assertIn("1 photos, 0 sound files, 1 other files.", organize.render(plan))
+        (folder / "a.CR3").rename(folder / "a.braw")
+        with self.assertRaisesRegex(SystemExit, "changed after the plan"):
+            organize.apply_plan(self.root, plan)
+        self.assertTrue(folder.is_dir())
+        old = dict(plan, counts={"mov": 0, "mxf": 0, "mp4": 0, "files": 2})
+        with self.assertRaisesRegex(SystemExit, "Run plan again"):
+            organize.render(old)
+
+    def test_red_and_avchd_card_folders_stay(self):
+        self.folder("Northstar 2024 Baycity/A001_0101AB.RDM/A001_C001_0101AB.RDC", "A001_C001.R3D")
+        self.folder("Northstar 2024 Baycity/AVCHD/BDMV/STREAM", "00001.MTS")
+        self.folder("Northstar 2024 Baycity/a002.rdm", "A002.R3D")
+        self.folder("Northstar 2024 Baycity/day/avchd", "00002.MTS")
+        self.assertEqual(list(self.names()), ["Northstar 2024 Baycity", "Northstar 2024 Baycity/day"])
+
+
+    def test_city_day_and_stage_come_from_the_folders_above(self):
+        for path in ("Northstar 2024 Baycity/Day 1/Mainstage/A", "Northstar 2024 Baycity/Day 1/Harbor 2025/B",
+                     "Northstar 2024 Baycity/Mainstage/Lounge/C"):
+            self.folder(path)
+        self.folder("Northstar Baycity/Day 1/Harbor 2025")
+        self.folder("Northstar Baycity/2025/D")
+        rules = dict(RULES, components=["Day1", "Mainstage", "Lounge", "Interviews"])
+        rows = {item["path"]: item["new_name"] for item in organize.build_plan(self.root, rules)["changes"]}
+        self.assertEqual(rows["Northstar 2024 Baycity/Day 1/Mainstage/A"], "Northstar_2024_Baycity_Video_Day1_Mainstage_A")
+        self.assertEqual(rows["Northstar 2024 Baycity/Day 1/Harbor 2025/B"], "Harbor_2025_Video_B")
+        self.assertEqual(rows["Northstar 2024 Baycity/Day 1/Harbor 2025"], "Harbor_2025_Video")
+        self.assertEqual(rows["Northstar Baycity/Day 1/Harbor 2025"], "Harbor_2025_Video")
+        self.folder("Northstar 2024 Baycity/Harbor/E")
+        self.folder("2024/Northstar talks")
+        rows.update({item["path"]: item["new_name"] for item in organize.build_plan(self.root, rules)["changes"]})
+        self.assertEqual(rows["Northstar 2024 Baycity/Harbor"], "Harbor_YearUnconfirmed_Video")
+        self.assertEqual(rows["Northstar 2024 Baycity/Harbor/E"], "Harbor_YearUnconfirmed_Video_E")
+        self.assertEqual(rows["2024/Northstar talks"], "Northstar_2024_Video_talks")
+        self.assertEqual(rows["Northstar Baycity/2025/D"], "Northstar_2025_Baycity_Video_D")
+        self.assertEqual(rows["Northstar 2024 Baycity/Mainstage/Lounge/C"], "Northstar_2024_Baycity_Video_Lounge_C")
+
+    def test_the_subject_and_camera_team_come_from_above_unless_the_folder_says_its_own(self):
+        base = "Northstar 2024 Baycity/"
+        for path in ("Interviews/Camera One/A", "Interviews/Broll", "Interviews/Harbor 2025", "Interviews Broll/C"):
+            self.folder(base + path)
+        rules = dict(RULES, components=["Interviews", "Broll"])
+        rows = {item["path"][len(base):]: item["new_name"] for item in organize.build_plan(self.root, rules)["changes"]}
+        start = "Northstar_2024_Baycity_Video"
+        self.assertEqual(rows["Interviews/Camera One/A"], start + "_Interviews_CameraOne_A")
+        self.assertEqual(rows["Interviews/Broll"], start + "_Broll")
+        self.assertEqual(rows["Interviews/Harbor 2025"], "Harbor_2025_Video")
+        self.assertEqual(rows["Interviews Broll/C"], start + "_C")
+
+    def test_days_and_stages_are_read_however_they_are_spaced(self):
+        for name in ("Day 02", "Day02", "DAY_2", "day two"):
+            self.assertEqual(organize.boundary_matches(name, ["Day2"]), ["Day2"], name)
+        self.assertEqual(organize.boundary_matches("Day 12", ["Day1", "Day2"]), [])
+        self.assertEqual(organize.boundary_matches("Main Stage", ["Mainstage"]), ["Mainstage"])
+
+    def test_a_stage_is_a_word_not_part_of_one(self):
+        self.assertTrue(all(map(organize.is_place, ("Mainstage", "Lounges", "Executive Circle", "MainHall", "Ballroom"))))
+        self.assertFalse(any(map(organize.is_place, ("Challenge", "Mushroom", "Interviews"))))
+
+    def test_an_event_that_ends_in_digits_is_not_a_year(self):
+        rules = dict(RULES, events=["Harbor", "Harbor25"])
+        self.assertEqual(organize.spelled("Harbor25 2024", rules)[0], "Harbor25 2024")
+        self.assertEqual(organize.spelled("Harbor24", rules)[0], "Harbor 2024")
+
+    def test_filler_goes_only_when_there_is_a_subject_and_numbers_keep_folders_apart(self):
+        base = "Northstar 2024 Baycity/"
+        rules = dict(RULES, components=["Interviews"])
+        for name in ("Untitled folder 3", "misc stuff", "New ideas"):
+            self.folder(f"{base}plain/{name}")
+            self.folder(f"{base}{name} interviews")
+        for name in ("one/interviews folder 1", "one/interviews folder 2", "two/interviews misc", "two/interviews stuff"):
+            self.folder(base + name)
+        def plan():
+            return {item["path"]: item for item in organize.build_plan(self.root, rules)["changes"]}
+        rows = {path.removeprefix(base) if hasattr(path, "removeprefix") else path[len(base):]: item["new_name"]
+                for path, item in plan().items()}
+        start = "Northstar_2024_Baycity_Video_"
+        self.assertEqual(rows["plain/Untitled folder 3"], start + "Untitled_folder_3")
+        self.assertEqual(rows["New ideas interviews"], start + "Interviews_New_ideas")
+        self.assertEqual({rows["Untitled folder 3 interviews"], rows["misc stuff interviews"]},
+                         {start + "Interviews_3", start + "Interviews_misc_stuff"})
+        self.assertEqual({rows["one/interviews folder 1"], rows["one/interviews folder 2"]},
+                         {start + "Interviews_1", start + "Interviews_2"})
+        self.assertEqual({rows["two/interviews misc"], rows["two/interviews stuff"]},
+                         {start + "Interviews_misc", start + "Interviews_stuff"})
+        self.assertFalse(any("fuller" in item for item in plan().values()))
+
+
 class TopDown(unittest.TestCase):
     setUp, folder = Plan.setUp, Plan.folder
     rules = dict(RULES, events=["Northstar", "Harbor", "Star_Gala"], locations=["Baycity", "Lakeside"],
@@ -218,7 +320,7 @@ class TopDown(unittest.TestCase):
     def test_two_word_terms_and_several_components_are_kept(self):
         self.folder("Northstar 2024 Baycity/panel_discussions Lounges Day1", filename="a.mp4")
         item = self.names()["Northstar 2024 Baycity/panel_discussions Lounges Day1"]
-        self.assertEqual(item["new_name"], "Northstar_2024_Video_PanelDiscussions_Lounges_Day1")
+        self.assertEqual(item["new_name"], "Northstar_2024_Baycity_Video_PanelDiscussions_Lounges_Day1")
 
     def test_camera_card_video_makes_a_folder_mixed(self):
         folder = self.folder("Northstar 2024 Baycity raw Day1", filename="face.JPG")
@@ -239,7 +341,7 @@ class TopDown(unittest.TestCase):
         self.folder("Northstar 2024 Lakeside/Video Photos", filename="a.mp4")
         rows = self.names()
         self.assertEqual(rows["Northstar 2024 Baycity Video Photos"]["new_name"], "Northstar_2024_Baycity")
-        self.assertEqual(rows["Northstar 2024 Lakeside/Video Photos"]["new_name"], "Northstar_2024_Video_Photos")
+        self.assertEqual(rows["Northstar 2024 Lakeside/Video Photos"]["new_name"], "Northstar_2024_Lakeside_Video_Photos")
 
     def test_a_line_break_in_a_name_cannot_add_a_row_to_the_preview(self):
         self.folder("Northstar 2024\nrename  a  ->  b")
@@ -274,8 +376,8 @@ class TopDown(unittest.TestCase):
         self.folder("Northstar 2024 Baycity/Day1 footage/stills", filename="a.jpg")
         event = self.root / "Northstar 2024 Baycity"
         rows = self.plan(event)
-        self.assertEqual(rows["Day1 footage"]["new_name"], "Northstar_2024_Photos_RawFootage_Day1")
-        self.assertEqual(rows["Day1 footage/stills"]["new_name"], "Northstar_2024_Photos_stills")
+        self.assertEqual(rows["Day1 footage"]["new_name"], "Northstar_2024_Baycity_Photos_RawFootage_Day1")
+        self.assertEqual(rows["Day1 footage/stills"]["new_name"], "Northstar_2024_Baycity_Photos_Day1_stills")
         # the same names come out from further up or further down
         self.assertEqual(self.names()["Northstar 2024 Baycity/Day1 footage"]["new_name"], rows["Day1 footage"]["new_name"])
         self.assertEqual(self.plan(event / "Day1 footage")["stills"]["new_name"], rows["Day1 footage/stills"]["new_name"])
@@ -284,10 +386,10 @@ class TopDown(unittest.TestCase):
         self.folder("Northstar 2024 Baycity/Day1", filename="a.mp4")
         event = self.root / "Northstar 2024 Baycity"
         organize.apply_plan(event, organize.build_plan(event, self.rules))
-        self.assertTrue((event / "Northstar_2024_Video_Day1").is_dir())
+        self.assertTrue((event / "Northstar_2024_Baycity_Video_Day1").is_dir())
         self.assertEqual([path.name for path in event.glob("*_Drive_README.txt")], [])
         self.assertEqual(organize.undo(event), [])
-        self.assertEqual([path.name for path in event.iterdir()], ["Day1"])
+        self.assertEqual([path.name for path in event.iterdir() if not path.name.startswith("._")], ["Day1"])
 
     def test_a_folder_with_only_an_event_word_names_nothing_below_it(self):
         self.folder("NORTHSTAR_EVENTS/misc", filename="a.mp4")
@@ -401,7 +503,7 @@ class PlantedFiles(unittest.TestCase):
         (self.outside / "precious.txt").write_text("keep me")
 
     def untouched(self):
-        self.assertEqual(sorted(p.name for p in self.outside.iterdir()), ["precious.txt", "victim"])
+        self.assertEqual(sorted(p.name for p in self.outside.iterdir() if not p.name.startswith("._")), ["precious.txt", "victim"])
         self.assertEqual((self.outside / "precious.txt").read_text(), "keep me")
 
     def entry(self, **changes):
@@ -609,7 +711,7 @@ class FullNames(unittest.TestCase):
         self.assertEqual(self.new("NORTHSTAR 2024"), "Northstar_2024_Baycity")
         self.assertEqual(self.new("Northstar 2023"), "Northstar_2023_LocationUnconfirmed")
         self.assertEqual(self.new("HARBOR GALA 2026"), "Harbor\u00ae_Gala_2026_Baycity")
-        self.assertEqual(self.new("HARBOR GALA 2026/Footage"), "Harbor\u00ae_Gala_2026_Video_RawFootage")
+        self.assertEqual(self.new("HARBOR GALA 2026/Footage"), "Harbor\u00ae_Gala_2026_Baycity_Video_RawFootage")
 
     def test_a_written_city_wins_over_the_confirmed_one(self):
         self.folder("Northstar_2024_Farville_Video")
@@ -619,16 +721,16 @@ class FullNames(unittest.TestCase):
         for name in ("DAY 1 Card 1", "Day two Card 2", "DAY 1 - 11-06-2024"):
             self.folder("Northstar 2024/Footage/" + name)
         base = "Northstar 2024/Footage/"
-        self.assertEqual(self.new(base + "DAY 1 Card 1"), "Northstar_2024_Video_RawFootage_Day1_Card_1")
-        self.assertEqual(self.new(base + "Day two Card 2"), "Northstar_2024_Video_RawFootage_Day2_Card_2")
-        self.assertEqual(self.new(base + "DAY 1 - 11-06-2024"), "Northstar_2024_Video_RawFootage_Day1_11-06-2024")
+        self.assertEqual(self.new(base + "DAY 1 Card 1"), "Northstar_2024_Baycity_Video_RawFootage_Day1_Card_1")
+        self.assertEqual(self.new(base + "Day two Card 2"), "Northstar_2024_Baycity_Video_RawFootage_Day2_Card_2")
+        self.assertEqual(self.new(base + "DAY 1 - 11-06-2024"), "Northstar_2024_Baycity_Video_RawFootage_Day1_11-06-2024")
 
     def test_a_few_stills_do_not_change_what_a_subfolder_is(self):
         path = self.folder("Northstar 2024/Interviews", None)
         for number in range(9):
             (path / f"{number}.mov").write_bytes(b"x")
         (path / "still.jpg").write_bytes(b"x")
-        self.assertEqual(self.new("Northstar 2024/Interviews"), "Northstar_2024_Video_Interviews")
+        self.assertEqual(self.new("Northstar 2024/Interviews"), "Northstar_2024_Baycity_Video_Interviews")
 
     def test_camera_numbers_and_template_insides_are_left_alone(self):
         self.folder("Northstar 2024/Footage/09034919")
@@ -745,7 +847,7 @@ class FullNames(unittest.TestCase):
         (path / "Title templates").mkdir()
         for number in range(9):
             (path / "Title templates" / f"{number}.mov").write_bytes(b"x")
-        self.assertEqual(self.new("Northstar 2024/Stills"), "Northstar_2024_Photos_Stills")
+        self.assertEqual(self.new("Northstar 2024/Stills"), "Northstar_2024_Baycity_Photos_Stills")
 
     def test_moves_are_counted_apart_from_renames(self):
         self.assertEqual(organize.counted([{}, {}, {"to": "x"}], "rename", "move"), "rename 2 folders and move 1 item")
@@ -755,7 +857,7 @@ class FullNames(unittest.TestCase):
         plan = self.plan()
         self.assertEqual(plan["NORTSHTAR 2024"]["new_name"], "Northstar_2024_Baycity")
         item = plan["NORTSHTAR 2024/Atendees 2pm"]
-        self.assertEqual(item["new_name"], "Northstar_2024_Video_Attendees_2pm")
+        self.assertEqual(item["new_name"], "Northstar_2024_Baycity_Video_Attendees_2pm")
         self.assertIn("Atendees becomes Attendees", item["note"])
         self.assertIn("Atendees becomes Attendees", organize.render(organize.build_plan(self.root, self.RULES)))
 
@@ -771,7 +873,7 @@ class FullNames(unittest.TestCase):
             organize.apply_plan(self.root, organize.build_plan(self.root, self.RULES))
         middle = sorted(str(path) for path in self.root.rglob("*"))
         done = organize.apply_plan(self.root, organize.build_plan(self.root, self.RULES))
-        self.assertEqual([entry["new"] for entry in done], ["Northstar_2024_Video_Attendees_2pm"])
+        self.assertEqual([entry["new"] for entry in done], ["Northstar_2024_Baycity_Video_Attendees_2pm"])
         self.assertTrue((self.root / "Northstar 2024/Atendees 2pm/clip.MOV").is_file())  # through both shortcuts
         self.assertEqual(organize.undo(self.root), [])
         self.assertEqual(sorted(str(path) for path in self.root.rglob("*")), middle)
@@ -839,7 +941,7 @@ class FullNames(unittest.TestCase):
     def test_a_misspelled_event_folder_chosen_directly_still_names_what_is_inside(self):
         self.folder("Nortshtar 2024/Footage")
         plan = organize.build_plan(self.root / "Nortshtar 2024", self.RULES)
-        self.assertEqual(plan["changes"][0]["new_name"], "Northstar_2024_Video_RawFootage")
+        self.assertEqual(plan["changes"][0]["new_name"], "Northstar_2024_Baycity_Video_RawFootage")
 
     def test_other_words_and_names_are_not_corrected(self):
         for name in ("Speakers", "Audit", "Marlowe", "Interviewed", "Harper", "clip"):
@@ -854,6 +956,16 @@ class FullNames(unittest.TestCase):
                                          "Written as: Harbor Gala = Harbor_Gala\nContentType: Video, Photos.\n")
         self.assertEqual(rules["confirmed"], [["Northstar 2024", "Baycity"], ["Harbor 2025", "Baycity"]])
         self.assertEqual(rules["written_as"], {"Harbor Gala": "Harbor_Gala"})
+
+
+class SameThing(unittest.TestCase):
+    def test_only_an_empty_file_on_exfat_goes_by_its_date(self):
+        high = organize.MADE_UP + 5
+        self.assertTrue(organize.same_identity([high, 1.5], [high + 9, 1.5]))
+        self.assertFalse(organize.same_identity([high, 1.5], [high, 1.6]))
+        self.assertFalse(organize.same_identity([7, 1.5], [8, 1.5]))
+        self.assertFalse(organize.same_identity([7, 1.5], []))
+        self.assertFalse(organize.same_identity([7, 1.5], None))  # a round that stopped before it was written down
 
 
 if __name__ == "__main__":

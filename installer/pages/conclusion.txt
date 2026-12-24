@@ -1,3 +1,7 @@
-Drive Tunnel is in your Applications folder.
+Drive Tunnel is installed
 
-The first time you open it, have the connection file ready (its name usually starts with client_secret). Drag it into the window, press Enter, then sign in with your work account.
+New to Drive Tunnel? It should open in a moment. If it doesn't, open it from your Applications folder. Drive Tunnel runs in a plain text window. That's normal. It will guide you through setup.
+
+Like using Terminal? Type drive-tunnel in any Terminal window to open it there.
+
+Updating? Open it from your Applications folder to carry on where you left off.

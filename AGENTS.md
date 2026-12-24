@@ -10,7 +10,10 @@ The user owns the product and makes the calls. Grok drafted the first version. C
 
 - `main` has the full-screen view, the upload queue and account switching, reviewed by Codex (notes in `docs/reviews/`).
 - Branch from `main`.
+- Name suggestions: follow [docs/ai-organizer-plan.md](docs/ai-organizer-plan.md). The first version is plain code, no AI. `evidence.py` works out what a folder holds, and `suggestions()` gives each folder its name with and without that. Nothing in the app calls it yet, and it renames nothing. Work goes into the `ai-organizer` branch, and the final test folders stay off this repo.
 - The folder organizer is the **ORGANIZE** tab in the full-screen view, and `organize.py` ([docs/organize.md](docs/organize.md)). It renames folders only after a yes. It moves only two things, both undoable: shared logos, music and sound effects into `Shared_MultiEvent_PromotionalAssets`, and disk speed tests into `_NotEventMedia`. Other loose files stay where they are, and it never deletes. `compress.py` makes one stored zip beside each event folder, or beside the folder or file highlighted with `C`, and compares it byte for byte before giving it its name. The word lists stay in the user's own rules file. Do not commit that file or quote its names. Delete-after-yes is still not built.
+
+- On 2026-12-23 the owner changed the direction: the organizer should use common sense on any folder, with event footage as one part of it. `tidy.py` makes the preview (Python first, then Amazon Ergo 1.0 for what is left) and `arrange.py` moves files and puts them back. `A` on the ORGANIZE tab runs both ([docs/organize.md](docs/organize.md)). Test it with made-up names only. Every file `arrange.py` touches must be the one that was previewed, nothing may be replaced, and the way back is saved before the first move. `TEST_DISKS=1` also runs its tests on made-up ExFAT, APFS and Mac OS Extended disks, with an eject before putting back ([docs/drives.md](docs/drives.md)). `tidy.finish` sends names only with `send=True`, which is the person's yes. Do not add more word lists to `evidence.py`; the app does not use it.
 
 ## Rules
 
@@ -35,8 +38,12 @@ Everything is in `drive_tunnel.py`.
 - `Browser` is the full-screen view. `run_picker` is the older `dest` picker, which leads into it.
 - A folder dropped into the view arrives as a folder. `sync` uploads only its contents.
 
-- `first_time` asks for the connection file when a computer has none. Then the usual sign-in follows.
-- `installer/build.sh` makes the Mac installer ([docs/install.md](docs/install.md)). The app only opens Terminal on `Drive Tunnel.command`, with its own Python. `DRIVE_TUNNEL_APP` marks that copy, and only that copy looks for a newer release (`newer_version`). A new `.py` file must be added to the `cp` line there.
+- `filetypes.py` is the one list of video, photo, sound and helper file types. `organize.py` and `evidence.py` both use it.
+- The first start has three steps: `first_time` (connection file), `sign_in_step`, then `Browser.setup` (upload folder). Each is skipped once its result is saved, so quitting partway continues at the same step. Enter alone never skips the first one.
+- Someone who skips a step can finish it by opening FOLDERS or UPLOADS: `Browser.finish_setup` leaves the view, runs `set_up`, and comes back.
+- `Latest` keeps only the newest message on screen during steps 1 and 2.
+- `Browser.ask_to_share` runs after the first upload finishes, never during setup.
+- `installer/build.sh` makes the Mac installer ([docs/install.md](docs/install.md)). The app only opens Terminal on `Drive Tunnel.command`, with its own Python. `DRIVE_TUNNEL_APP` marks that copy, and only that copy looks for a newer release (`newer_version`). A new `.py` file must be added to the `cp` line there. `installer/drive-tunnel` starts it from Terminal, through a link in `/usr/local/bin`. `installer/scripts` opens the app after a first install only, and refuses to replace a running copy. The help contact comes from `installer/contact.txt`, which git ignores. Never commit it, and never attach a `-private` installer to a release.
 
 ## Behavior to know about
 

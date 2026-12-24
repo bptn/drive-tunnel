@@ -18,13 +18,14 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
-MEDIA = {".mov", ".mxf", ".mp4"}
+import filetypes
+
 SKIP_FILES = {".ds_store", ".drive-tunnel-organize-plan.json", ".drive-tunnel-organize-undo.json"}
 CARD_ROOTS = {"DCIM", "PRIVATE", "XDROOT", "SONY"}
 ADOBE_PREFIXES = ("Adobe Premiere Pro", "Adobe After Effects", "Premiere Composer Files")
 # Three digits, then a letter or underscore. A year such as 2024 must not match.
-# Six or more digits alone is a folder a camera or recorder made.
-CARD_NAME = re.compile(r"^(\d{3}[_A-Z][_A-Z0-9]*|\d{6,})$")
+# Six or more digits alone is a folder a camera or recorder made. RDM and RDC folders are one RED card or clip.
+CARD_NAME = re.compile(r"^(\d{3}[_A-Z][_A-Z0-9]*|\d{6,}|(?i:.+\.(RDM|RDC)|AVCHD|BDMV))$")
 # What is inside a template or project package finds its files by folder name.
 TEMPLATE = re.compile(r"(?<![A-Za-z])templates?(?![A-Za-z])", re.IGNORECASE)
 SPEED_TEST = re.compile(r"disk[ _-]?speed[ _-]?test([ _-]?temp)?[ _-]?\d*(\.(tmp|dat|bin))?", re.IGNORECASE)
@@ -34,9 +35,19 @@ EVENT_WORDS = ("Attendees", "Audience", "Ceremony", "Entrance", "Footage", "High
                "Keynote", "Networking", "Photographer", "Reception", "Registration", "Speaker", "Speakers",
                "Sponsor", "Sponsors", "Testimonials", "Videographer", "Volunteers")
 SHARED_KINDS = ("Shared_Audio_SoundEffects", "Shared_Audio_Music", "Shared_PromotionalAssets_Logos")
+FROM_ABOVE = ("location", "places", "subjects", "teams", "guess")  # what belongs to one event and year
 KIND_LABELS = {"RawFootage", "Edited"}
 RAW_WORDS = ("rawfootage", "rushes", "footage", "original", "raw")
 EDITED_WORDS = ("exported", "edited", "exports", "export", "recap", "outro", "sizzle", "edit")
+# A stage or area, as opposed to what was filmed there. Subfolders take it, like the day.
+PLACE = re.compile(r"(?<![A-Za-z])([A-Za-z]*stage|[A-Za-z]*lounge|hall|(ball|green|break|class)?room|theat(er|re)|circle|suite|"
+                   r"pavilion)s?(?![A-Za-z])", re.IGNORECASE)
+# What was filmed. Subfolders take it too, unless they say something of their own.
+FOOTAGE = {"interviews", "interview", "broll", "panel", "panels", "paneldiscussion", "paneldiscussions", "keynote",
+           "keynotes", "behindthescenes", "bts", "headshot", "headshots", "testimonial", "testimonials"}
+# These say nothing, so they go once the name has something better. "New" goes only from "new folder".
+FILLER = {"misc", "miscellaneous", "stuff", "untitled", "folder"}
+YEAR_EDGE = r"(?<=[A-Za-z]{4})(?=20\d\d(?!\d))|(?<=20\d\d)(?=[A-Za-z])"  # "Harbor2024" is two words, "C2024" is a clip
 PLAN_NAME = ".drive-tunnel-organize-plan.json"
 UNDO_NAME = ".drive-tunnel-organize-undo.json"
 # Copies of a camera card and the copy tool's own records: paths inside them must not change.
@@ -140,6 +151,16 @@ def complete(rules: dict) -> None:
     rules["locations"] += [city for _named, city in rules["confirmed"] if city not in rules["locations"]]
 
 
+def short_year(name: str, rules: dict) -> str:
+    """'Northstar25' is Northstar 2025. Only when it is joined to an event: "northstar_25" may be the 25th clip."""
+    events = {event.casefold() for event in rules["events"]}  # one may really be called "Harbor25"
+    for event in sorted(rules["events"], key=len, reverse=True):
+        start = word_pattern(event).rsplit("(?!", 1)[0]
+        name = re.sub(rf"({start})(2\d)(?!\d)", lambda match: match.group() if match.group().casefold() in events
+                      else f"{match.group(1)} 20{match.groups()[-1]} ", name, flags=re.IGNORECASE)
+    return name
+
+
 def one_slip(word: str, right: str) -> bool:
     """One letter missing, one too many, or one out of its place, inside the word.
 
@@ -159,6 +180,7 @@ def spelled(name: str, rules: dict) -> tuple:
 
     Only the owner's own list, the words in the rules and a few event words are used, and the plan shows each one.
     """
+    name = short_year(re.sub(YEAR_EDGE, " ", name), rules).strip()
     told = {wrong.casefold(): right for wrong, right in rules.get("spelling", {}).items()}
     known = {word.casefold(): word for word in EVENT_WORDS}
     for key in ("events", "locations", "content_types", "components", "contractors"):
@@ -195,15 +217,18 @@ def comma_words(blob: str) -> list:
 
 
 def count_media(root: Path) -> dict:
-    counts = {"mov": 0, "mxf": 0, "mp4": 0, "files": 0}
+    """MOV, MXF and MP4 one by one, other video, photos and sound by kind, and the rest as "files"."""
+    counts = {"mov": 0, "mxf": 0, "mp4": 0, "video": 0, "photos": 0, "audio": 0, "files": 0}
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [name for name in dirnames if name not in {".Trashes", ".Spotlight-V100", ".fseventsd"}]
         for name in filenames:
             if name.lower() in SKIP_FILES or name.startswith("._") or name.endswith("_README.txt"):
                 continue
-            ext = Path(name).suffix.lower()
-            if ext in MEDIA:
+            ext = filetypes.extension(name)
+            if ext[1:] in ("mov", "mxf", "mp4"):
                 counts[ext[1:]] += 1
+            elif filetypes.format_of(name):
+                counts[filetypes.format_of(name).lower()] += 1
             else:
                 counts["files"] += 1
     return counts
@@ -215,7 +240,7 @@ def protected(path: Path, root: Path) -> bool:
         return True
     if any(TEMPLATE.search(part) for part in relative.parts[:-1]):  # the template folder itself may be renamed
         return True
-    return bool(CARD_NAME.match(path.name)) or any(RECORDS.search(part) for part in relative.parts)
+    return any(CARD_NAME.match(part) or RECORDS.search(part) for part in relative.parts)
 
 
 NUMBER_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
@@ -223,11 +248,13 @@ NUMBER_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "
 
 def word_pattern(word: str) -> str:
     """'Panel Discussions' also matches Panel_Discussions and PanelDiscussions, and 'Day1' DAY 1 and Day one."""
-    pieces = [re.escape(piece) for piece in re.split(r"[\s_-]+", word.strip()) if piece]
+    spaced = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", word.strip())  # CameraOne is also "Camera One"
+    spaced = re.sub(r"^(main|back|side)(?=stage$)", r"\1 ", spaced, flags=re.IGNORECASE)
+    pieces = [re.escape(piece) for piece in re.split(r"[\s_-]+", spaced) if piece]
     numbered = re.fullmatch(r"([A-Za-z]+)(\d)", word.strip())
     if numbered:
         base, digit = numbered.groups()
-        pieces = [base, f"(?:{digit}|{NUMBER_WORDS[int(digit)]})"]
+        pieces = [base, f"(?:0?{digit}|{NUMBER_WORDS[int(digit)]})"]
     joined = r"[\s_\u00ae-]*".join(pieces)  # a registered mark may follow a company name
     return rf"(?<![A-Za-z0-9]){joined}(?![A-Za-z0-9])"
 
@@ -266,15 +293,9 @@ def kind_word(name: str) -> str | None:
     return None
 
 
-def kind_of(filename: str) -> str | None:
-    ext = Path(filename).suffix.lower()
-    if ext in MEDIA:
-        return "Video"
-    if ext in {".jpg", ".jpeg", ".png", ".heic", ".tif", ".tiff"}:
-        return "Photos"
-    if ext in {".wav", ".aif", ".aiff", ".mp3", ".aac"}:
-        return "Audio"
-    return None
+def media_counts(counts: dict) -> dict:
+    """The counts that must be the same before and after a rename."""
+    return {key: count for key, count in counts.items() if key != "files"}
 
 
 def file_kinds(directory: Path) -> Counter:
@@ -287,7 +308,7 @@ def file_kinds(directory: Path) -> Counter:
     except OSError:
         return kinds
     for name in names:
-        kind = None if name.startswith("._") else kind_of(name)
+        kind = None if name.startswith("._") else filetypes.format_of(name)
         path = directory / name
         if kind and not path.is_symlink() and path.is_file():
             kinds[kind] += 1
@@ -376,10 +397,34 @@ def is_event_folder(name: str, rules: dict) -> bool:
     return name.startswith("Shared_") or bool(facts["event"] and (facts["years"] or "YearUnconfirmed" in name))
 
 
-def handed_down(facts: dict, inherited: dict) -> dict:
+def is_day(word: str) -> bool:
+    return bool(re.fullmatch(r"day[\s_-]*\d+", word, re.IGNORECASE))
+
+
+def is_place(word: str) -> bool:
+    return bool(PLACE.search(re.sub(r"(?<=[a-z])(?=[A-Z])", " ", word)))
+
+
+def is_footage(word: str) -> bool:
+    return re.sub(r"[\s_-]", "", word).casefold() in FOOTAGE
+
+
+def own_subject(facts: dict) -> bool:
+    """The folder says what it holds, so the subject above does not apply."""
+    return "PromotionalAssets" in facts["contents"] or any(
+        not is_day(word) and not is_place(word) for word in facts["components"])
+
+
+def other_event(facts: dict, inherited: dict) -> bool:
+    """This folder is for another event or year than the one above, so that one's city, days and stages do not apply."""
+    return any(facts[many] and inherited.get(key) and facts[many] != [inherited[key]]
+               for key, many in (("event", "events"), ("year", "years")))
+
+
+def handed_down(name: str, facts: dict, inherited: dict, rules: dict) -> dict:
     """What a folder's subfolders take from it, whether or not the folder itself can be renamed.
 
-    Its own clear event and year replace the ones from above. If it names two, neither is passed on.
+    Its own clear event, year, city, day and stage replace the ones from above. If it names two, neither is passed on.
     """
     context = dict(inherited)
     for key, found in (("event", facts["events"]), ("year", facts["years"])):
@@ -389,9 +434,47 @@ def handed_down(facts: dict, inherited: dict) -> dict:
             context.pop(key, None)
     if len(facts["events"]) > 1:
         context.pop("year", None)
+    if other_event(facts, inherited):
+        for key in FROM_ABOVE:
+            context.pop(key, None)
+        if context.get("event") != inherited.get("event") and inherited.get("event") and not facts["years"]:
+            context.pop("year", None)
+    if facts["locations"]:
+        context["location"] = facts["location"]
+    elif not context.get("location") and context.get("event"):
+        context["location"] = written_place(name, facts, rules) or confirmed_city(
+            context["event"], context.get("year"), rules)
     if facts["kind"]:  # camera originals and finished exports stay that all the way down
         context["kind"] = facts["kind"]
+    places = context.get("places", [])
+    for alike in (is_day, is_place):
+        own = [word for word in facts["components"] if alike(word)]
+        if own:
+            places = [word for word in places if not alike(word)] + own[:1 if len(own) == 1 else 0]
+    context["places"] = places
+    if own_subject(facts):
+        context["subjects"] = [word for word in facts["components"] if is_footage(word)]
+        if len(context["subjects"]) > 1:  # it holds several, so it cannot speak for what is inside
+            context["subjects"] = []
+    if facts["contractors"]:
+        context["teams"] = facts["contractors"] if len(facts["contractors"]) == 1 else []
     return context
+
+
+def without_filler(words: list) -> tuple:
+    """(the words that say something, the same with the number that followed the filler)."""
+    kept, numbered, dropped = [], [], False
+    for at, word in enumerate(words):
+        low = word.casefold()
+        if low in FILLER or (low == "new" and words[at + 1:at + 2] and words[at + 1].casefold() == "folder"):
+            dropped = True
+        elif dropped and word.isdigit():
+            numbered.append(word)
+        else:
+            kept.append(word)
+            numbered.append(word)
+            dropped = False
+    return kept, numbered
 
 
 def walk_dirs(root: Path, only: str = "") -> list:
@@ -501,10 +584,18 @@ def target_of(root: Path, item: dict) -> Path:
     return root / item["to"] if item.get("to") else (root / item["path"]).parent / item["new_name"]
 
 
-def propose(path: Path, root: Path, rules: dict, inherited: dict) -> dict:
+def propose(path: Path, root: Path, rules: dict, inherited: dict, found: dict | None = None) -> dict:
+    """The plan's row for one folder. `found` is what evidence.py read in its files: they only fill gaps."""
+    found = found or {}
+    subject = found.get("subject")
     relative = path.relative_to(root)
     name, fixed = spelled(path.name, rules)
     facts = own_facts(name, rules)
+    if other_event(facts, inherited):
+        inherited = {key: value for key, value in inherited.items() if key not in FROM_ABOVE}
+        if facts["event"] and inherited.get("event") and facts["event"] != inherited["event"]:
+            inherited.pop("year", None)  # Harbor inside Northstar 2024 need not be from 2024
+    guess = inherited.get("guess", {})
     if path.name in SHARED_KINDS and not inherited.get("shared") and not inherited.get("event"):
         return shared_row(relative, relative.name)  # named before there was one place for these
     if path.name.startswith("Shared_") or path.name == NOT_MEDIA:
@@ -512,8 +603,10 @@ def propose(path: Path, root: Path, rules: dict, inherited: dict) -> dict:
     for key, what in (("events", "event"), ("locations", "city"), ("years", "year")):
         if len(facts[key]) > 1:
             return row(relative, "needs-decision", "", f"The name has more than one {what}. Nothing was guessed.")
-    event = facts["event"] or inherited.get("event")
-    year = facts["year"] or inherited.get("year") or "YearUnconfirmed"
+    event = facts["event"] or inherited.get("event") or found.get("event") or guess.get("event")
+    if guess.get("event") != event or (found.get("year") and found["year"] != guess.get("year", found["year"])):
+        guess = {}  # what these files say beats what the files of the whole folder above say
+    year = facts["year"] or inherited.get("year") or found.get("year") or guess.get("year") or "YearUnconfirmed"
     top = len(relative.parts) == 1 and not inherited.get("inside")
     if inherited.get("shared") and not facts["event"]:
         return row(relative, "keep", relative.name, "Inside shared material. Left as it is.")
@@ -526,6 +619,12 @@ def propose(path: Path, root: Path, rules: dict, inherited: dict) -> dict:
         kinds, words = Counter(), set()
     words.update(facts["contents"])
     mixed = len(kinds) > 1 or len(words) > 1
+    if subject == "PromotionalAssets":
+        facts["contents"] = facts["contents"] or [subject]
+    elif subject and subject not in map(label, facts["components"]):
+        facts["components"] = [*facts["components"], subject]
+    for key in ("components", "contractors"):
+        facts[key] = [word for word in found.get(key, []) if word not in facts[key]] + facts[key]
     content = facts["contents"]  # every one the folder itself states
     if not content and "Logos" in facts["components"]:
         content = ["PromotionalAssets"]
@@ -540,26 +639,44 @@ def propose(path: Path, root: Path, rules: dict, inherited: dict) -> dict:
     kind = facts["kind"]
     if not kind and (content == ["Video"] or (not content and kinds["Video"])):
         kind = inherited.get("kind") or ("RawFootage" if holds_cards(path) else None)
+    if not top:
+        facts["location"] = facts["location"] or inherited.get("location") or found.get("location") or guess.get("location")
+        places = [word for word in inherited.get("places", []) + guess.get("places", []) if word not in facts["components"] and not any(
+            alike(word) and any(map(alike, facts["components"])) for alike in (is_day, is_place))]
+        above = [] if own_subject(facts) else inherited.get("subjects", [])
+        facts["components"] = places + above + facts["components"]
+        facts["contractors"] = facts["contractors"] or inherited.get("teams", [])
+    fuller = []  # names that keep more of the old words, for when two folders would get the same one
     parts = [event_label(event, rules), year]
     if top and not facts["location"]:
-        facts["location"] = written_place(name, facts, rules) or confirmed_city(event, year, rules)
+        facts["location"] = written_place(name, facts, rules) or confirmed_city(event, year, rules) or found.get("location")
     if top:
         parts.append(label(facts["location"]) if facts["location"] else "LocationUnconfirmed")
     elif facts["location"]:
         parts.append(label(facts["location"]))
     stated = facts["contents"] or facts["kind"] or facts["components"] or facts["contractors"]
-    if top and not stated and not mixed:  # nothing to add but its own other words
+    if top and not stated and not mixed and not found:  # nothing to add but its own other words
         parts += [word for word in other_words(name, rules) if word != facts["location"]]
-    elif not (top and mixed):  # a top folder holding several kinds stops at the place
+    elif top and mixed:  # it stops at the place, unless everything in it has one subject
+        if subject and subject.casefold() not in [part.casefold() for part in parts]:
+            parts.append(subject)
+    else:
         for word in (*content, kind, *facts["components"], *facts["contractors"]):
             if word and label(word).casefold() not in [part.casefold() for part in parts]:
                 parts.append(label(word))
-        parts += [word for word in other_words(name, rules) if word != facts["location"]]  # repeats too: "Day 2 Card 2" is not "Day 2 Card"
+        rest = [word for word in other_words(name, rules) if word != facts["location"]]  # repeats too: "Day 2 Card 2" is not "Day 2 Card"
+        about = [word for word in facts["components"] if not is_day(word) and not is_place(word)]
+        if about or "PromotionalAssets" in content:
+            kept, numbered = without_filler(rest)
+            fuller = ["_".join(parts + words) for words in (numbered, rest) if words != kept]
+            rest = kept
+        parts += rest
     new_name = "_".join(parts)
-    note = "Event and year come from the parent." if not facts["event"] or not facts["year"] else "Built only from words already on the folder."
+    note = "Some of it comes from the file names." if found else "Event and year come from the parent." if not facts["event"] or not facts["year"] else "Built only from words already on the folder."
     if top and "LocationUnconfirmed" in parts:
         note = "No city was written on the folder, so the name says LocationUnconfirmed."
-    return with_spelling(ready_or_same(relative, new_name, note), fixed)
+    item = with_spelling(ready_or_same(relative, new_name, note), fixed)
+    return dict(item, fuller=fuller) if fuller else item
 
 
 def with_spelling(item: dict, fixed: list) -> dict:
@@ -582,6 +699,22 @@ def row(relative: Path, action: str, new_name: str, note: str) -> dict:
 def ready_or_same(relative: Path, new_name: str, note: str) -> dict:
     action = "keep" if relative.name == new_name else "rename"
     return row(relative, action, new_name, note)
+
+
+def keep_apart(root: Path, changes: list) -> None:
+    """Folders that lost only filler words, and would now share a name, get their number back, or else the words."""
+    while True:
+        used = Counter(target_of(Path("."), item).as_posix().casefold() for item in changes if item["new_name"])
+        clashing = [item for item in changes if item.get("fuller") and (
+            used[target_of(Path("."), item).as_posix().casefold()] > 1
+            or taken(item, root / item["path"], target_of(root, item)))]
+        if not clashing:
+            break
+        for item in clashing:
+            item["new_name"] = item["fuller"].pop(0)
+            item["action"] = "keep" if item["new_name"] == Path(item["path"]).name else "rename"
+    for item in changes:
+        item.pop("fuller", None)
 
 
 def settle_targets(changes: list) -> None:
@@ -615,6 +748,14 @@ def identity(path: Path) -> list:
     return [info.st_ino, getattr(info, "st_birthtime", 0)]
 
 
+MADE_UP = 2 ** 63  # exFAT gives an empty file a number from here up, and a new one now and then
+
+
+def same_identity(now: list, known: list | None) -> bool:
+    """`known` is empty if a round stopped before it was written down. Then nothing matches."""
+    return now == known or (bool(known) and len(known) == 2 and now[1] == known[1] and min(now[0], known[0]) >= MADE_UP)
+
+
 def digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -630,14 +771,18 @@ def event_above(root: Path, rules: dict) -> dict:
     for folder in reversed([chosen, *chosen.parents]):
         if folder == home or folder in home.parents or folder.parent == Path("/Volumes"):
             continue
-        facts = own_facts(spelled(folder.name, rules)[0], rules)
+        name = spelled(folder.name, rules)[0]
+        facts = own_facts(name, rules)
         if context or (facts["event"] and facts["year"]):
-            context = handed_down(facts, {**context, "inside": True})
+            context = handed_down(name, facts, {**context, "inside": True}, rules)
     return context
 
 
-def build_plan(root: Path, rules: dict, only: str = "") -> dict:
-    """What would change inside `root`. With `only`, just that folder in it and everything below."""
+def build_plan(root: Path, rules: dict, only: str = "", found: dict | None = None) -> dict:
+    """What would change inside `root`. With `only`, just that folder in it and everything below.
+
+    `found` gives a folder's path what evidence.py read in its files. Without it, only the rules are used.
+    """
     if any(part in CARD_ROOTS or part.startswith(ADOBE_PREFIXES) or RECORDS.search(part) or CARD_NAME.match(part)
            for part in (root / only).parts) or any(TEMPLATE.search(part) for part in root.parts):
         raise SystemExit("This is a camera card, template, editing or copy-log folder. Choose the event folder above it.")
@@ -648,12 +793,19 @@ def build_plan(root: Path, rules: dict, only: str = "") -> dict:
         inherited_by[Path(".")]["shared"] = True
     for path in walk_dirs(root, only):  # parents come before their subfolders
         inherited = inherited_by.get(path.parent.relative_to(root), {})
-        changes.append(propose(path, root, rules, inherited))
-        facts = own_facts(spelled(path.name, rules)[0], rules)
-        inherited_by[path.relative_to(root)] = handed_down(facts, inherited)
+        inside_it = (found or {}).get(path, {})
+        changes.append(propose(path, root, rules, inherited, inside_it))
+        name = spelled(path.name, rules)[0]
+        handed = handed_down(name, own_facts(name, rules), inherited, rules)
+        guess = {key: inside_it[key] for key in ("event", "year", "location") if inside_it.get(key)}
+        if guess:  # read in its files, so kept apart from what is written on the folders
+            guess["places"] = [word for word in inside_it.get("components", []) if is_day(word) or is_place(word)]
+            handed["guess"] = {**{key: handed[key] for key in ("event", "year") if handed.get(key)}, **guess}
+        inherited_by[path.relative_to(root)] = handed
         if path.name.startswith("Shared_") or changes[-1].get("to"):
             inherited_by[path.relative_to(root)]["shared"] = True
     changes += speed_tests(root, only)
+    keep_apart(root, changes)
     settle_targets(changes)
     for item in changes:
         if item["action"] != "rename":
@@ -691,9 +843,13 @@ def counted(items: list, rename: str, move: str) -> str:
 
 
 def render(plan: dict) -> str:
+    if "photos" not in plan["counts"]:
+        raise SystemExit("This plan was made by an older version. Run plan again.")
     lines = [
         f"Media before: {plan['counts']['mov']} MOV, {plan['counts']['mxf']} MXF, "
-        f"{plan['counts']['mp4']} MP4, {plan['counts']['files']} other files.",
+        f"{plan['counts']['mp4']} MP4, {plan['counts']['video']} other video, "
+        f"{plan['counts']['photos']} photos, {plan['counts']['audio']} sound files, "
+        f"{plan['counts']['files']} other files.",
         "No folder will be deleted. Camera files stay under their current names.",
         "",
     ]
@@ -778,7 +934,7 @@ def write_text_safely(path: Path, text: str) -> None:
 def is_folder(path: Path, known: list) -> bool:
     """True if this is the very folder the organizer renamed, not another with its name."""
     try:
-        return not path.is_symlink() and (path.is_dir() or path.is_file()) and identity(path) == known
+        return not path.is_symlink() and (path.is_dir() or path.is_file()) and same_identity(identity(path), known)
     except OSError:
         return False
 
@@ -904,19 +1060,15 @@ def apply_plan(root: Path, plan: dict) -> list:
         raise SystemExit("An earlier rename or undo on this disk did not finish. Put the old names back first.")
     only = plan.get("only", "")
     before = count_media(root / only)
-    if (before["mov"], before["mxf"], before["mp4"]) != (
-        plan["counts"]["mov"],
-        plan["counts"]["mxf"],
-        plan["counts"]["mp4"],
-    ):
-        raise SystemExit("The MOV, MXF, or MP4 count changed after the plan was written. Run plan again.")
+    if media_counts(before) != media_counts(plan["counts"]):
+        raise SystemExit("The video, photo or sound count changed after the plan was written. Run plan again.")
     renames = [item for item in plan["changes"] if item["action"] == "rename"]
     renames.sort(key=lambda item: item["path"].count("/"), reverse=True)
     if not renames:
         raise SystemExit("No renames are ready. Nothing was changed.")
     preflight(root, renames)
     if plan.get("identity") != identity(root) or any(
-        item.get("identity") != identity(root / item["path"]) for item in renames
+        not same_identity(identity(root / item["path"]), item.get("identity") or []) for item in renames
     ):
         raise SystemExit("These are not the folders that were previewed. Make a new plan.")
     done = []
@@ -972,7 +1124,7 @@ def apply_plan(root: Path, plan: dict) -> list:
             now += [root / item["to"] for item in renames if item.get("to") and item["path"] != only]
             found = [count_media(place) for place in now if place.is_dir()]
             after = {key: sum(one[key] for one in found) for key in before}
-        if (before["mov"], before["mxf"], before["mp4"]) != (after["mov"], after["mxf"], after["mp4"]):
+        if media_counts(before) != media_counts(after):
             raise SystemExit("Media counts changed.")
         save_undo(root, record, done, root_readme, follows, unfinished=False)
     except BaseException as exc:  # Ctrl-C too

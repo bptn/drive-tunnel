@@ -1,0 +1,20 @@
+#!/bin/bash
+# Runs as an administrator before anything is copied. Never closes a running copy: it may be uploading.
+APP="/Applications/Drive Tunnel.app"
+running() {
+    # Opened from Applications, or with `drive-tunnel` in Terminal.
+    /usr/bin/pgrep -qf '^(/Applications/Drive Tunnel\.app/Contents/Resources/)?python/bin/python3\.14 -I -B (/Applications/Drive Tunnel\.app/Contents/Resources/)?drive_tunnel\.py'
+    case $? in 0) return 0 ;; 1) return 1 ;; *) exit 1 ;; esac  # can't tell: change nothing
+}
+
+rm -f "$(dirname "$0")/first-install"
+[ -e "$APP" ] || touch "$(dirname "$0")/first-install"  # read by postinstall
+
+person=$(/usr/bin/stat -f %Su /dev/console)
+while running; do
+    [ "$person" != root ] && [ "$person" != loginwindow ] || exit 1  # nobody there to ask
+    /bin/launchctl asuser "$(/usr/bin/id -u "$person")" /usr/bin/sudo -u "$person" /usr/bin/osascript >/dev/null 2>&1 \
+        -e 'display dialog "Drive Tunnel is open. Go to its window and press Q to quit. If it is still asking you to set up, close its window instead. Unfinished uploads will carry on next time.\n\nThen click Continue." with title "Drive Tunnel" buttons {"Stop Installing", "Continue"} default button "Continue" cancel button "Stop Installing" with icon caution' \
+        || exit 1
+done
+exit 0

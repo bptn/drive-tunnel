@@ -27,7 +27,7 @@ class Zip(unittest.TestCase):
         self.zip = self.disk / "Northstar_2024_Baycity.zip"
 
     def left(self):
-        return sorted(path.name for path in self.disk.iterdir())
+        return sorted(path.name for path in self.disk.iterdir() if not path.name.startswith("._"))
 
     def test_everything_goes_in_uncompressed_and_the_folder_stays(self):
         seen = []

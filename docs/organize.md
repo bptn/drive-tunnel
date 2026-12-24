@@ -12,7 +12,7 @@ The word lists (which events, cities, and contractors exist) come from a rules f
 
 Open Drive Tunnel. Click the **ORGANIZE** tab.
 
-1. Drop the naming-steps text file once. It is saved on this computer and is not uploaded.
+1. Drag in your naming steps file once. It is saved on this computer and is not uploaded. Without it, folders can be compressed but not renamed.
 2. Pick a folder: move with the arrow keys, open with Enter or Right, go back with Left or Esc, and choose **Organize the folders inside** it. To organize just one folder, highlight it and press `S`: the plan covers its own name and every folder inside it, and nothing beside it. Or press `O` for a Finder window, or drag a folder onto the window. Tab moves between ORGANIZE, FOLDERS and UPLOADS.
 3. Read the plan. `skip` means that folder is left alone.
 4. Click **Rename these folders**, then click **Yes**.
@@ -48,23 +48,23 @@ python3 organize.py apply /Volumes/SSD
 python3 organize.py undo /Volumes/SSD
 ```
 
-`plan` prints every rename and writes `.drive-tunnel-organize-plan.json` on that disk. Folders it cannot name without guessing are listed as skip and are not renamed. `apply` asks once, then renames only the rows that are ready. MOV, MXF, and MP4 counts are checked before and after. If they differ, the renames are undone. Unfinished `.zip.partial` files are left where they are. A second plan ignores the old-name shortcuts.
+`plan` prints every rename and writes `.drive-tunnel-organize-plan.json` on that disk. Folders it cannot name without guessing are listed as skip and are not renamed. `apply` asks once, then renames only the rows that are ready. The numbers of MOV, MXF, MP4 and all other video, photo and sound files are checked before and after. If they differ, the renames are undone. Unfinished `.zip.partial` files are left where they are. A second plan ignores the old-name shortcuts.
 
 Each renamed folder gets a note named for that folder, `Folder_Name_README.txt`. The drive gets one list named for the disk, `DriveName_Drive_README.txt`. Neither file is called README.txt. `undo` puts the folders back and removes the shortcuts and note files this tool added.
 
 ## What a name is made of
 
-From the folder's own name, and from the parent for the event and the year only:
+From the folder's own name, and from the folders above for the event, year, city, day, stage, camera team and what was filmed (such as Interviews):
 
 `Event_Year_Location_ContentType_Component_Contractor`
 
-The parent also passes down whether the footage is raw or edited. A missing year becomes `YearUnconfirmed`. A top-level event folder with no city becomes `LocationUnconfirmed`. A city, stage, or contractor that is not already written on the folder is not added. A top-level folder that holds more than one kind of media stops at `Event_Year_Location`.
+The parent also passes down whether the footage is raw or edited. A missing year becomes `YearUnconfirmed`. A top-level event folder with no city becomes `LocationUnconfirmed`. A city, stage, or contractor that is not already written on the folder or above it is not added. If a folder states its own city, day, stage, team or subject, that one is used. A folder for a different event or year takes none of them. A top-level folder that holds more than one kind of media stops at `Event_Year_Location`.
 
-Folders are read from the top down. If you choose an event folder (its name states an event and a year), the folders inside take both from it, and the event folder itself keeps its name. A drive's own name is never used. A subfolder takes the event and year from the nearest folder above that states them clearly, even if that folder is skipped. Files inside camera card folders count toward the kind of media. Two-word search terms are joined, as in `PanelDiscussions`. Words the lists do not cover stay at the end of the name, so nothing is lost (a mixed top folder still stops at the place). Camera card copies and ingest or transfer log folders are left alone, along with everything inside them. The folder's old words also stay on the Search line of its note.
+Folders are read from the top down. If you choose an event folder (its name states an event and a year), the folders inside take both from it, and the event folder itself keeps its name. A drive's own name is never used. A subfolder takes the event and year from the nearest folder above that states them clearly, even if that folder is skipped. Files inside camera card folders count toward the kind of media. Two-word search terms are joined, as in `PanelDiscussions`. Words the lists do not cover stay at the end of the name, so nothing is lost. The exceptions are "misc", "stuff", "untitled", "folder" and "new folder", which go once the name says what was filmed. If two folders would then share a name, their number or the old words stay (a mixed top folder still stops at the place). Camera card copies (RED and AVCHD folders too) and ingest or transfer log folders are left alone, along with everything inside them. The folder's old words also stay on the Search line of its note.
 
 Some details:
 
-- `DAY 1` and `Day one` are read as `Day1` when that is on the list. Dates such as `11-06-2025` stay whole.
+- `DAY 1`, `Day 01` and `Day one` are read as `Day1`, `Main Stage` as `Mainstage` and `Camera One` as `CameraOne`, when that is on the list. Dates such as `11-06-2025` stay whole.
 - A subfolder with a few stills among its clips is still named for the clips (at least 80% of the files).
 - Folders inside a template folder, and folders whose name is only six or more digits (cameras make these), are left alone.
 
@@ -94,4 +94,22 @@ Nothing is moved onto something already there, and a folder holding a link to so
 
 ## What this does not do yet
 
-It does not sort other loose files or folders into other folders, and it does not delete an original after its zip is checked.
+Renaming does not sort other loose files or folders into other folders. Sorting with AI does, below. Nothing here deletes an original after its zip is checked.
+
+## Sort any folder with AI
+
+This works on any folder, not only event footage, and does not need the naming steps file. On the ORGANIZE tab, highlight a folder and press `A`.
+
+1. **Python goes first.** Camera cards, websites, code and edit projects stay whole. Look-alike names become one line. Installers, screenshots and names that say nothing are settled without asking.
+2. **Private-looking names stay on the Mac.** Names such as payroll, passports, medical files, keys and lists of people are not sent, and those files do not move. A folder that moves as one piece stays too if a name inside it looks private. An app, a photo library or a camera card counts as one item, so names inside those are not checked. It goes by a word list, so it can miss some.
+3. **Ergo gets the list that is left,** only after a yes. It holds file and folder names, never what is inside a file. Press `L` to read it first. If the same folder was asked about before, nothing is sent and it is free.
+4. **You see the before and after.** `B` switches between them. Nothing has moved yet.
+5. **`M` moves the files,** after another yes. `U` puts them all back, then or later.
+
+Moving never replaces or deletes a file. If a name is taken, or a folder would go into a camera card, that item stays where it is and the screen says so. Folders left empty are removed, along with the Finder's `.DS_Store` note in them, and come back with `U`. If anything goes wrong part way, everything goes back. If a file changed after the preview, or something was added to a folder that would move, nothing moves.
+
+If an edit project uses footage that moves, it may ask you to find it again. The screen says so when there is a project in the folder.
+
+**First time on each Mac:** it asks whether to turn this on, then for the Ergo key. Copy the key, press `Y`, and it goes into the Mac's keychain. If Amazon refuses the key later, press `A` and it asks for a new one.
+
+`python3 tidy.py FOLDER --list` shows what would be sent, from the command line. `--made-up` is for testing with made-up folders.
