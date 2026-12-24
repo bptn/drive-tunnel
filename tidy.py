@@ -629,9 +629,81 @@ def name_events(items: list, root: str = "") -> None:
         if name not in (head, last):
             choices.append(f"{base}/{name}".strip("/"))
         # It becomes that folder only if nothing else goes there. A folder moves as one piece.
+        came = item["where"].rpartition("/")[2]
+        if came and not event_year(came):  # Cam A/Selects and Cam B/Selects both want one name: the second says whose it is
+            choices.append(f"{base}/{full_name(head, [*below, came, own], kinds_in(item))}".strip("/"))
         free = [place for place in choices if not taken.get(place.casefold())]
         item["lands"] = free[0] if free else f"{base}/{own}".strip("/")
         count(item, 1)
+
+
+def keep_apart(items: list, root: str = "") -> None:
+    """Two things that would get the same name both move, told apart by the folder they came from.
+
+    Files are never renamed: they go one folder deeper, with everything else that came from the same folder to that
+    place, so a clip keeps its notes. Two folders inside an event get the source in their name. Others go one deeper.
+    """
+    movable = [item for item in items if not item["private"]]
+
+    def ends(item: dict) -> list:
+        """(where it is, where it would be) for each thing in this line."""
+        to = target(item["folder_to"], item) if item["folder"] else ""
+        return [(f"{item['where']}/{name}".strip("/"), to or f"{item['folder_to']}/{name}".strip("/")) for name in item["names"]]
+
+    count: dict = {}
+    used, folders = set(), set()  # every place that is there or would be, and those with something in them
+    for item in items:
+        for now, then in ends(item) if not item["private"] else [(now, now) for now, _then in ends(item)]:
+            count[then.casefold()] = count.get(then.casefold(), 0) + 1
+            for path in (now.casefold(), then.casefold()):
+                parts = path.split("/")
+                used.update("/".join(parts[:depth]) for depth in range(1, len(parts) + 1))
+            parts = then.casefold().split("/")
+            folders.update("/".join(parts[:depth]) for depth in range(1, len(parts)))
+    there = {f"{now}/{name}".casefold() for item in movable if item["folder"] for now, then in ends(item) if now == then
+             for name in item.get("inside", [])}  # what a folder that stays has in it already
+    used |= there
+
+    def meets(item: dict) -> bool:
+        return any(now != then and (count[then.casefold()] > 1 or then.casefold() in folders | there) for now, then in ends(item))
+
+    def new_place(folder: str, item: dict, kinds: set, own: str = "") -> str:
+        """A place nothing else uses, named after where the item is now."""
+        event, head, below = split_event(folder, root)
+        came = [part for part in item["where"].split("/") if part]
+        if event and came[:event.count("/") + 1] == event.split("/"):
+            came = came[event.count("/") + 1:]
+        came = came or [item["names"][0] if item["folder"] else "Loose files"]
+        for depth in range(1, len(came) + 100):
+            tail = [*came[-depth:], *([str(depth - len(came) + 1)] if depth > len(came) else [])]
+            name = full_name(head, [*below, *tail, *([own] if own else [])], kinds) if head else re.sub(r"\s+", "_", "_".join(tail))
+            path = f"{folder}/{name}".strip("/")
+            if path.casefold() not in used:
+                used.add(path.casefold())
+                return path
+        return folder  # it stays where it is, as before
+
+    groups: dict = {}  # files that go from one folder to one other folder
+    stuck = [item for item in movable if meets(item)]
+    for item in movable:
+        if not item["folder"]:
+            groups.setdefault((item["where"], item["folder_to"]), []).append(item)
+    for (where, folder), group in groups.items():
+        if where != folder and any(item in stuck for item in group):
+            if not where and (folder, folder) not in groups and not any(
+                    then.casefold() in folders | there for item in group for _now, then in ends(item)):
+                continue  # the ones from the top level can stay there, once the others are one deeper
+            place = new_place(folder, group[0], set().union(*(kinds_in(item) for item in group)))
+            for item in group:
+                item["folder_to"] = place
+    for item in stuck:
+        if not item["folder"]:
+            continue
+        above, _, own = target(item["folder_to"], item).rpartition("/")
+        if not item["why"] and split_event(above, root)[1]:
+            item["lands"] = new_place(above, item, kinds_in(item), item["names"][0])
+        else:  # projects, cards and folders outside an event keep their names
+            item["lands"] = f"{new_place(above, item, kinds_in(item))}/{own}"
 
 
 def refuse_one_piece(root: Path) -> None:
@@ -734,6 +806,7 @@ def finish(result: dict, ask=ask_ergo, tell=lambda done, total: None, send: bool
             if folder not in made:
                 made.append(folder)
     name_events(items, result["name"])
+    keep_apart(items, result["name"])
     everything = "\n".join([result["name"]] + [text for item in items for text in [item["where"], *item["names"]]])
     result["years"] = sorted({item["folder_to"] for item in items if invented_years(item["folder_to"], everything)})
     return result

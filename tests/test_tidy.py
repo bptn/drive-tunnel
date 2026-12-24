@@ -156,7 +156,8 @@ class Preview(unittest.TestCase):
 
     def test_a_loose_file_can_clash_with_one_in_a_kept_folder(self):
         self.make("Cottage/IMG_1.jpg", "New Folder/IMG_1.jpg")
-        result = plan(self.root, ask=lambda text: ("Photos/Cottage: 1, 2", 1, 1))
+        with mock.patch.object(tidy, "keep_apart"):
+            result = plan(self.root, ask=lambda text: ("Photos/Cottage: 1, 2", 1, 1))
         self.assertEqual(tidy.clashes(result["items"]), ["Photos/Cottage/IMG_1.jpg"])
 
     def test_a_huge_day_number_is_harmless(self):
@@ -347,10 +348,11 @@ class Preview(unittest.TestCase):
         result = plan(self.root, ask=lambda text: ("Harbor_2025: 1\nNorthstar_2024: 2", 1, 1))
         self.assertEqual(result["years"], ["Northstar_2024"])
 
-    def test_same_names_meeting_are_pointed_out(self):
+    def test_same_names_do_not_meet(self):
         self.make("one/plan.pdf", "one/x.mov", "two/plan.pdf", "two/y.mov")
         result = plan(self.root, ask=lambda text: ("All: 1-4", 1, 1))
-        self.assertEqual(tidy.clashes(result["items"]), ["All/plan.pdf"])
+        self.assertEqual(tidy.clashes(result["items"]), [])
+        self.assertEqual({item["folder_to"] for item in result["items"]}, {"All/one", "All/two"})
 
     def test_a_kept_folder_is_not_put_inside_its_own_name(self):
         item = {"folder": True, "names": ["cottage 2023"]}

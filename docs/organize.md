@@ -107,7 +107,9 @@ This works on any folder, not only event footage, and does not need the naming s
 5. **You see the before and after.** `B` switches between them. Nothing has moved yet.
 6. **`Y` accepts and moves the files.** Nothing else is asked. What Ergo is unsure about goes into `To Sort`. `U` puts everything back, then or later.
 
-Moving never replaces or deletes a file. If a name is taken, or a folder would go into a camera card, that item stays where it is and the screen says so. Folders left empty are removed, along with the Finder's `.DS_Store` note in them, and come back with `U`. If anything goes wrong part way, everything goes back. If a file changed after the preview, or something was added to a folder that would move, nothing moves.
+If two things would get the same name, both still move and keep apart by the folder they came from: `C0001.MP4` from two cards goes into `..._Video_Card_A` and `..._Video_Card_B`, along with the other files from that card. File names do not change.
+
+Moving never replaces or deletes a file. If a name is still taken, or a folder would go into a camera card, that item stays where it is and the screen says so. Folders left empty are removed, along with the Finder's `.DS_Store` note in them, and come back with `U`. If anything goes wrong part way, everything goes back. If a file changed after the preview, or something was added to a folder that would move, nothing moves.
 
 If an edit project uses footage that moves, it may ask you to find it again. The screen says so when there is a project in the folder.
 

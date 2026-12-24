@@ -1,5 +1,6 @@
 import json
 import os
+import random
 import subprocess
 import sys
 import tempfile
@@ -77,12 +78,62 @@ class Moving(unittest.TestCase):
     def test_nothing_is_ever_overwritten(self):
         self.make("one/plan.pdf", "one/x.mov", "two/plan.pdf", "two/y.mov", "All/x.mov")
         files = self.files()
-        _count, stays = self.go("All: 1-5")
+        with mock.patch.object(tidy, "keep_apart"):  # the guard on its own
+            _count, stays = self.go("All: 1-5")
         self.assertEqual(sorted(self.files().values()), sorted(files.values()))
         self.assertEqual({path for path, _why in stays}, {"one/plan.pdf", "two/plan.pdf", "one/x.mov"})
         self.assertIn("All/y.mov", self.files())
         self.assertIn("one/plan.pdf", self.files())
         self.assertEqual(self.files()["All/x.mov"], "All/x.mov")
+
+    def test_same_names_all_move_and_stay_apart(self):
+        top = "Northstar_2025_Baycity"
+        self.make(*(f"Card {card}/{name}" for card in "AB" for name in ("C0001.MP4", "C0001.XML", "C0002.MP4")), "C0001.MP4",
+                  "Cam 1/Selects/P1.jpg", "Cam 2/Selects/P1.jpg", "Cam 3/Selects/P1.jpg", "one/plan.pdf", "two/plan.pdf", "All/x.pdf",
+                  "one/x.pdf")
+        before, files = self.tree(), self.files()
+        result = tidy.prepare(self.root)
+        for item in result["items"]:
+            name = item["names"][0]
+            item["by"], item["folder_to"] = "ergo", (f"{top}/Photos" if name == "Selects" or name.endswith("jpg") else
+                                                     "All" if name.endswith("pdf") or name == "All" else f"{top}/Video")
+        tidy.name_events(result["items"], "Work")
+        tidy.keep_apart(result["items"], "Work")
+        moves, stays = arrange.plan_moves(self.root, result)
+        self.assertEqual(stays, [])
+        arrange.apply(self.root, moves, result["root_mark"])
+        now = self.files()
+        self.assertEqual(sorted(now.values()), sorted(files.values()))
+        self.assertEqual(sorted(Path(path).name for path in now), sorted(Path(path).name for path in files))
+        for path, was in now.items():  # nothing is left behind, and what came together is together
+            if was.startswith("Card A/"):
+                self.assertTrue(path.startswith(f"{top}/{top}_Video"), path)
+                self.assertIn("Card_A", path)
+        self.assertEqual(len({str(Path(path).parent) for path, was in now.items() if "Selects" in was}), 3)
+        self.assertEqual(arrange.undo(self.root), [])
+        self.assertEqual((self.tree(), self.files()), (before, files))
+
+    def test_random_layouts_lose_nothing(self):
+        rolls = random.Random(7)
+        folders = ["", "a", "b", "a/Selects", "b/Selects", "Northstar 2025 Baycity", "Northstar 2025 Baycity/Day 1", "c/Card 1", "d/Card 1", "Photos"]
+        for turn in range(12 if self.place else 60):
+            top = self.root / f"round {turn}"
+            self.make(*{f"round {turn}/{rolls.choice(folders)}/{rolls.choice(['C1.MP4', 'C1.XML', 'P1.jpg', 'plan.pdf', 'x.wav'])}"
+                        for _ in range(25)})
+            before, files = self.tree(), self.files()
+            result = tidy.prepare(top)
+            for item in result["items"]:
+                item["by"], item["folder_to"] = "ergo", rolls.choice(["Northstar_2025_Baycity/Photos", "Northstar_2025_Baycity/Video",
+                                                                      "Photos", "All", "a"])
+            tidy.name_events(result["items"], top.name)
+            tidy.keep_apart(result["items"], top.name)
+            moves, stays = arrange.plan_moves(top, result)
+            self.assertEqual([stay for stay in stays if "same name" in stay[1]], [], turn)
+            if moves:
+                arrange.apply(top, moves, result["root_mark"])
+                self.assertEqual(sorted(self.files().values()), sorted(files.values()))
+                self.assertEqual(arrange.undo(top), [])
+            self.assertEqual((self.tree(), self.files()), (before, files))
 
     def test_the_disk_itself_refuses_to_replace(self):
         self.make("a.txt", "b.txt")
