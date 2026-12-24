@@ -1977,20 +1977,37 @@ class OrganizeScreen(Base):
         self.assertEqual(sorted(path.name for path in root.iterdir() if not path.name.startswith("._")), before)
 
     def test_a_yes_typed_before_the_preview_is_seen_is_forgotten(self):
-        browser, root, _sent, _frames, _config = self.sorting("y", "y")
+        browser, root, _sent, frames, _config = self.sorting("y", "y")
         thrown = []
-        browser.keyboard.discard_keys = lambda: thrown.append(bool(browser.sorted))
+        browser.keyboard.discard_keys = lambda: thrown.append("AFTER" in frames[-1] if frames else False)
         browser.handle("key", "a", [])
-        self.assertIs(thrown[-1], True)  # once the preview is there, and before any key can reach it
+        browser.handle("key", "y", [])  # not drawn yet
         self.assertTrue((root / "alpha plan.pdf").exists())
         browser.draw([])
-        row = next(row for row, what in browser.clicks.items() if what == ("organize", ("accept",)))
+        self.assertIs(thrown[-1], True)  # after the first frame, so nothing typed while it was made is left
+        count = len(thrown)
+        browser.draw([])
+        self.assertEqual(len(thrown), count)  # and only then
+        row, item = next((row, what[1]) for row, what in browser.clicks.items() if what[1][0] == "accept")
+        browser.handle("click", f"{item[1] + 1};{row}", [])  # the empty space beside the words
+        self.assertTrue((root / "alpha plan.pdf").exists())
         browser.handle("click", f"5;{row}", [])
         self.assertTrue((root / "Papers/alpha plan.pdf").exists())
+
+    def test_the_edit_project_warning_is_beside_accept(self):
+        browser, root, _sent, frames, _config = self.sorting("y", "y")
+        (root / "Film").mkdir()
+        (root / "Film/film.prproj").write_text("x")
+        browser.handle("key", "a", [])
+        browser.draw([])
+        rows = frames[-1].split("\n")
+        accept = next(n for n, row in enumerate(rows) if "Press Y to accept" in row)
+        self.assertIn("edit projects", rows[accept + 1])
 
     def test_files_do_not_move_while_they_are_being_uploaded(self):
         browser, root, _sent, _frames, _config = self.sorting("y", "y", "y")
         browser.handle("key", "a", [])
+        browser.draw([])
         browser.uploads.current = {"path": str(root)}
         browser.handle("key", "y", [])
         self.assertIn("An upload is running", browser.note)
@@ -2067,6 +2084,7 @@ class OrganizeScreen(Base):
         self.rules()
         before = sorted(path.name for path in root.iterdir() if not path.name.startswith("._"))
         browser.handle("key", "a", [])
+        browser.draw([])
         browser.handle("key", "y", [])
         self.assertTrue((root / "Papers").is_dir())
         browser.handle("key", "ESC", [])

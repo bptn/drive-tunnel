@@ -3513,7 +3513,6 @@ class Browser:
         moves, stays = arrange.plan_moves(root, finished)
         self.sorted = {"root": root, "result": finished, "moves": moves, "seen": tidy.sections(finished, stays), "done": 0}
         self.sorted_top, self.sorted_before = 0, False
-        self.keyboard.discard_keys()  # a Y pressed before the preview was on screen accepts nothing
 
     def draw_sorted(self, lines: list, width: int, height: int) -> None:
         now, seen = self.sorted, self.sorted["seen"]
@@ -3524,8 +3523,12 @@ class Browser:
             lines.append(paint(clip(f"Done. Moved {plural(now['done'], 'item')} in {name}. Press U to put them back.", width), "green"))
         elif moves:
             lines.append(clip(f"A clearer layout for {name}. Nothing has moved yet.", width))
-            self.clicks[len(lines) + 1] = ("organize", ("accept",))
-            lines.append(paint(clip(f"Press Y to accept and move {plural(moves, 'item')}. You can put them back.", width), "green"))
+            accept = clip(f"Press Y to accept and move {plural(moves, 'item')}. You can put them back.", width)
+            self.clicks[len(lines) + 1] = ("organize", ("accept", columns(accept)))
+            lines.append(paint(accept, "green"))
+            if tidy.edit_projects(now["result"]):
+                lines += [paint(row, "yellow") for row in wrap(
+                    "There are edit projects here. If footage they use moves, they may ask you to find it again.", width)]
         else:
             lines.append(clip(f"{name} is fine as it is. Nothing needs to move.", width))
         lines.append(f"\033[1m{'BEFORE' if self.sorted_before else 'AFTER'}\033[0m")
@@ -3546,6 +3549,9 @@ class Browser:
         self.sorted_page = page = max(3, height - len(lines) - len(below))
         self.sorted_top = max(0, min(self.sorted_top, len(body) - page))
         screen(lines + body[self.sorted_top:self.sorted_top + page] + below)
+        if not now.get("shown"):  # a Y or a click from before the preview was on screen accepts nothing
+            self.keyboard.discard_keys()
+            now["shown"] = True
 
     def sorted_key(self, value: str) -> None:
         value = value.lower() if len(value) == 1 else value
@@ -3563,6 +3569,8 @@ class Browser:
     def sorted_move(self) -> None:
         now = self.sorted
         root, moves = now["root"], now["moves"]
+        if not now.get("shown"):
+            return
         if now["done"] or not moves:
             self.note = "There is nothing to move."
             return
@@ -4369,7 +4377,8 @@ class Browser:
             return
         action, item = self.clicks.get(row, ("", None))
         if action == "organize":
-            self.organize_click(item)
+            if item[0] != "accept" or column <= item[1]:  # on the words, not the empty space beside them
+                self.organize_click(item)
             return
         with self.uploads.lock:
             listed = self.uploads.listed()

@@ -77,9 +77,6 @@ class Trouble(Exception):
 
 def words_of(name: str) -> str:
     """The name with its counting taken out, so that look-alikes come out the same. Years and days still count."""
-    camera = re.fullmatch(r"_?((?:img|dsc[fn]?|mvi|vid|gopr)[ _-]?|[cp])\d{4,5}", name.lower())
-    if camera:  # IMG_2041 is the camera's count, not the year 2041
-        return re.sub(r"[ _-]", "", camera[1]) + " #"
     text = re.sub(r"(?<!\d)((?:19|20)\d\d)[-_. ]([01]\d)[-_. ]([0-3]\d)(?!\d)", r"\1\2\3", name.lower())
     text = re.sub(r"[_\-.]+", " ", text)
     text = re.sub(r"\(\d+\)|\b(copy|final|draft)\b", " ", text)
@@ -110,14 +107,22 @@ def kind_of(name: str) -> str:
     return ("installer" if ending in INSTALLERS else "photo" if ending in PHOTOS else "video" if ending in VIDEO else "sound" if ending in AUDIO else "file")
 
 
+# IMG_2041 is a camera's count and not the year 2041. Only for footage: P2024.pdf can be a year.
+COUNTED = re.compile(r"^(_?(?:img[_-]?e?|dsc[fn]?[_-]?|mvi[_-]?|vid[_-]?|gopr|[cp]))\d{4,5}(?=\s*(?:\(\d+\)|copy)?$)", re.IGNORECASE)
+
+
 def look_alikes(names: list) -> list:
     """Names that differ only by a number, a version or a file type, together."""
     groups: dict = {}
+    footage = {Path(name).stem.lower(): kind_of(name) for name in names if kind_of(name) in ("photo", "video", "sound")}
     for name in sorted(names, key=str.lower):
-        words = words_of(Path(name).stem)
+        stem = Path(name).stem
+        beside = footage.get(stem.lower())  # the photo or clip that a small file with the same name is about
+        words = words_of(COUNTED.sub(r"\g<1>0001", stem) if beside else stem)
         # A camera's own name (IMG, DSC, C) says nothing, so photos and video stay apart there.
         plain = len(re.sub(r"[^a-z]", "", words)) <= 4
         kind = kind_of(name)
+        kind = beside if beside and kind == "file" else kind
         groups.setdefault((words, kind if plain or kind == "installer" else "", is_private(name)), []).append(name)
     return list(groups.values())
 
@@ -574,8 +579,6 @@ def sections(result: dict, stays: list = ()) -> dict:
         paths = [one_line(path) for path, reason in stays if reason == why]
         notes.append(f"{len(paths)} stay where they are, because {why}: " + ", ".join(paths[:4])
                      + (f" and {len(paths) - 4} more" if len(paths) > 4 else ""))
-    if edit_projects(result):
-        notes.append("There are edit projects here. If footage they use moves, they may ask you to find it again.")
     if result["left"]:
         notes.append("Left alone (empty folders and shortcuts): " + ", ".join(one_line(name) for name in result["left"][:8])
                      + (f" and {len(result['left']) - 8} more" if len(result["left"]) > 8 else ""))
@@ -593,6 +596,8 @@ def render(root: Path, result: dict) -> str:
     seen = sections(result, stays)
     lines = [f"PREVIEW of {one_line(root.name)}: {seen['files']} files. Nothing has been moved or renamed.",
              "", "BEFORE", *seen["before"], "", "AFTER", *seen["after"]]
+    if edit_projects(result):
+        seen["notes"].append("There are edit projects here. If footage they use moves, they may ask you to find it again.")
     if seen["notes"]:
         lines += ["", "NOTES"] + [f"  {line}" for line in seen["notes"]]
     by = [item["by"] for item in result["items"]]
