@@ -714,12 +714,12 @@ class Themes(Base):
             browser.theme_menu()
             self.assertEqual([theme for theme, _lines in frames], ["midnight", "midnight", "daylight"])
             plain = [d.SGR.sub("", row) for row in frames[-1][1]]
-            self.assertEqual(plain[3], "Choose a theme")
-            self.assertEqual([row.split()[0] for row in plain[5:10]], list("12345"))
+            self.assertTrue(plain[3].startswith("Choose a theme"))
+            self.assertEqual([row.split()[0] for row in plain[5:14:2]], list("12345"))
             self.assertIn("Active", plain[5])
-            self.assertIn("Crisp light mode", plain[7])
+            self.assertIn("Crisp light mode", plain[9])
             self.assertTrue(all(len(row) < 80 for row in plain))
-            self.assertEqual(" ".join(plain[11:13]), "Click an option or press 1-5. Changes apply immediately and stay saved on this Mac.")
+            self.assertEqual(" ".join(plain[15:17]), "Click an option or press 1-5. Changes apply immediately and stay saved on this Mac.")
             self.assertFalse(d.CONFIG_PATH.exists())
             self.assertEqual(browser.shown_theme(), "midnight")
             browser.keyboard.next_action.side_effect = [("key", "5")]
@@ -743,7 +743,7 @@ class Themes(Base):
                 self.assertLess(d.columns(tabs), width)
                 self.assertGreater(browser.account_span[0], button + 6)
                 browser.keyboard.next_action.side_effect = [
-                    ("key", "DOWN"), ("key", "DOWN"), ("click", f"2;{8 if height == 24 else 4 + min(2, height - 4)}"),
+                    ("key", "DOWN"), ("key", "DOWN"), ("click", f"2;{10 if height == 24 else 4 + min(2, height - 4)}"),
                 ]
                 self.assertTrue(browser.handle("click", f"{button};1", []))
                 self.assertEqual(browser.theme, "daylight")
@@ -839,14 +839,90 @@ class Themes(Base):
     def test_keys_and_answers_are_drawn_as_buttons(self):
         d, colors = self.d, self.d.theme_colors("cyber-light", True)
         keys = d.themed_row(d.legend([("S", "sort"), ("Esc", "back")], 60)[0], colors, 60)
-        for cap in (" S ", " Esc "):
-            self.assertIn(colors["selected", "blue"] + cap, keys)
-        self.assertEqual(d.SGR.sub("", keys).rstrip(), "\033[K S sort   Esc back")
+        self.assertIn(colors["on-blue", "blue"] + " S ", keys)  # the first key stands out
+        self.assertIn(colors["selected", "text"] + " Esc ", keys)
+        self.assertEqual(d.SGR.sub("", keys).rstrip(), "\033[K S  sort   Esc  back")
         answers = d.themed_row(d.ANSWERS, colors, 60)
         self.assertEqual(d.SGR.sub("", answers).rstrip(), "\033[K" + d.ANSWERS)  # a click counts by column
-        self.assertIn(colors["selected", "green"] + "Y  Yes", answers)
-        self.assertIn(colors["selected", "red"] + "N  No", answers)
-        self.assertIn(colors["solid", "text"] + " ORGANIZE ", d.themed_row(d.Chrome("\033[1;7;34m ORGANIZE \033[0m"), colors, 60))
+        self.assertIn(colors["on-green", "green"] + "Y  Yes", answers)
+        self.assertIn(colors["on-red", "red"] + "N  No", answers)
+        self.assertIn(colors["on-blue", "blue"] + " ORGANIZE ", d.themed_row(d.Chrome("\033[1;7;34m ORGANIZE \033[0m"), colors, 60))
+
+    def roomy(self, width=120, height=36):
+        """A signed-in view in a window with margins, and what reaches the terminal."""
+        d, browser, out = self.d, self.browser(), []
+        browser.uploads_open, browser.theme = True, "cyber-dark"
+        d.LOCAL.browser = browser
+        self.addCleanup(setattr, d.LOCAL, "browser", None)
+        for patch in (mock.patch.dict(os.environ, {"COLORTERM": "truecolor"}),
+                      mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((width, height))),
+                      mock.patch.object(d, "eprint", lambda text, **_more: out.append(text))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        os.environ.pop("NO_COLOR", None)
+        d.LOCAL.frame = None
+        plain = lambda: [d.re.sub(r"\033\[[0-9;]*[A-Za-z]", "", row) for row in out[-1].split("\n")]
+        return browser, plain
+
+    def click_on(self, browser, plain, words):
+        """What a click on these words, where they are in the window, does through the real keyboard code."""
+        return browser.handle(*self.where(plain, words), getattr(browser, "drive_rows", []))
+
+    def test_a_roomy_window_follows_the_design(self):
+        browser, plain = self.roomy()
+        browser.draw([{"id": "s", "name": "Films", "mimeType": self.d.FOLDER_MIME}])
+        rows = plain()
+        self.assertEqual((len(rows), {len(row) for row in rows}), (36, {120}))
+        self.assertEqual(rows[0].strip(), "")
+        self.assertRegex(rows[1], r"^  DRIVE TUNNEL    ORGANIZE    GOOGLE DRIVE    UPLOADS \(0\) +Theme   a@x.test   $")
+        self.assertEqual(rows[2], "\u2500" * 120)
+        self.assertEqual((rows[-3], rows[-1].strip()), ("\u2500" * 120, ""))
+        self.assertRegex(rows[-2], r"^   Enter  open   /  search   Q  quit")
+
+    def test_clicks_land_on_the_words_inside_the_margins(self):
+        browser, plain = self.roomy()
+        drives = [{"id": n, "name": n, "mimeType": self.d.FOLDER_MIME} for n in ("Films", "Marketing")]
+        browser.draw(drives)
+        self.click_on(browser, plain, "Marketing")
+        self.assertEqual((browser.index, browser.stack), (1, []))
+        with mock.patch.object(browser, "account_menu") as account, mock.patch.object(browser, "theme_menu") as theme:
+            self.click_on(browser, plain, "a@x.test")
+            self.click_on(browser, plain, " Theme ")
+            self.assertEqual((account.call_count, theme.call_count), (1, 1))
+        self.click_on(browser, plain, "UPLOADS")
+        self.assertTrue(browser.ready)
+        browser.draw([])
+        self.click_on(browser, plain, "ORGANIZE")
+        self.assertTrue(browser.organizing)
+
+    def test_answers_and_themes_can_be_clicked_inside_the_margins(self):
+        d = self.d
+        for words, there in (("Y  Yes", True), ("N  No", False)):
+            browser, plain = self.roomy()
+            browser.keyboard.next_action.side_effect = lambda: self.where(plain, words)
+            with mock.patch.object(d, "CLICK_WAIT", 0):
+                self.assertEqual(browser.yes_no("Upload these?", ("In: Films",), True), there)
+        browser, plain = self.roomy()
+        browser.keyboard.next_action.side_effect = lambda: self.where(plain, "Daylight")
+        browser.theme_menu()
+        self.assertEqual(browser.theme, "daylight")
+
+    def where(self, plain, words):
+        row = next(n for n, line in enumerate(plain(), 1) if words in line)
+        keyboard = self.d.Keyboard(0)
+        with mock.patch.object(self.d.os, "read", return_value=f"\033[<0;{plain()[row - 1].index(words) + 1};{row}M".encode()), \
+                mock.patch.object(self.d.select, "select", return_value=([], [], [])):
+            return keyboard.next()
+
+    def test_a_long_email_or_a_small_window_keeps_the_tabs_on_their_own_row(self):
+        for width, height, account, first in ((120, 36, "a" * 60 + "@x.test", 1), (79, 36, "a@x.test", 0), (120, 25, "a@x.test", 0)):
+            browser, plain = self.roomy(width, height)
+            browser.account = account
+            browser.draw([])
+            self.assertNotIn("ORGANIZE", plain()[first])
+            self.assertIn("ORGANIZE", plain()[first + 1])
+            self.click_on(browser, plain, "ORGANIZE")
+            self.assertTrue(browser.organizing)
 
     def test_faint_colors_move_no_further_than_they_must(self):
         d = self.d
@@ -858,7 +934,7 @@ class Themes(Base):
         d = self.d
         for theme in d.THEME_NAMES[1:]:
             for truecolor in (True, False):
-                for (base, role), code in d.theme_colors(theme, truecolor).items():
+                for (base, role), code in [one for one in d.theme_colors(theme, truecolor).items() if len(one[0]) == 2]:
                     with self.subTest(theme=theme, truecolor=truecolor, base=base, role=role):
                         parts = list(map(int, code[2:-1].split(";")))
                         if truecolor:
