@@ -1,6 +1,6 @@
 # Drive Tunnel
 
-A command-line tool that signs in to Google Drive once, then streams files from any disk straight into one chosen folder in My Drive or a shared drive.
+A Mac app and command-line tool that signs in to Google Drive once, then streams files from any disk straight into one chosen folder in My Drive or a shared drive.
 
 Large uploads never get copied onto the computer's internal drive first. A half-finished upload can be continued by running the same command again. The upload folder is chosen with the keyboard and saved until you change it.
 
@@ -35,7 +35,17 @@ OAuth 2.0 for desktop apps, with PKCE. `auth` takes the Desktop client JSON from
 - [Security](docs/security.md) is what the tool protects and what it cannot.
 - [Resume notes](docs/resume.md) is a project blurb and bullets with no employer material in them.
 
-## Use
+## The Mac app
+
+[Install it](docs/install.md) and open Drive Tunnel from Applications. It has three tabs:
+
+- **ORGANIZE**: open a disk or folder and click **Sort**. You see the new layout beside the old one, and nothing moves before you click **Yes**. **Put back** undoes it, **Compress** makes a checked zip, and **Upload** sends it.
+- **GOOGLE DRIVE**: open the folder you want and drag files in.
+- **UPLOADS**: progress, pause, retry, and anything that needs an answer.
+
+The palette beside your email changes the theme. Everything it does follows the same rules as the Terminal version below, and the two share one sign-in and one uploads list.
+
+## Use the Terminal version
 
 On a Mac that is already signed in ([setup](docs/setup.md), once), double-click **Drive Tunnel.command**, or run `python3 drive_tunnel.py`. It opens a full-screen view:
 

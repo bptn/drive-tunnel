@@ -41,7 +41,7 @@ tar -xzf "$WORK/python.tar.gz" -C "$INSIDE"
 )
 
 echo "Building the app..."
-cp drive_tunnel.py themes.py compress.py organize.py filetypes.py tidy.py arrange.py sealed.py LICENSE installer/third-party-licenses.txt "installer/Drive Tunnel.command" installer/drive-tunnel "$INSIDE/"
+cp desktop.py drive_tunnel.py themes.py compress.py organize.py filetypes.py tidy.py arrange.py sealed.py LICENSE installer/third-party-licenses.txt "installer/Drive Tunnel.command" installer/drive-tunnel "$INSIDE/"
 chmod 755 "$INSIDE/Drive Tunnel.command" "$INSIDE/drive-tunnel"
 [ -z "$CONTACT" ] || printf '%s\n' "$CONTACT" > "$INSIDE/contact.txt"
 cp -R installer/pages installer/scripts "$WORK/"
@@ -53,7 +53,8 @@ CONTACT="${CONTACT:-the person who manages Drive Tunnel}" "$INSIDE/python/bin/py
 import os, sys
 page = open(sys.argv[1], encoding="utf-8").read()
 open(sys.argv[1], "w", encoding="utf-8").write(page.replace("@CONTACT@", os.environ["CONTACT"]))' "$WORK/pages/welcome.txt"
-clang -arch arm64 -mmacosx-version-min=13.0 -Wall -Werror -Os -o "$APP/MacOS/Drive Tunnel" installer/launcher.c
+swiftc -swift-version 5 -parse-as-library -O -target arm64-apple-macos13.0 -warnings-as-errors -o "$APP/MacOS/Drive Tunnel" mac/*.swift
+strip -x "$APP/MacOS/Drive Tunnel"  # the paths of the Mac that built it are nobody's business
 cp installer/app-icon.icns "$INSIDE/icon.icns"
 cat > "$APP/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -67,6 +68,13 @@ cat > "$APP/Info.plist" <<PLIST
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
     <key>CFBundleVersion</key><string>$VERSION</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSRemovableVolumesUsageDescription</key><string>Drive Tunnel lists, sorts and uploads the files on your disks.</string>
+    <key>NSNetworkVolumesUsageDescription</key><string>Drive Tunnel lists, sorts and uploads the files on your disks.</string>
+    <key>NSDesktopFolderUsageDescription</key><string>Drive Tunnel lists, sorts and uploads the files you choose.</string>
+    <key>NSDocumentsFolderUsageDescription</key><string>Drive Tunnel lists, sorts and uploads the files you choose.</string>
+    <key>NSDownloadsFolderUsageDescription</key><string>Drive Tunnel lists, sorts and uploads the files you choose.</string>
 </dict></plist>
 PLIST
 xattr -cr "$WORK/root"

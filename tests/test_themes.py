@@ -86,8 +86,8 @@ EXPECTED_COLLECTOR = {
 
 
 class RegistryTests(unittest.TestCase):
-    def test_version_is_2_3_0(self):
-        self.assertEqual(drive_tunnel.VERSION, "2.3.0")
+    def test_version_is_3_0_0(self):
+        self.assertEqual(drive_tunnel.VERSION, "3.0.0")
 
     def test_core_registry_hex_values_match_spec_exactly(self):
         self.assertEqual(set(themes.CORE_THEMES.keys()), set(EXPECTED_CORE.keys()))

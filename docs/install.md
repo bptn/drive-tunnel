@@ -16,11 +16,11 @@ You need two files:
 5. Follow the three steps: enter your unlock code (or add the connection file), sign in with your own work account, and choose your upload folder. If you quit partway, it carries on at the same step next time.
 6. Delete the installer, and the connection file if you used one.
 
-If macOS asks whether Terminal can use files on a removable volume, click **Allow**. Drive Tunnel runs in a Terminal window and needs this to read external drives.
+If macOS asks whether Drive Tunnel can use files on a removable volume, or in your Desktop, Documents or Downloads folder, click **Allow**. It needs this to list and upload what is there. macOS can ask again after an update.
 
 ## Open it from Terminal
 
-Type `drive-tunnel` in any Terminal window. It is the same app, with the same sign-in and uploads list. `drive-tunnel --help` lists the commands for people who like to type, and `drive-tunnel selftest` checks that it works without signing in.
+Type `drive-tunnel` in any Terminal window. That is the keyboard version, with the same sign-in, uploads list and rules as the window. Only one of the two can be open at a time. In the window, the Drive Tunnel menu also has **Open the Terminal Version**. `drive-tunnel --help` lists the commands for people who like to type, and `drive-tunnel selftest` checks that it works without signing in.
 
 If something on the Mac already used that name, the installer leaves it alone, and you open Drive Tunnel from Applications.
 
@@ -28,11 +28,11 @@ If something on the Mac already used that name, the installer leaves it alone, a
 
 When a newer version is out, the top of the window says so. Quit Drive Tunnel, download the new installer and run it. If Drive Tunnel is still open, the installer asks you to quit it and never closes it for you. After an update, open it from Applications. Your sign-in, settings and uploads list are kept.
 
-Click **[Theme]** beside your email to change the full-screen colors. Choose Auto to match macOS when Drive Tunnel opens. Your choice stays saved on this Mac when you change accounts.
+Click the palette beside your email (**[Theme]** in the Terminal version) to change the colors. Choose Auto to match macOS. Your choice stays saved on this Mac when you change accounts.
 
 ## Remove
 
-Click your email at the top of the window (or type `/account`) and sign out. Then drag Drive Tunnel from Applications to the Trash. To remove the Terminal command too, run this. It removes the command only if it is Drive Tunnel's own:
+Click your email at the top of the window (or type `/account` in the Terminal version) and sign out. Then drag Drive Tunnel from Applications to the Trash. To remove the Terminal command too, run this. It removes the command only if it is Drive Tunnel's own:
 
 ```
 [ "$(readlink /usr/local/bin/drive-tunnel)" = "/Applications/Drive Tunnel.app/Contents/Resources/drive-tunnel" ] && sudo rm /usr/local/bin/drive-tunnel
@@ -46,7 +46,7 @@ Click your email at the top of the window (or type `/account`) and sign out. The
 
 ### Make the installer
 
-On a Mac with an Apple chip and Apple's command line tools:
+On a Mac with an Apple chip and Apple's command line tools, which include Swift:
 
 1. To name the person to ask for help, put their name and email in `installer/contact.txt`, on one line. Git ignores that file. The installer is then named `-private`, because anyone who has it can read those details: share it privately. Without the file, people are told to ask "the person who manages Drive Tunnel".
 2. Set `VERSION` in `drive_tunnel.py`. It must be higher than the last release.
