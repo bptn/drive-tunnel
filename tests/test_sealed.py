@@ -231,7 +231,7 @@ class Sealed(unittest.TestCase):
 
         def run_with(events):
             browser = d.Browser.__new__(d.Browser)
-            browser.note = ""
+            browser.note, browser.auth = "", None
             browser.header_lines = lambda: ["DRIVE TUNNEL", "Tabs"]
             remaining = list(events)
             browser.keyboard = type("Keys", (), {"next_action": lambda self: remaining.pop(0)})()

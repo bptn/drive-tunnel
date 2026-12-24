@@ -3651,8 +3651,8 @@ class Browser:
 
     def use_new_client(self) -> None:
         """After a new unlock code: a new secret works at once, and uploads carry on."""
-        client = load_client()
-        if self.auth and self.auth.client["client_id"] == client["client_id"]:
+        client = load_client() if self.auth else {}
+        if client and self.auth.client["client_id"] == client["client_id"]:
             self.auth.client = client  # another connection needs a new sign-in, at the next start
 
     def may_send(self, result: dict) -> bool:
