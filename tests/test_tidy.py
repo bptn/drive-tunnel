@@ -53,6 +53,11 @@ class Preview(unittest.TestCase):
         self.assertEqual(items, {"Cam A": "camera card", "Shop": "website or code", "Film": "edit project",
                                  "Code": "website or code", "Pictures.photoslibrary": "one item on a Mac"})
 
+    def test_the_macs_hidden_notes_on_an_exfat_drive_do_not_hide_a_card(self):
+        self.make("Cam A/PRIVATE/M4ROOT/CLIP/C0001.MP4", "Cam A/._PRIVATE", "Cam A/.DS_Store", "Trip/._old.prproj", "Trip/a.jpg")
+        items = {item["names"][0]: item["why"] for item in tidy.look(self.root)["items"]}
+        self.assertEqual(items, {"Cam A": "camera card", "Trip": ""})
+
     def test_a_dated_folder_is_not_a_card(self):
         self.make("20250314/talk.mov", "20250314/lunch.jpg")
         self.assertEqual(len(self.groups()), 2)

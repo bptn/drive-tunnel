@@ -389,7 +389,7 @@ class TopDown(unittest.TestCase):
         self.assertTrue((event / "Northstar_2024_Baycity_Video_Day1").is_dir())
         self.assertEqual([path.name for path in event.glob("*_Drive_README.txt")], [])
         self.assertEqual(organize.undo(event), [])
-        self.assertEqual([path.name for path in event.iterdir()], ["Day1"])
+        self.assertEqual([path.name for path in event.iterdir() if not path.name.startswith("._")], ["Day1"])
 
     def test_a_folder_with_only_an_event_word_names_nothing_below_it(self):
         self.folder("NORTHSTAR_EVENTS/misc", filename="a.mp4")
@@ -503,7 +503,7 @@ class PlantedFiles(unittest.TestCase):
         (self.outside / "precious.txt").write_text("keep me")
 
     def untouched(self):
-        self.assertEqual(sorted(p.name for p in self.outside.iterdir()), ["precious.txt", "victim"])
+        self.assertEqual(sorted(p.name for p in self.outside.iterdir() if not p.name.startswith("._")), ["precious.txt", "victim"])
         self.assertEqual((self.outside / "precious.txt").read_text(), "keep me")
 
     def entry(self, **changes):

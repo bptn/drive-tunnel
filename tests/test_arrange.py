@@ -26,6 +26,9 @@ class Moving(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
+    def replug(self):
+        """Eject the disk and plug it in again. On the Mac's own disk there is nothing to do."""
+
     def make(self, *names):
         for name in names:
             path = self.root / name
@@ -85,6 +88,44 @@ class Moving(unittest.TestCase):
         with self.assertRaises(SystemExit):
             arrange.apply(self.root, moves, result["root_mark"])
         self.assertIn("alpha plan.pdf", self.files())
+
+    def test_a_folder_that_got_something_new_since_the_preview_stops_it(self):
+        self.make("Cottage/IMG_1.jpg", "alpha plan.pdf")
+        for change in ("Cottage/IMG_2.jpg", "Cottage/IMG_1.jpg"):
+            result = self.preview("Photos: 1, 2")
+            moves, _stays = arrange.plan_moves(self.root, result)
+            self.assertEqual(len(moves), 2)
+            (self.root / change).write_text("arrived a moment ago, and longer")
+            with self.assertRaises(SystemExit):
+                arrange.apply(self.root, moves, result["root_mark"])
+            self.assertTrue((self.root / "Cottage").is_dir() and (self.root / "alpha plan.pdf").is_file())
+        moves, _stays = arrange.plan_moves(self.root, self.preview("Photos: 1, 2"))
+        (self.root / "Cottage/.DS_Store").write_text("a Finder window was opened")
+        self.assertEqual(arrange.apply(self.root, moves, arrange.mark(self.root)), 2)
+
+    def test_a_folder_holding_something_private_stays(self):
+        self.make("Reports/index.html", "Reports/deep/payroll.xlsx", "Cottage/IMG_1.jpg")
+        moves, stays = arrange.plan_moves(self.root, self.preview("Archive: 1, 2"))
+        self.assertEqual(stays, [("Reports", "something inside looks private")])
+        self.assertEqual([one["from"] for one in moves], ["Cottage"])
+
+    def test_a_broken_shortcut_in_the_way_only_stops_its_own_item(self):
+        self.make("alpha plan.pdf", "beta notes.pdf")
+        (self.root / "Papers").mkdir()
+        os.symlink("nowhere", self.root / "Papers/alpha plan.pdf")
+        moves, stays = arrange.plan_moves(self.root, self.preview("Papers: 1, 2"))
+        self.assertEqual([path for path, _why in stays], ["alpha plan.pdf"])
+        self.assertEqual([one["from"] for one in moves], ["beta notes.pdf"])
+
+    def test_going_back_works_after_the_drive_was_unplugged(self):
+        self.make("lisbon ticket.pdf", "stuff/lisbon hotel.pdf", "Cottage/IMG_1.jpg")
+        (self.root / "nothing yet.txt").touch()  # exFAT makes up a new number for an empty file
+        before = self.tree()
+        self.go("Trips/Lisbon: 1-9")
+        self.assertNotEqual(self.tree(), before)
+        self.replug()
+        self.assertEqual(arrange.undo(self.root), [])
+        self.assertEqual(self.tree(), before)
 
     def test_a_problem_part_way_puts_everything_back(self):
         self.make("alpha plan.pdf", "beta notes.pdf", "gamma list.pdf")
@@ -195,21 +236,43 @@ class Moving(unittest.TestCase):
             self.assertFalse(tidy.is_private(name), name)
 
 
-@unittest.skipUnless(sys.platform == "darwin" and os.environ.get("TEST_EXFAT"), "set TEST_EXFAT=1 to try a Windows-style disk")
-class MovingOnExfat(Moving):
+class OnADisk:
+    """The same tests on a made-up disk of another format. Slower, so only when asked for."""
+
     @classmethod
     def setUpClass(cls):
         cls.home = tempfile.TemporaryDirectory()
-        image = str(Path(cls.home.name) / "disk.dmg")
-        subprocess.run(["hdiutil", "create", "-size", "40m", "-fs", "ExFAT", "-volname", "DTTEST", image], check=True,
+        cls.image, cls.place = str(Path(cls.home.name) / "disk.dmg"), str(Path(cls.home.name) / "mnt")
+        subprocess.run(["hdiutil", "create", "-size", "40m", "-fs", cls.kind, "-volname", "DTTEST", cls.image], check=True,
                        capture_output=True)
-        cls.place = str(Path(cls.home.name) / "mnt")
-        subprocess.run(["hdiutil", "attach", image, "-mountpoint", cls.place, "-nobrowse"], check=True, capture_output=True)
+        cls.plug_in()
+
+    @classmethod
+    def plug_in(cls):
+        subprocess.run(["hdiutil", "attach", cls.image, "-mountpoint", cls.place, "-nobrowse"], check=True, capture_output=True)
+
+    def replug(self):
+        subprocess.run(["hdiutil", "detach", self.place], check=True, capture_output=True)
+        self.plug_in()
 
     @classmethod
     def tearDownClass(cls):
         subprocess.run(["hdiutil", "detach", cls.place, "-force"], capture_output=True)
         cls.home.cleanup()
+
+
+if sys.platform == "darwin" and os.environ.get("TEST_DISKS"):
+    class MovingOnExfat(OnADisk, Moving):
+        kind = "ExFAT"  # for both Mac and Windows
+
+    class MovingOnApfs(OnADisk, Moving):
+        kind = "APFS"  # what a Mac uses now
+
+    class MovingOnCaseSensitiveApfs(OnADisk, Moving):
+        kind = "Case-sensitive APFS"
+
+    class MovingOnMacOsExtended(OnADisk, Moving):
+        kind = "HFS+J"  # older Mac drives
 
 
 if __name__ == "__main__":

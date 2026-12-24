@@ -8,6 +8,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -1936,7 +1937,8 @@ class OrganizeScreen(Base):
             setattr(module, name, value)
         real = d.tidy.finish
         self.addCleanup(setattr, d.tidy, "finish", real)
-        d.tidy.finish = lambda result, tell: real(result, ask=lambda text: (sent.append(text), (answer, 1, 1))[1], tell=tell)
+        d.tidy.finish = lambda result, tell, send: real(
+            result, ask=lambda text: (sent.append(text), (answer, 1, 1))[1], tell=tell, send=send)
         return browser, root, sent, frames, config
 
     def test_sorting_with_ai_sends_nothing_until_it_is_turned_on_and_agreed(self):
@@ -1949,23 +1951,23 @@ class OrganizeScreen(Base):
 
     def test_sorting_with_ai_moves_only_after_a_second_yes_and_goes_back(self):
         browser, root, sent, frames, _config = self.sorting("y", "y", "n", "y", "y")
-        before = sorted(path.name for path in root.iterdir())
+        before = sorted(path.name for path in root.iterdir() if not path.name.startswith("._"))
         browser.handle("key", "a", [])
         self.assertEqual(len(sent), 1)
         self.assertNotIn("payroll", sent[0])
         browser.draw([])
         self.assertIn("2 items would move. Nothing has moved yet", frames[-1])
         browser.handle("key", "m", [])
-        self.assertEqual(sorted(path.name for path in root.iterdir()), before)
+        self.assertEqual(sorted(path.name for path in root.iterdir() if not path.name.startswith("._")), before)
         browser.handle("key", "M", [])
-        self.assertEqual(sorted(path.name for path in root.iterdir()), ["Papers", "payroll 2025.xlsx"])
+        self.assertEqual(sorted(path.name for path in root.iterdir() if not path.name.startswith("._")), ["Papers", "payroll 2025.xlsx"])
         browser.draw([])
         self.assertIn("Done. Moved 2 items", frames[-1])
         browser.handle("key", "ESC", [])
         browser.draw([])
         self.assertIn("put files back", frames[-1])
         browser.handle("key", "u", [])
-        self.assertEqual(sorted(path.name for path in root.iterdir()), before)
+        self.assertEqual(sorted(path.name for path in root.iterdir() if not path.name.startswith("._")), before)
 
     def test_files_do_not_move_while_they_are_being_uploaded(self):
         browser, root, _sent, _frames, _config = self.sorting("y", "y", "y")
@@ -1981,13 +1983,86 @@ class OrganizeScreen(Base):
         self.addCleanup(setattr, self.d.tidy, "save_key", self.d.tidy.save_key)
         self.d.tidy.save_key = saved.append
 
-        def refuse(result, tell):
+        def refuse(result, tell, send):
             raise self.d.tidy.KeyTrouble("Amazon didn't accept the Ergo key.")
         self.d.tidy.finish = refuse
         self.d.subprocess = type("Fake", (), {"run": staticmethod(lambda *a, **k: type("Out", (), {"stdout": "KEY"})())})
         browser.handle("key", "a", [])
         self.assertEqual(saved, ["KEY"])
         self.assertIn("Press A again", browser.note)
+
+    def test_a_bad_new_key_is_a_message_and_not_the_end(self):
+        browser, _root, _sent, _frames, _config = self.sorting("y", "y", "y")
+
+        def refuse(result, tell, send):
+            raise self.d.tidy.KeyTrouble("Amazon didn't accept the Ergo key.")
+        self.d.tidy.finish = refuse
+        self.d.subprocess = type("Fake", (), {"run": staticmethod(lambda *a, **k: type("Out", (), {"stdout": "hello"})())})
+        browser.handle("key", "a", [])
+        self.assertIn("isn't an Ergo key", browser.note)
+        browser, _root, _sent, _frames, _config = (shutil.rmtree(self.tmp / "Desk"), self.sorting("y", "y"))[1]
+        self.d.tidy.finish = refuse
+        with mock.patch.dict(os.environ, AWS_BEARER_TOKEN_BEDROCK="old"):  # a new key in the keychain would not be used
+            browser.handle("key", "a", [])
+        self.assertIn("AWS_BEARER_TOKEN_BEDROCK", browser.note)
+
+    def test_a_saved_answer_that_vanishes_does_not_send_the_names(self):
+        browser, _root, sent, _frames, _config = self.sorting()
+        with mock.patch.object(self.d.tidy, "answered", lambda result: True):
+            browser.handle("key", "a", [])
+        self.assertEqual((sent, browser.sorted), ([], {}))
+        self.assertIn("Nothing was sent", browser.note)
+
+    def test_stopping_ends_the_work_before_its_next_step(self):
+        browser, _root, _sent, _frames, _config = self.sorting("ESC")
+        browser.keyboard = type("Keys", (), {"idle": lambda self, seconds: False, "next": lambda self: ("key", "ESC")})()
+        go, ended, steps = threading.Event(), threading.Event(), []
+
+        def work(tell):
+            try:
+                steps.append(1)
+                go.wait(5)
+                tell("next")
+                steps.append(2)
+            finally:
+                ended.set()
+        self.assertIsNone(browser.wait_for("Working", work))
+        go.set()
+        self.assertTrue(ended.wait(5))
+        self.assertEqual(steps, [1])
+
+    def test_keys_act_on_the_row_that_is_highlighted_after_a_drop(self):
+        browser, root, _sent, _frames, _config = self.sorting()
+        other = root.parent / "Other"
+        other.mkdir()
+        browser.handle("drop", str(root), [])  # there is no naming steps file, so the list stays on screen
+        self.assertEqual(browser.highlighted_folder(), root.resolve())
+        browser.trail, browser.cursor = [root.parent], 2
+        self.assertEqual(browser.highlighted_folder(), other.resolve())
+
+    def test_sorting_can_be_put_back_after_the_folder_is_dropped_in_again(self):
+        browser, root, _sent, frames, _config = self.sorting("y", "y", "y", "y")
+        self.rules()
+        before = sorted(path.name for path in root.iterdir() if not path.name.startswith("._"))
+        browser.handle("key", "a", [])
+        browser.handle("key", "m", [])
+        self.assertTrue((root / "Papers").is_dir())
+        browser.handle("key", "ESC", [])
+        browser.handle("drop", str(root), [])
+        self.assertIsNotNone(browser.plan)
+        browser.draw([])
+        self.assertIn("put files back", frames[-1])
+        browser.handle("key", "u", [])
+        self.assertEqual(sorted(path.name for path in root.iterdir() if not path.name.startswith("._")), before)
+
+    def test_long_names_are_never_cut_off_in_the_list_or_the_preview(self):
+        long = "    " + "a name that goes on " * 9 + "and ends in SECRET.pdf"
+        rows = self.d.whole_line(long, 50)
+        self.assertTrue(all(self.d.columns(row) <= 50 for row in rows))
+        self.assertEqual(" ".join(" ".join(rows).split()), " ".join(long.split()))
+        browser, _root, _sent, frames, _config = self.sorting("ESC")
+        browser.read_list([long])
+        self.assertIn("SECRET.pdf", frames[-1])
 
     def zipping(self, idle=lambda self, seconds: True, event=("key", "ESC")):
         self.rules()
@@ -2008,7 +2083,7 @@ class OrganizeScreen(Base):
         self.assertEqual(list(disk.glob("*.zip*")), [])
         browser.organize_apply()
         browser.handle("key", "z", [])
-        self.assertEqual([path.name for path in disk.glob("*.zip*")], ["Northstar_2024_Baycity_Video_RawFootage.zip"])
+        self.assertEqual([path.name for path in disk.glob("*.zip*") if not path.name.startswith("._")], ["Northstar_2024_Baycity_Video_RawFootage.zip"])
         browser.draw([])
         self.assertIn("Done. Compressed 1 folder", frames[-1])
         self.assertTrue((disk / "Northstar_2024_Baycity_Video_RawFootage").is_dir())
@@ -2038,7 +2113,7 @@ class OrganizeScreen(Base):
         browser.handle("key", "c", [])
         browser.draw([])
         self.assertIn("Done. Compressed 1 file", frames[-1])
-        self.assertEqual(sorted(path.name for path in disk.glob("*.zip")), [f"{folder.name}.zip", "loose clip.mov.zip"])
+        self.assertEqual(sorted(path.name for path in disk.glob("*.zip") if not path.name.startswith("._")), [f"{folder.name}.zip", "loose clip.mov.zip"])
         self.assertTrue(folder.is_dir() and (disk / "loose clip.mov").is_file())
         browser.trail, browser.cursor = [], 0
         browser.compress_highlighted()
@@ -2248,7 +2323,7 @@ class OrganizeScreen(Base):
         browser.handle("key", "DOWN", [])
         (disk / "A new folder").mkdir()  # now sorts above it
         browser.handle("key", "c", [])
-        self.assertEqual([path.name for path in disk.glob("*.zip")], [f"{shown.name}.zip"])
+        self.assertEqual([path.name for path in disk.glob("*.zip") if not path.name.startswith("._")], [f"{shown.name}.zip"])
         browser.draw([])
         browser.cursor = 1
         (disk / "A new folder").rmdir()

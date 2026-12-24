@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ctypes
 import errno
+import hashlib
 import json
 import os
 import secrets
@@ -21,6 +22,7 @@ import tidy
 
 RECORDS = organize.UNDO_DIR.parent / "arrange-undo"  # on this Mac, not on the drive
 FINDER_FILE = ".DS_Store"  # how a Finder window looked. The Mac makes a new one when it needs it
+BESIDE = "._"  # on exFAT the Mac keeps its notes about a file in a hidden file beside it, and moves the two together
 
 
 def mark(path: Path) -> list:
@@ -38,6 +40,28 @@ def same(path: Path, known: list) -> bool:
         return False
     # Drives made for both Mac and Windows (exFAT) can give a moved file a new number, so the rest can stand in for it.
     return now[0] == known[0] and now[2:] == known[2:]
+
+
+def held(folder: Path) -> str:
+    """Everything in a folder that moves as one piece, in short, so a change since the preview is noticed.
+
+    Empty text if part of it cannot be read.
+    """
+    seen, unread = hashlib.sha256(), []
+    try:
+        for here, folders, files in os.walk(folder, onerror=unread.append):
+            folders.sort()
+            for name in sorted(folders + files):
+                if name == FINDER_FILE or name.startswith(BESIDE):
+                    continue
+                path = os.path.join(here, name)
+                info = os.lstat(path)
+                inner = stat.S_ISDIR(info.st_mode)
+                seen.update(repr((os.path.relpath(path, folder), stat.S_IFMT(info.st_mode),
+                                  0 if inner else info.st_size, 0 if inner else info.st_mtime_ns)).encode())
+    except OSError:
+        return ""
+    return "" if unread else seen.hexdigest()
 
 
 def rename_new(source: Path, target: Path) -> None:
@@ -72,31 +96,38 @@ def plan_moves(root: Path, result: dict) -> tuple:
                 tidy.target(item["folder_to"], item) if item["folder"] else f"{item['folder_to']}/{name}".strip("/"))
             if item["folder"] and (item["why"] or item.get("private") or source.casefold() != target.casefold()):
                 kept |= {source.casefold(), target.casefold()}  # an ordinary folder that is not moving can take more
-            wanted.append((source, target, item["marks"][name]))
+            wanted.append((source, target, item["marks"][name], item))
     names, folders = {}, set()
-    for source, target, _known in wanted:
+    for source, target, _known, _item in wanted:
         names[target.casefold()] = names.get(target.casefold(), 0) + 1
         parts = target.casefold().split("/")
         folders.update("/".join(parts[:depth]) for depth in range(1, len(parts)))
     moves = []
-    for source, target, known in wanted:
+    for source, target, known, item in wanted:
         if source == target:
             continue
         there, parent = root / target, target.rpartition("/")[0]
         if os.path.lexists(there):
-            if os.path.samefile(there, root / source):  # the same place, written with other capitals
-                continue
+            try:
+                if os.path.samestat(os.lstat(there), os.lstat(root / source)):  # the same place, written with other capitals
+                    continue
+            except OSError:
+                pass
             why = "something with that name is already there"
         elif names[target.casefold()] > 1 or target.casefold() in folders:
             why = "two things would have the same name"
         elif parent and within(parent, kept):
             why = "it would go inside a folder that is kept whole"
+        elif item.get("holds_private"):
+            why = "something inside looks private"
+        elif known[0] and not item.get("held"):
+            why = "part of it could not be opened"
         elif known[0] and organize.links_out(root / source):
             why = "a shortcut inside would stop working"
         elif not clear_way(root, parent):
             why = "a file is where the new folder would be"
         else:
-            moves.append({"from": source, "to": target, "mark": known})
+            moves.append({"from": source, "to": target, "mark": known, **({"held": item["held"]} if known[0] else {})})
             continue
         stays.append((source, why))
     return moves, stays
@@ -132,23 +163,24 @@ def drop_if_empty(folder: Path) -> bool:
     try:
         if folder.is_symlink() or not folder.is_dir():
             return False
-        left = os.listdir(folder)
-        if left == [FINDER_FILE] and not (folder / FINDER_FILE).is_dir():
-            (folder / FINDER_FILE).unlink()
-        elif left:
+        left = set(os.listdir(folder))
+        notes = {FINDER_FILE, BESIDE + FINDER_FILE}
+        if left - notes or any((folder / name).is_dir() for name in left):
             return False
+        for name in left:
+            (folder / name).unlink(missing_ok=True)  # on exFAT the one beside it can go with it
         folder.rmdir()
         return True
     except OSError:
         return False
 
 
-def move(root: Path, source: str, target: str, known: list) -> None:
+def move(root: Path, source: str, target: str, known: list, inside: str = "") -> None:
     """One move, with everything looked at again right before it."""
     for path in (source, target):
         if organize.settled(root, os.path.dirname(path)) is None:
             raise SystemExit(f"{os.path.dirname(path) or root.name} is not a normal folder any more.")
-    if not same(root / source, known):
+    if not same(root / source, known) or (inside and held(root / source) != inside):
         raise SystemExit(f"{source} changed since the preview.")
     try:
         rename_new(root / source, root / target)
@@ -168,7 +200,7 @@ def apply(root: Path, moves: list, root_mark: list, tell=lambda done, total: Non
     for one in moves:
         if not (organize.inside(root, one["from"]) and organize.inside(root, one["to"])):
             raise SystemExit("The preview names something outside this folder. Nothing was moved.")
-        if not same(root / one["from"], one["mark"]):
+        if not same(root / one["from"], one["mark"]) or (one["mark"][0] and held(root / one["from"]) != one.get("held")):
             raise SystemExit(f"{one['from']} changed since the preview. Nothing was moved. Make a new preview.")
     waiting = find(root)[1]
     if waiting and waiting["state"] != "done":
@@ -185,7 +217,7 @@ def apply(root: Path, moves: list, root_mark: list, tell=lambda done, total: Non
                 raise SystemExit(f"{os.path.dirname(folder)} is not a normal folder any more.")
             (root / folder).mkdir(exist_ok=True)
         for number, one in enumerate(moves, 1):
-            move(root, one["from"], one["to"], one["mark"])
+            move(root, one["from"], one["to"], one["mark"], one.get("held", ""))
             tell(number, len(moves))
         lost = [one["to"] for one in moves if not same(root / one["to"], one["mark"])]
         if lost:

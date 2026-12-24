@@ -50,7 +50,9 @@ def snapshot(entries: list) -> list:
     found = []
     for name, path in entries:
         info = path.lstat()
-        found.append((name, info.st_ino) if name.endswith("/") else (name, info.st_ino, info.st_size, info.st_mtime_ns))
+        # exFAT makes up a new number for an empty file now and then, so an empty one goes by its date alone.
+        number = info.st_ino if name.endswith("/") or info.st_size else 0
+        found.append((name, number) if name.endswith("/") else (name, number, info.st_size, info.st_mtime_ns))
     return found
 
 
@@ -107,7 +109,7 @@ def publish(partial: Path, target: Path) -> None:
     """Give the checked zip its name, and never take that name from another file."""
     with target.open("xb") as held:  # fails if anything is there; from here the name is ours
         mine = os.fstat(held.fileno())
-    now = target.lstat()
+        now = target.lstat()  # while it is open: exFAT can give an empty file a new number later
     if (now.st_ino, now.st_size) != (mine.st_ino, 0):
         raise OSError("a zip with that name appeared")
     try:

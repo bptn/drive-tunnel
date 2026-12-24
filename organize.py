@@ -13,6 +13,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import sys
 import tempfile
 from collections import Counter
@@ -745,7 +746,9 @@ def settle_targets(changes: list) -> None:
 def identity(path: Path) -> list:
     """Which folder this is, so that another one with the same name is not mistaken for it."""
     info = os.stat(path, follow_symlinks=False)
-    return [info.st_ino, getattr(info, "st_birthtime", 0)]
+    # exFAT makes up a new number for an empty file now and then, so an empty one goes by its date alone.
+    number = info.st_ino if info.st_size or not stat.S_ISREG(info.st_mode) else 0
+    return [number, getattr(info, "st_birthtime", 0)]
 
 
 def digest(text: str) -> str:

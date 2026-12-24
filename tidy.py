@@ -127,6 +127,7 @@ def is_vague(name: str) -> bool:
 # Cards are matched by the exact capitals a camera writes: a person's own "Private" folder is not a card.
 def whole_because(folder: Path, folders: list, files: list) -> str:
     """Why this folder must move as one piece, or nothing."""
+    files = [name for name in files if not name.startswith("._")]  # the Mac's own notes on an exFAT drive
     lower = {name.lower() for name in folders + files}
     if folder.suffix.lower() in ONE_THING:
         return "one item on a Mac"
@@ -135,7 +136,7 @@ def whole_because(folder: Path, folders: list, files: list) -> str:
     numbered = folder.name.isdigit() and (not footage or re.fullmatch(r"(19|20)\d{6}", folder.name))
     if folder.name in organize.CARD_ROOTS or (organize.CARD_NAME.fullmatch(folder.name) and not numbered):
         return "camera card"
-    if folders and not files and all(name in organize.CARD_ROOTS for name in folders):
+    if folders and all(name.startswith(".") for name in files) and all(name in organize.CARD_ROOTS for name in folders):
         return "camera card"
     if lower & WEB_OR_CODE:
         return "website or code"
@@ -165,6 +166,10 @@ def look(root: Path) -> dict:
             if len(names) > 5000:
                 break
         return names
+
+    def private_inside(folder: Path) -> bool:
+        return any(is_private(name) for _, folders, files in os.walk(folder) for name in folders + files
+                   if not name.startswith("."))
 
     def total(folder: Path) -> int:
         return sum(len([n for n in files if not n.startswith(".")])
@@ -197,9 +202,13 @@ def look(root: Path) -> dict:
             clear = not folders and files and not is_vague(folder.name)
             if why or (clear and (len(groups) == 1 or len(groups) > MANY)):
                 known = len(found["items"])
+                held = arrange.held(folder)
                 add(above, [folder.name], total(folder), why, True)
                 if len(found["items"]) == known:
                     return
+                found["items"][-1]["held"] = held
+                # An app or a photo library is one file to a person, and a camera names what is on its card.
+                found["items"][-1]["holds_private"] = why not in ("one item on a Mac", "camera card") and private_inside(folder)
                 found["items"][-1]["inside"] = names_inside(folder)
                 found["items"][-1]["links"] = len(links)  # they travel with the folder
                 if not why:
@@ -477,8 +486,11 @@ def answered(result: dict) -> bool:
     return len(result["rest"]) <= AT_ONCE and question_id(result["text"]) in saved_answers()
 
 
-def finish(result: dict, ask=ask_ergo, tell=lambda done, total: None) -> dict:
-    """Send what is left, a part at a time, and check the answers. Only after a yes."""
+def finish(result: dict, ask=ask_ergo, tell=lambda done, total: None, send: bool = False) -> dict:
+    """Send what is left, a part at a time, and check the answers.
+
+    `send` is the person's yes. Without it only saved answers are used. `tell` can raise to stop before the next part.
+    """
     items, rest, title = result["items"], result["rest"], result["title"]
     made: list = []
     for at in range(0, len(rest), AT_ONCE):
@@ -489,6 +501,8 @@ def finish(result: dict, ask=ask_ergo, tell=lambda done, total: None) -> dict:
         question = question_id(text)
         answer = saved_answers().get(question)
         if answer is None:
+            if not send:
+                raise Trouble("The saved answer for this folder is gone. Nothing was sent. Press A to ask again.")
             answer, used_in, used_out = ask(text)
             result["tokens"][0] += used_in
             result["tokens"][1] += used_out
@@ -510,7 +524,7 @@ def plan(root: Path, ask=ask_ergo, agree=lambda items, text: False) -> dict:
     result = prepare(root)
     if result["rest"] and not agree(result["rest"], result["text"]):
         raise Trouble("Nothing was sent.")
-    return finish(result, ask)
+    return finish(result, ask, send=True)
 
 
 # ---- Showing it ----
@@ -551,8 +565,9 @@ def sections(result: dict, stays: list = ()) -> dict:
     for item in result["items"]:
         if item["private"]:
             continue
-        names = [name for name in item["names"] if f"{item['where']}/{name}".strip("/") not in staying]
-        still = [name for name in item["names"] if name not in names]
+        names, still = [], []
+        for name in item["names"]:
+            (still if f"{item['where']}/{name}".strip("/") in staying else names).append(name)
         if item["folder"]:
             note = f"kept whole: {item['why']}, " if item["why"] else ""
             text = (f"({note}{item['count']} file{'' if item['count'] == 1 else 's'}"

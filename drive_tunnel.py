@@ -2101,6 +2101,15 @@ def wrap(text: str, width: int) -> list:
     return rows
 
 
+def whole_line(text: str, width: int) -> list:
+    """An indented line, with nothing cut off: what does not fit goes on the next row, a little further in."""
+    if columns(text) <= width:
+        return [text]
+    indent = min(len(text) - len(text.lstrip()), width // 2)
+    first, *more = wrap(text.strip(), max(1, width - indent - 2))
+    return [" " * indent + first, *(" " * (indent + 2) + row for row in more)]
+
+
 def screen(lines: list) -> None:
     # Clicks are matched by row, so a frame must never scroll. Wrapping is switched off in the view.
     lines = lines[: shutil.get_terminal_size().lines]
@@ -3166,13 +3175,15 @@ class Browser:
         if self.zippable():
             self.clicks[len(lines) + 1] = ("organize", ("zip",))
             lines.append("\033[4mCompress into zip files\033[24m")
-        if self.disk and organize.find_undo(Path(self.disk))[1]:
+        sorted_last = self.sorted_last()
+        if not sorted_last and organize.find_undo(Path(self.disk))[1]:
             self.clicks[len(lines) + 1] = ("organize", ("undo",))
             lines.append("\033[4mPut the old names back\033[24m")
         if self.note:
             lines.append(printable(self.note)[:width])
         lines.append("")
-        lines += legend([("R", "rename"), ("A", "sort with AI"), ("C", "compress"), ("U", "put names back"), ("Esc", "choose another"), ("Tab", "folders"),
+        lines += legend([("R", "rename"), ("A", "sort with AI"), ("C", "compress"),
+                         ("U", "put files back" if sorted_last else "put names back"), ("Esc", "choose another"), ("Tab", "folders"),
                          ("Q", "quit")], width)
         screen(lines)
 
@@ -3347,10 +3358,16 @@ class Browser:
     def wait_for(self, text: str, work):
         """Run something slow while saying so. None if Esc stopped the wait."""
         state: dict = {"text": text}
+        stopped = threading.Event()
+
+        def tell(more: str) -> None:
+            if stopped.is_set():  # the work ends here, before its next step
+                raise SystemExit("Stopped.")
+            state["text"] = more
 
         def run() -> None:
             try:
-                state["value"] = work(lambda more: state.update(text=more))
+                state["value"] = work(tell)
             except BaseException as exc:  # shown by the screen, not lost in the background
                 state["error"] = exc
 
@@ -3365,6 +3382,7 @@ class Browser:
                 continue
             kind, value = self.keyboard.next()
             if value == "QUIT" or (kind == "key" and value == "ESC"):
+                stopped.set()
                 return None
         if "error" in state:
             raise state["error"]
@@ -3417,9 +3435,10 @@ class Browser:
         while True:
             columns_, height = shutil.get_terminal_size()
             page = max(1, height - 5)
-            top = max(0, min(top, len(text) - page))
+            rows = [row for line in text for row in whole_line(printable(line), columns_ - 1)]
+            top = max(0, min(top, len(rows) - page))
             screen(["\033[1mThis is everything that would be sent\033[0m", "",
-                    *(clip(printable(line), columns_ - 1) for line in text[top:top + page]), "",
+                    *rows[top:top + page], "",
                     *legend([("\u2191\u2193", "scroll"), ("Space", "next page"), ("Esc", "back")], columns_ - 1)])
             kind, value = self.keyboard.next_action()
             if value in ("ESC", "LEFT", "QUIT", "q", "Q", "\n", "\r"):
@@ -3427,7 +3446,7 @@ class Browser:
             top += {"UP": -1, "DOWN": 1, " ": page}.get(value, 0) if kind == "key" else 0
 
     def highlighted_folder(self) -> Path | None:
-        if self.disk:  # its rename plan is open, or it was dropped in
+        if self.disk and self.plan is not None:  # its rename plan is on screen, and not the list
             path = Path(self.disk) / self.only[0] if self.only else Path(self.disk)
             return path.resolve() if path.is_dir() and not path.is_symlink() else None
         rows = self.listing()
@@ -3451,20 +3470,30 @@ class Browser:
             if result is None:
                 self.note = "Stopped. Nothing was sent."
                 return
-            if result["rest"] and not tidy.answered(result) and not (self.ergo_ready() and self.may_send(result)):
-                self.note = self.note or "Nothing was sent."
-                return
+            send = False
+            if result["rest"] and not tidy.answered(result):
+                send = self.ergo_ready() and self.may_send(result)
+                if not send:
+                    self.note = self.note or "Nothing was sent."
+                    return
             total = len(result["rest"])
             finished = self.wait_for("Ergo is thinking\u2026 This can take a minute.", lambda tell: tidy.finish(
-                result, tell=lambda done, _all: tell(f"Ergo is thinking\u2026 {done} of {total} names sorted.")
-                if done else None))
+                result, send=send, tell=lambda done, _all: tell(
+                    f"Ergo is thinking\u2026 {done} of {total} names sorted." if done
+                    else "Ergo is thinking\u2026 This can take a minute.")))
             if finished is None:
                 self.note = "Stopped. Nothing was moved."
                 return
         except tidy.KeyTrouble as trouble:
             self.note = f"{trouble} Nothing was moved."
-            if self.ergo_ready(again=True):
-                self.note = Toned("The key is saved. Press A again.", "green")
+            if os.environ.get("AWS_BEARER_TOKEN_BEDROCK"):  # it comes before the keychain, so a new key there would not be used
+                self.note += " The key in use is set in AWS_BEARER_TOKEN_BEDROCK. Change or remove it there."
+                return
+            try:
+                if self.ergo_ready(again=True):
+                    self.note = Toned("The key is saved. Press A again.", "green")
+            except tidy.Trouble as again:
+                self.note = f"{again} Copy the key again, then press A."
             return
         except tidy.Trouble as trouble:
             self.note = str(trouble)
@@ -3485,7 +3514,7 @@ class Browser:
         else:
             lines.append(clip(f"{name} is fine as it is. Nothing needs to move.", width))
         lines.append(f"\033[1m{'BEFORE' if self.sorted_before else 'AFTER'}\033[0m")
-        body = [clip(line, width) for line in seen["before" if self.sorted_before else "after"]]
+        body = [row for line in seen["before" if self.sorted_before else "after"] for row in whole_line(line, width)]
         for title, color in (("questions", "yellow"), ("notes", "gray")):
             if seen[title]:
                 body += ["", f"\033[1m{title.capitalize()}\033[0m"]
@@ -3561,11 +3590,21 @@ class Browser:
             self.working("Putting things back\u2026 Please wait.")
             blocked = arrange.undo(root)
             self.sorted, self.sizes = {}, {}
+            self.disk, self.plan, self.only = None, None, ()  # a rename plan made before this is out of date
             self.note = arrange.blocked_message(blocked) if blocked else Toned("Done. Everything is back where it was.", "green")
         except (SystemExit, OSError) as exc:
             self.note = str(exc)
         finally:
             self.release_uploads()
+
+    def sorted_last(self) -> Path | None:
+        """The folder in this plan, if sorting it with AI is the last thing that was done here."""
+        root = self.highlighted_folder() if self.disk and self.plan is not None else None
+        record = arrange.find(root)[1] if root else None
+        if not record:
+            return None
+        renamed = organize.find_undo(Path(self.disk))[0]
+        return root if not renamed or record["when"] >= renamed.stat().st_mtime else None
 
     def organizing_what(self) -> str:
         return self.only[0] if self.only else Path(self.disk).name
@@ -3586,6 +3625,8 @@ class Browser:
         if rules is None:
             self.disk, self.plan = path, None
             self.only = (only.name, organize.identity(only)) if only else ()
+            if not only:  # open it, so the keys act on the folder that was dropped in
+                self.trail, self.cursor = [path], 0
             self.note = Toned("Add your naming steps file first. Then choose the folder again.", "yellow")
             return
         if not keep_note:
@@ -4397,7 +4438,11 @@ class Browser:
             elif value in ("r", "R"):
                 self.organize_apply()
             elif value in ("u", "U"):
-                self.organize_undo()
+                root = self.sorted_last()
+                if root:
+                    self.sorted_undo(root)
+                else:
+                    self.organize_undo()
             elif value in ("UP", "DOWN"):
                 step = -1 if value == "UP" else 1
                 if self.plan is not None:
