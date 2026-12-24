@@ -38,6 +38,7 @@ Everything is in `drive_tunnel.py`.
 - `Browser` is the full-screen view. `run_picker` is the older `dest` picker, which leads into it.
 - A folder dropped into the view arrives as a folder. `sync` uploads only its contents.
 
+- `sealed.py` locks the Google connection and the Ergo key into a private installer, and an unlock code opens them (`unlock`, `enter_code`). `installer/master.py` makes the codes and the locked file on the owner's Mac, and `build.sh --sealed` puts it in. `renew` runs at every start and opens a newer locked file with the code in the keychain. Never print a code or a key, and never commit `sealed.json` or the codes list.
 - `filetypes.py` is the one list of video, photo, sound and helper file types. `organize.py` and `evidence.py` both use it.
 - The first start has three steps: `first_time` (connection file), `sign_in_step`, then `Browser.setup` (upload folder). Each is skipped once its result is saved, so quitting partway continues at the same step. Enter alone never skips the first one.
 - Someone who skips a step can finish it by opening FOLDERS or UPLOADS: `Browser.finish_setup` leaves the view, runs `set_up`, and comes back.
