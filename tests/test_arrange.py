@@ -220,14 +220,29 @@ class Moving(unittest.TestCase):
             self.assertEqual(stays, [])
             arrange.apply(top, moves, result["root_mark"], name=self.EVENT, inside=result["inside"])
             now = self.root / "SSD" / self.EVENT
-            place = next(path for path in now.rglob("DCIM"))
-            self.assertIn(name, place.parent.name)
-            self.assertTrue(place.parent.name.startswith(self.EVENT))
+            place = next(now.rglob("100CAM")).parent
+            self.assertTrue(place.name.startswith(f"{self.EVENT}_{name}") and place.name.endswith("_DCIM"), place.name)
+            self.assertEqual(list(now.rglob("DCIM")), [])
             if not clip and empty:
-                self.assertEqual(place, now / f"{self.EVENT}_Photos_Raw/DCIM")
+                self.assertEqual(place.parent, now / f"{self.EVENT}_Photos_Raw")
             self.assertEqual(arrange.undo(now), [])
             self.assertEqual(self.tree(), before)
             shutil.rmtree(self.root / "SSD")
+
+    def test_every_dcim_says_which_card_it_was(self):
+        self.make("Card 1/DCIM/100CAM/C1.MP4", "Card 2/DCIM/100CAM/C1.MP4", "Card 3/PRIVATE/M4ROOT/CLIP/C1.MP4",
+                  "Card 4/DCIM/100CAM/C1.MP4", "Card 4/notes.txt", "Card 5/DCIM/100CAM/C1.MP4", "Card 5/notes.txt")
+        before, files = self.tree(), self.files()
+        result, moves, stays = self.sort(self.root, ("notes", f"{self.EVENT}/Documents"), ("", f"{self.EVENT}/Raw Footage"))
+        self.assertEqual(stays, [])
+        arrange.apply(self.root, moves, result["root_mark"])
+        raw = f"{self.EVENT}_Video_RawFootage_Card"
+        self.assertEqual(sorted(path.parent.name for path in self.root.rglob("100CAM")),
+                         [f"{raw}_1_DCIM", f"{raw}_2_DCIM", f"{raw}_4_DCIM", f"{raw}_5_DCIM"])
+        self.assertEqual(next(self.root.rglob("PRIVATE")).parent.name, f"{raw}_3")  # editing programs need that name
+        self.assertEqual(sorted(self.files().values()), sorted(files.values()))
+        self.assertEqual(arrange.undo(self.root), [])
+        self.assertEqual((self.tree(), self.files()), (before, files))
 
     def test_a_chosen_folder_keeps_its_name_when_that_is_safer(self):
         self.make(*(f"SSD/Northstar 2025 Baycity/{file}" for file in self.EVENT_FILES), f"SSD/{self.EVENT}/other.txt")
@@ -372,7 +387,7 @@ class Moving(unittest.TestCase):
             pass
         rolls, real = random.Random(7), arrange.rename_new
         folders = ["", "a", "b", "a/Selects", "b/Selects", "Northstar 2025 Baycity", "Northstar 2025 Baycity/Day 1", "c/Card 1", "d/Card 1",
-                   "Photos", "a/x/y", "docs", "docs/All", f"Northstar 2025 Baycity/{self.EVENT}_Photos", "b/passport scans"]
+                   "Photos", "e/DCIM/100CAM", "a/DCIM/100CAM", "Northstar 2025 Baycity/Card 2/DCIM/100CAM", "a/x/y", "docs", "docs/All", f"Northstar 2025 Baycity/{self.EVENT}_Photos", "b/passport scans"]
         places = [f"{self.EVENT}/Photos", f"{self.EVENT}/Video", f"{self.EVENT}/Video/Day 1", self.EVENT, "Photos", "All", "a", "Papers/All", "Papers"]
 
         def crashing(after):

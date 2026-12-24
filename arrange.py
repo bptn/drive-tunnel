@@ -138,7 +138,23 @@ def plan_moves(root: Path, result: dict) -> tuple:
             moves.append({"from": source, "to": target, "mark": known, **({"held": item["held"]} if known[0] else {})})
             continue
         stays.append((source, why))
-    return rename_originals(root, moves, result), stays
+    return name_dcim(root, rename_originals(root, moves, result)), stays
+
+
+def name_dcim(root: Path, moves: list) -> list:
+    """A card folder that gets an event's name passes it on to the DCIM right inside it."""
+    whole, extra = [], []
+    for one in moves:
+        at, name = one.get("at", one["from"]), one["to"].rpartition("/")[2]
+        inner = root / at / "DCIM"
+        if one["mark"][0] and not one.get("rename") and tidy.event_year(name) and inner.is_dir() and not inner.is_symlink() \
+                and not os.path.lexists(root / at / f"{name}_DCIM"):
+            whole.append({**one, "at": at, "rename": True})  # what is in it is checked before the first move
+            extra.append({"from": f"{one['to']}/DCIM", "to": f"{one['to']}/{name}_DCIM", "at": f"{at}/DCIM",
+                          "mark": mark(inner), "held": held(inner)})
+    cards = {one["to"] for one in whole}
+    first = [one for one in moves if one.get("rename")]
+    return first + whole + extra + [one for one in moves if not one.get("rename") and one["to"] not in cards]
 
 
 def before(renames: list, path: str) -> str | None:

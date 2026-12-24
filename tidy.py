@@ -186,6 +186,16 @@ def look(root: Path) -> dict:
                 break
         return names
 
+    def only_photos(folder: Path) -> bool:
+        """True if there are photos on this card, and no video or sound anywhere on it."""
+        photos = False
+        for _here, _folders, files in os.walk(folder):
+            kinds = {kind_of(name) for name in files if not name.startswith(".")}
+            if kinds & {"video", "sound"}:
+                return False
+            photos = photos or "photo" in kinds
+        return photos
+
     def private_inside(folder: Path) -> bool:
         return any(is_private(name) for _, folders, files in os.walk(folder) for name in folders + files
                    if name != arrange.FINDER_FILE and not name.startswith(arrange.BESIDE))
@@ -234,6 +244,8 @@ def look(root: Path) -> dict:
                 # An app or a photo library is one file to a person.
                 found["items"][-1]["holds_private"] = why != "one item on a Mac" and private_inside(folder)
                 found["items"][-1]["inside"] = names_inside(folder)
+                if why == "camera card":
+                    found["items"][-1]["only_photos"] = only_photos(folder)
                 found["items"][-1]["links"] = len(links)  # they travel with the folder
                 if not why:
                     found["items"][-1]["sample"] = [group[0] for group in groups if not is_private(group[0])][:4]
@@ -526,8 +538,7 @@ def split_event(path: str, root: str = "") -> tuple:
 
 def kinds_in(item: dict) -> set:
     if item["why"] == "camera card":
-        found = {kind_of(name) for name in item.get("inside", [])} & {"video", "photo", "sound"}
-        return {"photo"} if found == {"photo"} else {"card"}  # a photographer's card has no footage on it
+        return {"photo card"} if item.get("only_photos") else {"card"}  # a photographer's card has no footage on it
     note = f"{item['names'][0]}_README.txt"
     names = [name for name in item.get("inside", []) if Path(name).suffix and name != note] if item["folder"] else item["names"]
     return {kind_of(name) for name in names if Path(name).suffix.lower() not in HELPERS | {".aae"}}
@@ -542,10 +553,12 @@ def full_name(head: str, below: list, kinds: set) -> str:
         said = {word.casefold() for word in words}
         words += [word for word in pieces(part, head) if word.casefold() not in said or word.isdigit()]
     lower = {word.casefold() for word in words}
-    kind = "Video" if kinds and kinds <= {"video", "card"} else "Photos" if kinds == {"photo"} else "Audio" if kinds == {"sound"} else ""
+    kind = "Video" if kinds and kinds <= {"video", "card"} else "Photos" if kinds and kinds <= {"photo", "photo card"} else "Audio" if kinds == {"sound"} else ""
     drop = set(SAME_AS.get(kind, ()))
     if kind == "Video" and (lower & RAW or kinds == {"card"}):
         kind, drop = "Video_RawFootage", drop | RAW | {"footage"}
+    elif kind == "Photos" and (lower & RAW or kinds == {"photo card"}):
+        kind, drop = "Photos_Raw", drop | RAW
     elif kind == "Video" and lower & (EDITED | CUTS):
         kind, drop = "Video_Edited", drop | EDITED
     name = "_".join([head, *([kind] if kind else []), *(word for word in words if word.casefold() not in drop)])
@@ -620,8 +633,14 @@ def name_events(items: list, root: str = "") -> None:
             count(item, 1)
             continue
         if item["why"] and (own in organize.CARD_ROOTS or organize.CARD_NAME.fullmatch(own)):  # the camera's own name
-            photos = kinds_in(item) == {"photo"}
-            name = full_name(head, [*below, "Raw" if photos else "RawFootage"], {"photo"} if photos else {"card"})
+            kinds = kinds_in(item)
+            if own == "DCIM":  # it says nothing once it is off the card, so it gets the event's name, and whose card it was
+                came = item["where"].rpartition("/")[2]
+                came = [] if not came or event_year(came) == event_year(head) or is_vague(came) else [came]
+                item["lands"] = f"{base}/{full_name(head, [*below, *came, own], kinds)}".strip("/")
+                count(item, 1)
+                continue
+            name = full_name(head, [*below, *([] if "photo card" in kinds else ["RawFootage"])], kinds)  # editing programs look for names such as PRIVATE and AVCHD
             item["lands"] = f"{base}/{own}" if name == base.rpartition("/")[2] else f"{base}/{name}/{own}".strip("/")
             count(item, 1)
             continue
