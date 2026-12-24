@@ -34,6 +34,7 @@ class Base(unittest.TestCase):
             d.APP_DIR / name for name in ("config.json", "token.json", "sessions.json")
         )
         d.say = lambda *args: None
+        d.CLICK_WAIT = 0
         d.post_form = lambda *args: None  # nothing is ever sent to Google
         for kind in ("HTTPConnection", "HTTPSConnection"):  # the tests never leave this computer
             offline = mock.patch.object(d.http.client, kind, side_effect=OSError("offline"))
@@ -473,9 +474,9 @@ class Replacing(Base):
         os.environ["COLUMNS"] = "100"
         self.addCleanup(os.environ.pop, "COLUMNS", None)
         click = lambda column, row: ("click", f"{column};{row}")
-        # row 1 is the question; 'Y yes    N no' is row 3, on its own
+        # row 1 is the question, then "Y  Yes       N  No" is row 3
         self.assertEqual(self.answer(("key", "2"), click(3, 1), click(3, 4), ("key", "n"), ("key", "3")), "failed")
-        self.assertEqual(self.answer(("key", "2"), click(45, 3), click(11, 3), ("key", "3")), "failed")
+        self.assertEqual(self.answer(("key", "2"), click(45, 3), click(10, 3), click(15, 3), ("key", "3")), "failed")
         self.assertEqual(self.answer(("key", "2"), click(3, 3)), "waiting")
 
     def test_only_y_confirms(self):
@@ -1468,6 +1469,22 @@ class SeveralComputers(Base):
             browser.ask_to_share()
             self.assertEqual((d.sharing(), browser.keyboard.pending), (None, [event]))
 
+    def test_sharing_is_turned_on_only_when_all_of_it_can_be_read(self):
+        d, mini, shown = self.d, self.computer("Mini"), []
+        d.screen = shown.append
+        browser = d.Browser(self.drive, "a@x.test", mock.Mock(), mini)
+        for answer in (("key", "y"), ("click", "2;%d")):
+            for height, expected in ((10, False), (24, True)):
+                d.set_sharing(False)
+                with mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((40, height))):
+                    browser.keyboard.next_action.side_effect = lambda: (
+                        (answer[0], answer[1].replace("%d", str(len(shown[-1])))) if len(shown) % 2 else ("key", "n"))
+                    shown.clear()
+                    browser.ask_to_share()
+                self.assertEqual(d.sharing(), expected, (answer, height))
+                self.assertEqual(any("this Mac's name" in " ".join(rows) for rows in shown), expected)
+                self.assertEqual(any("larger" in " ".join(rows) for rows in shown), not expected)
+
     def test_the_answers_are_visible_in_a_short_window(self):
         d, mini, shown = self.d, self.computer("Mini"), []
         d.screen = shown.append
@@ -1477,7 +1494,8 @@ class SeveralComputers(Base):
             browser.ask_to_share()
             browser.stop_sharing()
         for lines in shown:
-            self.assertTrue(any(line.startswith("Y  ") for line in lines[:4]), lines)
+            self.assertLessEqual(len(lines), 9)
+            self.assertEqual(lines[-1], d.ANSWERS)
 
     def test_the_answers_can_be_clicked_where_they_are_shown(self):
         d, mini = self.d, self.computer("Mini")
@@ -1486,7 +1504,7 @@ class SeveralComputers(Base):
         browser.keyboard.next_action.side_effect = [("click", "1;1"), ("key", "n")]
         browser.ask_to_share()
         row = next(n for n, line in enumerate(shown[-1], start=1) if line.startswith("Y  "))
-        for column, expected in ((1, True), (10, True), (12, False), (15, False), (60, False)):
+        for column, expected in ((1, True), (6, True), (7, False), (15, False), (60, False)):
             browser.keyboard.next_action.side_effect = [("click", f"{column};{row}"), ("key", "n")]
             browser.ask_to_share()
             self.assertEqual(d.sharing(), expected, column)
@@ -1700,11 +1718,12 @@ class Mouse(Base):
 
             def next_action(self):
                 self.answered = True
-                return "click", "3;3"
+                return "click", f"3;{next(n for n, row in enumerate(frames[-1], 1) if row.startswith('1  '))}"
 
-        d.Browser(None, "a", Keys(), uploads).ask(uploads.items[0])
-        self.assertTrue(frames[-1][2].startswith("1  "))
-        self.assertTrue(frames[-1][3].startswith("2  "))
+        with mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((60, 14))):
+            d.Browser(None, "a", Keys(), uploads).ask(uploads.items[0])
+        self.assertLess(len(frames[-1]), 14)
+        self.assertEqual([row[:3] for row in frames[-1][-3:]], ["1  ", "2  ", "3  "])  # last, after what there is to read
         self.assertEqual(uploads.items[0]["conflict"], "copy")
 
     def test_half_a_mouse_report_waits_for_the_rest(self):
@@ -1762,7 +1781,7 @@ class ShortWindows(Base):
         self.assertTrue(all(d.columns(row) <= 30 for row in rows), rows)
         self.assertEqual("".join(rows).replace(" ", ""), "\u6f22" * 50 + "end")
 
-    def test_destination_and_keys_come_before_a_long_file_list(self):
+    def test_the_question_comes_after_the_destination_and_the_files(self):
         d = self.d
         d.load_config, frames = lambda: {}, []
         d.screen = lambda lines: frames.append(lines)
@@ -1776,10 +1795,64 @@ class ShortWindows(Base):
 
         browser = d.Browser(None, "a", Keys(), d.Uploads(None))
         browser.stack = [{"id": "f", "name": "Event Films"}]
-        browser.confirm([self.file(f"{n}.bin", b"1") for n in range(12)])
-        top = "\n".join(frames[-1][:4])
-        self.assertIn("Y upload", top)
-        self.assertIn("Event Films", top)
+        paths = [self.file(f"{n}.bin", b"1") for n in range(12)] + [self.file("\u6f22" * 60 + ".bin", b"1")]
+        for height in (10, 14, 24, 60):
+            with mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((60, height))):
+                browser.confirm(list(paths))
+            self.assertLess(len(frames[-1]), height)
+            self.assertIn("Event Films", frames[-1][0])
+            self.assertIn("Upload these?", frames[-1][-2])
+            self.assertEqual(frames[-1][-1], "Y  Yes       N  No")
+            self.assertTrue(all(d.columns(d.re.sub(r"\033\[[0-9;]*m", "", row)) < 60 for row in frames[-1]))
+
+    def test_short_windows_keep_the_file_the_place_and_the_answers(self):
+        d, frames, keys = self.d, [], mock.Mock()
+        d.load_config, d.screen = lambda: {}, lambda lines: frames.append(lines)
+        browser = d.Browser(None, "a", keys, d.Uploads(None))
+        browser.stack = [dict(d.MY_DRIVE), *({"id": str(n), "name": f"A long\nfolder name {n}"} for n in range(9))]
+        plain = lambda row: d.re.sub(r"\033\[[0-9;]*m", "", row)
+        for height in range(6, 30):
+            keys.next.side_effect = [("key", "y"), ("key", "n")]
+            with mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((40, height))):
+                whole = len(d.wrap(d.printable(browser.location()), 33)) <= height - 8
+                self.assertEqual(browser.confirm([self.big]), whole, height)
+                keys.next_action.return_value = ("key", "n")
+                browser.yes_no("Rename " + "long\nname " * 60 + "?", ("why",))
+            for shown in (frames[-1], next(f for f in reversed(frames) if "Upload these?" in "".join(f))):
+                self.assertLess(len(shown), height)
+                self.assertEqual(shown[-1], d.ANSWERS)
+                self.assertFalse(any("\n" in row for row in shown))
+            self.assertEqual(any("larger" in row or "taller" in row for row in shown), not whole)
+            if whole:
+                self.assertTrue(any("big.bin" in row for row in shown), height)
+                self.assertTrue(plain(shown[0]).startswith("To: "))
+
+    def test_every_numbered_choice_is_on_screen_in_a_small_window(self):
+        d, frames, keys = self.d, [], mock.Mock()
+        d.load_config, d.screen = lambda: {}, lambda lines: frames.append(lines)
+        uploads = d.Uploads(None)
+        uploads.items = [self.queued(self.big, status="failed", ask="differs", detail="x " * 200),
+                         self.queued(self.file("b.bin", b"1"), status="failed", ask="differs", detail="x", id="2")]
+        keys.next_action.return_value = ("key", "n")
+        for height in range(8, 30):
+            with mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((26, height))):
+                d.Browser(None, "a", keys, uploads).ask(uploads.items[0])
+            self.assertLess(len(frames[-1]), height)
+            said = " ".join(frames[-1])
+            self.assertTrue("also applies to 1 more with the same problem" in said or "For all 2 like this:" in said, height)
+            self.assertEqual([row[:3] for row in frames[-1][-3:]], ["1  ", "2  ", "3  "])
+
+    def test_the_upload_question_can_be_clicked_but_not_by_a_double_click(self):
+        d, frames = self.d, []
+        d.load_config, d.screen = lambda: {}, lambda lines: frames.append(lines)
+        waiting = []
+        keys = type("Keys", (), {"discard_keys": lambda self: None, "next": lambda self: waiting.pop(0)})()
+        browser = d.Browser(None, "a", keys, d.Uploads(None))
+        browser.stack = [{"id": "f", "name": "Event Films"}]
+        for wait, clicks, expected in ((0, ("2;6",), True), (0, ("14;6",), False), (0, ("30;6", "10;6", "2;5", "2;7", "18;6"), False), (9, ("2;6",), False)):
+            d.CLICK_WAIT, waiting[:] = wait, [*(("click", click) for click in clicks), ("key", "n")]
+            self.assertEqual(browser.confirm([self.big]), expected, clicks)
+            self.assertEqual(frames[-1][5:], [d.ANSWERS])
 
     def test_the_scope_of_an_answer_is_above_the_choices(self):
         d = self.d
@@ -1799,7 +1872,8 @@ class ShortWindows(Base):
                 return "key", "n"
 
         d.Browser(None, "a", Keys(), uploads).ask(uploads.items[0])
-        self.assertIn("also applies to 1 more", frames[-1][1])
+        scope = next(n for n, row in enumerate(frames[-1]) if "also applies to 1 more" in row)
+        self.assertLess(scope, next(n for n, row in enumerate(frames[-1]) if row.startswith("1  ")))
 
 
 class QueueInAShortWindow(Base):
@@ -2021,6 +2095,168 @@ class OrganizeScreen(Base):
             result, ask=lambda text: (sent.append(text), (answer, 1, 1))[1], tell=tell, send=send)
         return browser, root, sent, frames, config
 
+    def sending(self, *events):
+        """The AI screen's folder, signed in, with a saved upload folder. Returns (browser, folder, what was queued, screens)."""
+        browser, root, _sent, frames, config = self.sorting(*events)
+        config["destination"] = {"stack": [{"id": "d", "name": "Films"}, {"id": "f", "name": "Backups"}], "folder_id": "f", "drive_id": "d"}
+        self.d.remember_destination = lambda dest: config.update(destination=dest)
+        added = []
+        browser.uploads.add = lambda paths, folder, where: added.append((paths, folder, where)) or len(paths)
+        browser.uploads_open, browser.rows = True, lambda: []
+        return browser, root, added, frames
+
+    def test_u_uploads_the_highlighted_folder_or_file_to_a_chosen_place(self):
+        for inside in (False, True):
+            browser, root, added, frames = self.sending("y")
+            if inside:
+                browser.trail, browser.cursor = [root.parent, root], 1
+            path = root / "alpha plan.pdf" if inside else root
+            browser.handle("key", "u", [])
+            self.assertEqual((browser.organizing, browser.ready, browser.location()), (False, False, "Films / Backups"))
+            browser.draw([])
+            self.assertIn(f"Where should {path.name} go?", frames[-1])
+            browser.handle("key", "LEFT", [])  # one up, and that is where it goes
+            browser.handle("key", "U", [])
+            self.assertEqual(added, [([path.resolve()], "d", "Films")])
+            self.assertIn("Upload these?", frames[-1])
+            self.assertTrue(browser.ready)
+            self.assertIsNone(browser.sending)
+            shutil.rmtree(root.parent)
+
+    def test_a_file_dropped_on_the_question_is_uploaded_too(self):
+        browser, root, added, frames = self.sending()
+        events = [("drop", str(self.big)), ("key", "y")]
+        browser.keyboard.next = lambda: events.pop(0)
+        browser.handle("key", "u", [])
+        browser.handle("key", "u", [])
+        self.assertIn("big.bin", frames[-1])
+        self.assertEqual(added[0][0], [root.resolve(), self.big])
+
+    def test_choosing_a_place_can_be_cancelled(self):
+        for keys in (("\t",), ("LEFT", "LEFT", "LEFT"), ("ESC", "ESC", "ESC"), ("u",)):
+            browser, root, added, _frames = self.sending("n")
+            browser.handle("key", "u", [])
+            for key in keys:
+                browser.handle("key", key, [])
+            self.assertEqual((added, browser.sending, browser.organizing), ([], None, True), keys)
+            self.assertIn("Nothing was uploaded", browser.note)
+            self.assertEqual(self.d.load_config()["destination"]["folder_id"], "f")  # the saved place is as it was
+            self.assertEqual(browser.trail, [root.parent])
+            shutil.rmtree(root.parent)
+
+    def test_another_tab_forgets_what_was_waiting_for_a_place(self):
+        browser, _root, added, _frames = self.sending()
+        browser.stack = [{"id": "d", "name": "Films"}]
+        browser.handle("key", "u", [])
+        browser.show_tab("queue")
+        browser.show_tab("folders")
+        browser.handle("key", "u", [])  # the plain U of the FOLDERS tab
+        self.assertEqual((added, browser.ready), ([], True))
+
+    def test_cancelling_leaves_the_open_folder_as_it_was(self):
+        for keys in (("\t",), ("u",)):
+            browser, root, _added, _frames = self.sending("n")
+            browser.stack = [{"id": "d", "name": "Films"}]
+            browser.handle("key", "u", [])
+            browser.stack.append({"id": "other", "name": "Other"})
+            for key in keys:
+                browser.handle("key", key, [])
+            self.assertEqual([part["id"] for part in browser.stack], ["d"], keys)
+            shutil.rmtree(root.parent)
+
+    def test_a_piece_of_a_path_that_leads_nowhere_goes_back_to_choosing(self):
+        browser, root, _added, _frames = self.sending()
+        browser.handle("key", "u", [])
+        browser.handle("piece", "/nowhere", [])
+        browser.handle("key", "ESC", [])
+        self.assertEqual((browser.ready, browser.sending), (False, root.resolve()))
+
+    def test_the_preview_shows_both_answers_or_asks_for_a_taller_window(self):
+        browser, root, _added, frames = self.sending("y", "y")
+        browser.handle("key", "a", [])
+        for height in range(8, 30):
+            browser.sorted["shown"], browser.clicks = False, {}
+            with mock.patch.object(self.d.shutil, "get_terminal_size", return_value=os.terminal_size((60, height))):
+                browser.draw([])
+            rows = frames[-1].split("\n")
+            self.assertLess(len(rows), height + 1, height)
+            both = self.d.ANSWERS in rows
+            self.assertEqual(both, bool(browser.sorted["shown"]), height)
+            self.assertEqual(both, "taller" not in frames[-1], height)
+        self.assertTrue(both)
+        self.assertFalse((root / "Papers").exists())
+
+    def test_a_drop_while_choosing_a_place_is_what_is_uploaded(self):
+        browser, _root, added, _frames = self.sending("y")
+        browser.handle("key", "u", [])
+        browser.handle("drop", str(self.big), [])
+        self.assertEqual(([paths for paths, *_ in added], browser.sending), ([[self.big]], None))
+
+    def test_u_works_from_the_plan_and_z_no_longer_compresses(self):
+        browser, disk, _frames = self.zipping()
+        browser.uploads_open, browser.rows = True, lambda: []
+        browser.handle("key", "z", [])
+        self.assertEqual(list(disk.glob("*.zip*")), [])
+        browser.handle("key", "u", [])
+        self.assertEqual((browser.sending, browser.organizing), (disk.resolve(), False))
+
+    def test_the_home_folder_and_shortcuts_are_not_sent(self):
+        browser, root, _added, _frames = self.sending()
+        link = root / "link"
+        link.symlink_to(root)
+        for path in (Path.home(), Path("/"), Path("/Volumes"), link, None):
+            browser.send_to_drive(path)
+            self.assertEqual((browser.sending, browser.organizing), (None, True), path)
+            self.assertTrue(browser.note)
+
+    def test_a_file_that_is_gone_is_not_uploaded(self):
+        browser, root, added, _frames = self.sending()
+        browser.handle("key", "u", [])
+        shutil.rmtree(root)
+        browser.handle("key", "u", [])
+        self.assertEqual((added, browser.organizing), ([], True))
+        self.assertIn("isn't there any more", browser.note)
+
+    def test_u_after_sorting_uploads_and_before_it_says_what_to_do(self):
+        browser, root, added, frames = self.sending("y", "y", "y")
+        browser.handle("key", "a", [])
+        browser.draw([])
+        browser.handle("key", "u", [])
+        self.assertIn("Press Y to sort it first", browser.note)
+        self.assertTrue(browser.organizing)
+        browser.handle("key", "y", [])
+        browser.draw([])
+        self.assertIn("Press Z to put them back", frames[-1])
+        self.assertTrue((root / "Papers").is_dir())
+        browser.handle("key", "u", [])
+        browser.handle("key", "u", [])
+        self.assertEqual(added, [([root.resolve()], "f", "Films / Backups")])
+
+    def test_n_leaves_the_preview_and_moves_nothing(self):
+        browser, root, _added, frames = self.sending("y", "y")
+        browser.handle("key", "a", [])
+        browser.draw([])
+        rows = frames[-1].split("\n")
+        no = next(n for n, row in enumerate(rows, 1) if row == self.d.ANSWERS)
+        browser.handle("click", f"40;{no}", [])
+        self.assertTrue(browser.sorted)
+        browser.handle("click", f"15;{no}", [])
+        self.assertEqual((browser.sorted, (root / "Papers").exists()), ({}, False))
+
+    def test_a_click_on_yes_sorts(self):
+        browser, root, _added, frames = self.sending("y", "y")
+        browser.handle("key", "a", [])
+        browser.draw([])
+        yes = next(n for n, row in enumerate(frames[-1].split("\n"), 1) if "Y  Yes" in row)
+        browser.handle("click", f"2;{yes}", [])
+        self.assertTrue((root / "Papers").is_dir())
+
+    def test_a_skipped_sign_in_keeps_the_organize_tab(self):
+        browser, _root, added, _frames = self.sending()
+        browser.uploads_open, browser.finish_setup = False, lambda browser: False
+        browser.handle("key", "u", [])
+        self.assertEqual((browser.organizing, browser.sending, added), (True, None, []))
+
     def test_sorting_with_ai_sends_nothing_until_it_is_turned_on_and_agreed(self):
         for keys in (("n",), ("y", "n"), ("y", "l", "ESC", "ESC")):
             browser, root, sent, _frames, config = self.sorting(*keys)
@@ -2037,9 +2273,9 @@ class OrganizeScreen(Base):
         self.assertNotIn("payroll", sent[0])
         browser.draw([])
         self.assertIn("Nothing has moved yet", frames[-1])
-        self.assertIn("Press Y to accept and move 2 items", frames[-1])
+        self.assertIn("Sort it this way? 2 items will move.", frames[-1])
         self.assertNotIn("Whose is this", frames[-1])
-        for key in ("m", "n", "\n"):
+        for key in ("m", "\n"):
             browser.handle("key", key, [])
         self.assertEqual(sorted(path.name for path in root.iterdir() if not path.name.startswith("._")), before)
         browser.handle("key", "Y", [])  # nothing else is asked
@@ -2049,7 +2285,7 @@ class OrganizeScreen(Base):
         browser.handle("key", "ESC", [])
         browser.draw([])
         self.assertIn("put files back", frames[-1])
-        browser.handle("key", "u", [])
+        browser.handle("key", "z", [])
         self.assertEqual(sorted(path.name for path in root.iterdir() if not path.name.startswith("._")), before)
 
     def test_a_yes_typed_before_the_preview_is_seen_is_forgotten(self):
@@ -2064,8 +2300,8 @@ class OrganizeScreen(Base):
         count = len(thrown)
         browser.draw([])
         self.assertEqual(len(thrown), count)  # and only then
-        row, item = next((row, what[1]) for row, what in browser.clicks.items() if what[1][0] == "accept")
-        browser.handle("click", f"{item[1] + 1};{row}", [])  # the empty space beside the words
+        row = next(row for row, what in browser.clicks.items() if what[1][0] == "answer")
+        browser.handle("click", f"7;{row}", [])  # the empty space beside the words
         self.assertTrue((root / "alpha plan.pdf").exists())
         browser.handle("click", f"5;{row}", [])
         self.assertTrue((root / "Papers/alpha plan.pdf").exists())
@@ -2086,15 +2322,17 @@ class OrganizeScreen(Base):
         browser.handle("key", "y", [])  # only how things are now has been on screen
         self.assertTrue((root / "alpha plan.pdf").exists())
 
-    def test_the_edit_project_warning_is_beside_accept(self):
+    def test_the_edit_project_warning_is_above_the_question(self):
         browser, root, _sent, frames, _config = self.sorting("y", "y")
         (root / "Film").mkdir()
         (root / "Film/film.prproj").write_text("x")
         browser.handle("key", "a", [])
         browser.draw([])
         rows = frames[-1].split("\n")
-        accept = next(n for n, row in enumerate(rows) if "Press Y to accept" in row)
-        self.assertIn("edit projects", rows[accept + 1])
+        warning = next(n for n, row in enumerate(rows) if "edit projects" in row)
+        asked = next(n for n, row in enumerate(rows) if "Sort it this way?" in row)
+        self.assertLess(warning, asked)
+        self.assertEqual(rows[asked + 1], "Y  Yes       N  No")
 
     def test_files_do_not_move_while_they_are_being_uploaded(self):
         browser, root, _sent, _frames, _config = self.sorting("y", "y", "y")
@@ -2184,7 +2422,7 @@ class OrganizeScreen(Base):
         self.assertIsNotNone(browser.plan)
         browser.draw([])
         self.assertIn("put files back", frames[-1])
-        browser.handle("key", "u", [])
+        browser.handle("key", "z", [])
         self.assertEqual(sorted(path.name for path in root.iterdir() if not path.name.startswith("._")), before)
 
     def test_long_names_are_never_cut_off_in_the_list_or_the_preview(self):
@@ -2210,16 +2448,16 @@ class OrganizeScreen(Base):
 
     def test_folders_are_compressed_only_after_renaming(self):
         browser, disk, frames = self.zipping()
-        browser.handle("key", "z", [])
+        browser.handle("key", "c", [])
         self.assertIn("Rename the folders first", browser.note)
         self.assertEqual(list(disk.glob("*.zip*")), [])
         browser.organize_apply()
-        browser.handle("key", "z", [])
+        browser.handle("key", "c", [])
         self.assertEqual([path.name for path in disk.glob("*.zip*") if not path.name.startswith("._")], ["Northstar_2024_Baycity_Video_RawFootage.zip"])
         browser.draw([])
         self.assertIn("Done. Compressed 1 folder", frames[-1])
         self.assertTrue((disk / "Northstar_2024_Baycity_Video_RawFootage").is_dir())
-        browser.handle("key", "z", [])
+        browser.handle("key", "c", [])
         self.assertIn("already has a zip", browser.result[1])
 
     def test_c_compresses_what_is_highlighted_in_the_list(self):
@@ -2554,7 +2792,7 @@ class OrganizeScreen(Base):
         browser.organize_apply()
         browser.organize_undo()
         self.assertTrue((disk / "Nortshtar 2024 Baycity").is_dir())
-        self.assertIn("Press U again", browser.note)
+        self.assertIn("Press Z again", browser.note)
         browser.organize_undo()
         self.assertEqual(browser.note, "")
         self.assertFalse((disk / "Northstar 2024 Baycity footage").is_symlink())
@@ -2579,7 +2817,7 @@ class OrganizeScreen(Base):
 
     def test_only_a_click_on_the_word_yes_confirms(self):
         self.d.screen = lambda lines: None
-        for click, expected in (("40;3", False), ("7;3", False), ("2;3", True), ("2;4", False)):
+        for click, expected in (("40;2", False), ("7;2", False), ("2;2", True), ("2;3", False), ("2;1", False)):
             browser = self.browser()
             browser.keyboard = type("Keys", (), {
                 "discard_keys": lambda self: None, "next_action": lambda self, c=click: ("click", c)})()
@@ -2624,7 +2862,7 @@ class OrganizeScreen(Base):
                 return True
 
             def next_action(self):
-                return "click", "4;3"
+                return "click", f"4;{len(frames[-1])}"  # the answers are the last row
 
         browser = self.d.Browser(None, "not signed in", Keys(), self.d.Uploads(None))
         browser.organizing = True

@@ -38,7 +38,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.4.3"
+VERSION = "1.5.0"
 
 
 def typed_command(link: str = "/usr/local/bin/drive-tunnel") -> str:
@@ -2973,6 +2973,34 @@ def only_window():
 ACTS_ON_ONE = (" ", "MOVE_UP", "MOVE_DOWN", "u", "d", "r", "x", "\x7f", "\b", "DELETE")  # keys for the selected upload
 
 
+ANSWERS = "Y  Yes       N  No"  # columns 1 to 6 and 14 to 18
+CLICK_WAIT = 0.4  # seconds before a click on a new question counts
+
+
+def question(title: str, told: list, width: int) -> tuple:
+    """(lines, the rows that answer): what is going on first, then the question, then Y and N on the last row."""
+    head = [f"\033[1m{row}\033[0m" for row in wrap(title, width)]
+    height = shutil.get_terminal_size().lines
+    if len(head) > max(1, height - 2):
+        head = head[:max(1, height - 3)] + ([paint("\u2026", "gray")] if height > 3 else [])
+    room = height - len(head) - 3  # the answers are always on screen
+    if len(told) > room:
+        told = told[:max(0, room - 1)] + ([paint("\u2026", "gray")] if room > 0 else [])
+    lines = [*told, *([""] if told else []), *head, ANSWERS]
+    return lines, len(lines)
+
+
+def clicked(answers: int, value: str) -> str:
+    """The answer under a click, when the answers are on that row. The space around the words is not one."""
+    try:
+        column, row = (int(part) for part in value.split(";"))
+    except ValueError:
+        return ""
+    if row != answers:
+        return ""
+    return "y" if 1 <= column <= 6 else "n" if 14 <= column <= 18 else ""
+
+
 class Browser:
     """One screen: move through your drives, drop files into the folder you are in."""
 
@@ -3010,6 +3038,8 @@ class Browser:
         self.plan = None
         self.only: tuple = ()  # (name, identity) when one folder in `disk` was chosen, not all of them
         self.plan_index = 0
+        self.stack_before: list = []  # the open folder before that choice; cancelling returns to it
+        self.sending: Path | None = None  # chosen on the ORGANIZE tab, waiting for its place in Drive
         self.sorted: dict = {}  # the preview from Ergo that is on screen: root, result, moves, seen, done
         self.sorted_top = 0  # the first line of it on screen
         self.sorted_before = False  # True shows how the folder is now
@@ -3079,6 +3109,9 @@ class Browser:
             self.organizing, self.ready, self.typed = True, False, ""
             if not self.finish_setup(self) or self.setup:  # skipped again, or the upload folder comes next
                 return
+        if self.sending:  # a place they looked at but did not choose
+            self.stack, self.index = self.stack_before, 0
+        self.sending = None
         self.organizing = which == "organize"
         self.ready = which == "queue"
         self.following = True
@@ -3285,7 +3318,7 @@ class Browser:
             lines.append(printable(self.note)[:width])
         lines.append("")
         lines += legend([("R", "rename"), ("A", "sort with AI"), ("C", "compress"),
-                         ("U", "put files back" if sorted_last else "put names back"), ("Esc", "choose another"), ("Tab", "folders"),
+                         ("U", "upload"), ("Z", "put files back" if sorted_last else "put names back"), ("Esc", "choose another"), ("Tab", "folders"),
                          ("Q", "quit")], width)
         screen(lines)
 
@@ -3377,7 +3410,9 @@ class Browser:
         if rows and (rows[self.cursor][2] or rows[self.cursor][1].is_dir()):
             keys.insert(1, ("A", "sort with AI"))
             if arrange.find(rows[self.cursor][1])[1]:
-                keys.append(("U", "put files back"))
+                keys.append(("Z", "put files back"))
+        if rows:
+            keys.append(("U", "upload"))
         if self.trail:
             keys.append(("C", "compress"))
         below += legend([*keys, ("Tab", "folders"), ("Q", "quit")], width)
@@ -3498,7 +3533,7 @@ class Browser:
                     "and nothing that is inside your files. Names that look private stay on this Mac, but some may be "
                     "missed, so you can check the list each time.", "",
                     "Amazon says it doesn't keep the names or train on them.", "",
-                    "Only turn this on if your company allows it."), "turn on", "not now"):
+                    "Only turn this on if your company allows it."), whole=True):
                 self.note = "Sorting with AI is off. Nothing was sent."
                 return False
             set_ergo(True)
@@ -3509,9 +3544,10 @@ class Browser:
         except tidy.KeyTrouble:
             pass
         what = "unlock code" if sealed.bundle() else "Ergo key"
-        if not self.yes_no(f"Add your {what}", (
+        if not self.yes_no(f"Have you copied your {what}?", (
+                f"Sorting with AI needs your {what}.", "",
                 f"Copy the {what.split()[-1]} from the person who looks after Drive Tunnel, then come back here and press Y.",
-                "It's saved in this Mac's keychain, and it isn't shown on screen."), "I copied it", "not now"):
+                "It's saved in this Mac's keychain, and it isn't shown on screen.")):
             self.note = f"Sorting with AI needs your {what}. Nothing was sent."
             return False
         copied = subprocess.run(["pbpaste"], capture_output=True, text=True).stdout
@@ -3534,7 +3570,7 @@ class Browser:
             answer, event = self.choose(f"Send {plural(lines, 'name')} to Amazon's Ergo?", (
                 "Only names go, not your files. Similar names are sent as one.",
                 *([f"{plural(private, 'name')} that look private stay on this Mac."] if private else []),
-                "Press L to read the list first."), "send", "cancel")
+                "Press L to read the list first."), whole=True)
             if answer:
                 return answer == "y"
             if event[1] in ("l", "L"):
@@ -3626,15 +3662,9 @@ class Browser:
         self.clicks[len(lines) + 1] = ("organize", ("back",))
         lines.append(paint("\u2190 Choose another folder (Esc)", "gray"))
         if now["done"]:
-            lines.append(paint(clip(f"Done. Moved {plural(now['done'], 'item')} in {name}. Press U to put them back.", width), "green"))
+            lines.append(paint(clip(f"Done. Moved {plural(now['done'], 'item')} in {name}. Press Z to put them back.", width), "green"))
         elif moves:
             lines.append(clip(f"A clearer layout for {name}. Nothing has moved yet.", width))
-            accept = clip(f"Press Y to accept and move {plural(moves, 'item')}. You can put them back.", width)
-            self.clicks[len(lines) + 1] = ("organize", ("accept", columns(accept)))
-            lines.append(paint(accept, "green"))
-            if tidy.edit_projects(now["result"]):
-                lines += [paint(row, "yellow") for row in wrap(
-                    "There are edit projects here. If footage they use moves, they may ask you to find it again.", width)]
         else:
             lines.append(clip(f"{name} is fine as it is. Nothing needs to move.", width))
         lines.append(f"\033[1m{'BEFORE' if self.sorted_before else 'AFTER'}\033[0m")
@@ -3646,16 +3676,34 @@ class Browser:
             body += ["", "\033[1mNotes\033[0m"]
             body += [paint(row, "gray") for line in seen["notes"] for row in wrap(f"  {printable(line)}", width)]
         body += ["", paint(f"Cost of asking Ergo: {seen['cost']}.", "gray")]
-        below = [""]
-        action = ("U", "put them back") if now["done"] else ("Y", "accept") if moves else None
+        below, answers = [""], 0
         if self.note:
             below += painted(self.note, width)
-        below += legend([*([action] if action else []), ("\u2191\u2193", "scroll"), ("Space", "next page"),
+        if moves and not now["done"]:  # after everything there is to read
+            if tidy.edit_projects(now["result"]):
+                below += [paint(row, "yellow") for row in wrap(
+                    "There are edit projects here. If footage they use moves, they may ask you to find it again.", width)]
+            below += [f"\033[1m{row}\033[0m" for row in wrap(f"Sort it this way? {plural(moves, 'item')} will move. You can put them back.", width)]
+            answers = len(below)
+            below += [ANSWERS, ""]
+        actions = [("U", "upload"), ("Z", "put them back")] if now["done"] else [] if moves else [("U", "upload")]
+        below += legend([*actions, ("\u2191\u2193", "scroll"), ("Space", "next page"),
                          ("B", "after" if self.sorted_before else "before"), ("Esc", "back"), ("Q", "quit")], width)
+        if answers and height - len(lines) - len(below) < 3:
+            below = below[:answers + 1]  # the answers matter more than the list of keys
+        fits = height - len(lines) - len(below) >= 3
+        if answers and not fits:
+            below, answers, now["shown"] = wrap("Make this window taller to see the layout first.", width), 0, False
+            body = []
         self.sorted_page = page = max(3, height - len(lines) - len(below))
         self.sorted_top = max(0, min(self.sorted_top, len(body) - page))
-        screen(lines + body[self.sorted_top:self.sorted_top + page] + below)
-        if not now.get("shown") and not self.sorted_before and height - len(lines) >= 3:  # a Y or a click from before the preview was on screen accepts nothing
+        seen_rows = body[self.sorted_top:self.sorted_top + page]
+        if answers:
+            row = len(lines) + len(seen_rows) + answers + 1
+            self.clicks[row] = ("organize", ("answer", row))
+        screen(lines + seen_rows + below)
+        if not now.get("shown") and not self.sorted_before and fits:
+            # A Y or a click from before the preview was on screen accepts nothing.
             self.keyboard.discard_keys()
             now["shown"] = True
 
@@ -3667,10 +3715,46 @@ class Browser:
             self.sorted_before, self.sorted_top = not self.sorted_before, 0
         elif value == "y":  # the preview is the question, so nothing else is asked
             self.sorted_move()
-        elif value == "u":
+        elif value == "z":
             self.sorted_undo(self.sorted["root"])
-        elif value in ("LEFT", "ESC"):
+        elif value == "u":
+            if self.sorted["done"] or not (self.sorted["moves"] or self.sorted["name"]):
+                self.send_to_drive(self.sorted["root"])
+            else:
+                self.note = "Press Y to sort it first. To upload it as it is, press N, then U."
+        elif value in ("LEFT", "ESC", "n"):
             self.back()
+
+    def send_to_drive(self, path: Path | None) -> None:
+        """U on the ORGANIZE tab: choose a place in Drive for this file or folder, then the usual question."""
+        if path is None or path.is_symlink() or not (path.is_dir() or path.is_file()):
+            self.note = "Highlight a file or folder first."
+            return
+        if path.resolve() in (Path(path.anchor), Path.home().resolve(), Path("/Volumes")):
+            self.note = "That is too much at once. Choose a folder inside it."
+            return
+        self.show_tab("folders")
+        if self.organizing:  # the sign-in was skipped again
+            return
+        self.stack_before = list(self.stack)
+        if not self.setup:
+            self.open_saved_folder()
+        self.sending, self.index, self.search, self.searching = path.resolve(), 0, "", False
+
+    def send_here(self) -> None:
+        path = self.sending
+        if not path.exists():
+            self.stop_sending(f"{path.name} isn't there any more. Nothing was uploaded.")
+        elif self.confirm(paths := [path]):  # files dropped on the question join the list
+            self.sending = None
+            self.enqueue(paths)
+            self.ready = True
+        else:
+            self.stop_sending()
+
+    def stop_sending(self, why: str = "Cancelled. Nothing was uploaded.") -> None:
+        self.show_tab("organize")
+        self.note = why
 
     def sorted_move(self) -> None:
         now = self.sorted
@@ -3832,8 +3916,8 @@ class Browser:
             "You can see the same uploads list on all of them. Drive Tunnel will save it in a small file in your "
             "own Google Drive.", "",
             "The file has your file and folder names, sizes, upload results, daily total and this Mac's name. "
-            "Drive Tunnel won't share it with anyone."), "turn on", "not now",
-            "You'll need to turn this on for each Mac. To change it later, press S on the UPLOADS tab.")
+            "Drive Tunnel won't share it with anyone.", "",
+            "You'll need to turn this on for each Mac. To change it later, press S on the UPLOADS tab."), True)
         answer = ""
         while not answer:
             answer, event = self.choose(*question)
@@ -3851,7 +3935,7 @@ class Browser:
         set_sharing(False)
         delete = self.yes_no("Off for this Mac. Delete its saved file too?", (
             "The file in your Google Drive holds this Mac's uploads list. Deleting it moves it to your Drive trash. "
-            "Your uploaded files stay where they are.",), "delete it", "keep it")
+            "Your uploaded files stay where they are.",))
         self.note = Toned("Off for this Mac. The saved file is still in your Google Drive.", "green")
         if delete:
             try:
@@ -3863,43 +3947,32 @@ class Browser:
             except (SystemExit, OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError):
                 self.note = Toned('Off for this Mac, but the file couldn\'t be deleted. Look for "Drive Tunnel uploads" in your Google Drive.', "red")
 
-    def yes_no(self, title: str, more: tuple = (), yes: str = "Yes", no: str = "No", after: str = "") -> bool:
-        return self.choose(title, more, yes, no, after)[0] == "y"
+    def yes_no(self, title: str, more: tuple = (), whole: bool = False) -> bool:
+        return self.choose(title, more, whole)[0] == "y"
 
-    def choose(self, title: str, more: tuple, yes: str, no: str, after: str = "") -> tuple:
+    def choose(self, title: str, more: tuple = (), whole: bool = False) -> tuple:
         """("y" or "n", the event), or "" when the event answers nothing.
 
-        Plain answers come first, on rows of their own. With words of their own, they come after the
-        explanation, unless the window is too short to show them there.
-        """
-        columns_, height = shutil.get_terminal_size()
-        width = max(20, min(80, columns_) - 1)
-        told = [row for text in more for row in (wrap(text, width) or [""])]
-        if yes == "Yes":
-            lines = [printable(title)[:width], "", "Y  Yes", "N  No", "", *told]
-            spots = {3: [(1, 6, "y")], 4: [(1, 5, "n")]}
-        else:
-            answers = f"Y  {yes}    N  {no}"
-            head = [f"\033[1m{row}\033[0m" for row in wrap(title, width)]
-            lines = [*head, *told, "", answers, "", *wrap(after, width)]
-            if len(lines) >= height:
-                lines = [*head, answers, *told, *wrap(after, width)]
-            split = answers.index("    N  ")
-            spots = {lines.index(answers) + 1: [(1, split, "y"), (split + 5, len(answers), "n")]}
+        With whole, a yes counts only when all of the text is on screen: it says what will be sent."""
+        width = max(20, min(80, shutil.get_terminal_size().columns) - 1)
+        told = [row for text in more for row in (wrap(printable(text), width) or [""])]
+        lines, answers = question(printable(title), told, width)
+        fits = not whole or all(row in lines for row in told)
+        if not fits:
+            lines, answers = question(printable(title), wrap("Make this window larger to read about this first.", width), width)
         screen(lines)
         self.keyboard.discard_keys()
+        asked = time.monotonic()
         event = kind, value = self.keyboard.next_action()
+        while kind == "click" and time.monotonic() - asked < CLICK_WAIT:  # the second half of a double click
+            event = kind, value = self.keyboard.next_action()
         if kind == "click":
-            try:
-                column, row = (int(part) for part in value.split(";"))
-            except ValueError:
-                return "", event
-            # blank space beside the words is not an answer
-            return next((key for start, end, key in spots.get(row, []) if start <= column <= end), ""), event
+            answer = clicked(answers, value)
+            return answer if fits or answer == "n" else "", event
         if kind != "key" or value not in ("y", "Y", "n", "N", "ESC"):
             return "", event
         if value in ("y", "Y"):
-            return ("y" if self.keyboard.idle(0.1) else ""), event
+            return ("y" if fits and self.keyboard.idle(0.1) else ""), event
         return "n", event
 
     def organize_apply(self) -> None:
@@ -3967,7 +4040,7 @@ class Browser:
         self.use_disk(self.disk, keep_note=True)
         self.note = organize.blocked_message(blocked) if blocked else ""
         if not blocked and organize.find_undo(Path(self.disk))[1]:
-            self.note = "An earlier rename is still in place. Press U again to go back further."
+            self.note = "An earlier rename is still in place. Press Z again to go back further."
 
     def zippable(self) -> list:
         """The event folders that would each get a zip: the chosen one, or those directly inside it."""
@@ -4125,6 +4198,8 @@ class Browser:
             self.organize_zip()
         elif kind == "accept":
             self.sorted_move()
+        elif kind == "decline":
+            self.back()
         elif kind == "rename":
             self.organize_apply()
         elif kind == "undo":
@@ -4159,6 +4234,13 @@ class Browser:
         if self.note:
             below += painted(self.note, width - 1)
         keys = [("\u2191\u2193", "move"), ("\u2192/Enter", "open"), ("\u2190/Esc", "back"), ("/", "search")]
+        if self.sending:
+            below += [f"\033[1m{row}\033[0m" for row in wrap(f"Where should {printable(self.sending.name)} go?", width - 1)]
+            below += wrap("Open the folder you want, then press U." if self.stack else "Open a drive first.", width - 1)
+            here = [("U", f"upload to {named(self.stack[-1]['name'])}")] if self.stack else []
+            below += legend([*here, *keys, ("Tab", "cancel"), ("Q", "quit")], width)
+            self.draw_drive_rows(head, rows, below, asking_rows, width, height)
+            return
         if self.stack:
             here = named(self.stack[-1]["name"])
             below.append(f"\033[1mDrag files in to upload them to {here}, or press U.\033[0m")
@@ -4267,24 +4349,32 @@ class Browser:
         if differs:
             choices.append(("replace", "Replace the version in Drive with yours."))
         choices.append(("", "Decide later."))
-        scope = f"Your choice also applies to {len(others)} more with the same problem." if others else ""
-        lines = ["What would you like to do? Click an option or press its number.", scope]
-        rows = {}
+        width = max(20, shutil.get_terminal_size().columns - 1)
+        told = wrap(printable(item["detail"].replace(" Press R to choose.", "").replace(" Press r to choose.", "")), width)
+        told += wrap(printable(f"If you keep both, yours will be saved as {copy}."), width)
+        scope = wrap(f"Your choice also applies to {len(others)} more with the same problem.", width) if others else []
+        head = [f"\033[1m{row}\033[0m" for row in wrap("What would you like to do?", width)]
+        room = max(1, shutil.get_terminal_size().lines - 1 - len(choices))  # every choice stays on screen
+        extra = wrap("Click an option or press its number.", width)
+        if len(scope) + len(head) + len(extra) + 2 > room:
+            extra = []
+        if len(scope) + len(head) > room:
+            scope = [clip(f"For all {len(others) + 1} like this:", width)]
+        lines = [*scope, *([""] if extra else []), *head, *extra][-room:]
+        lines = told[:room - len(lines)] + lines
+        rows, replace_row = {}, 0
         for number, (action, text) in enumerate(choices, start=1):
             rows[len(lines) + 1] = str(number)
+            replace_row = len(lines) + 1 if action == "replace" else replace_row
             shown = f"\033[4m{text}\033[24m"
             lines.append(f"{number}  {paint(shown, 'red') if action == 'replace' else shown}")
-        width = max(20, shutil.get_terminal_size().columns - 1)
-        lines.append("")
-        lines += wrap(item["detail"].replace(" Press R to choose.", "").replace(" Press r to choose.", ""), width)
-        lines += wrap(f"If you keep both, yours will be saved as {copy}.", width)
         while True:
             kind, value, clicked = self.answer(lines, lambda _column, row: rows.get(row, ""))
             actions = {str(number): action for number, (action, _text) in enumerate(choices, start=1)}
             choice = actions.get(value, "") if kind == "key" else ""
             if not choice or not (clicked or self.keyboard.idle(0.1)):
                 return
-            if choice == "copy" or self.sure_to_replace([item, *others]):
+            if choice == "copy" or self.sure_to_replace([item, *others], replace_row):
                 break
             if self.keyboard_closed:
                 return
@@ -4303,7 +4393,7 @@ class Browser:
             return "key", clicked_key(column, row), True
         return kind, value, False
 
-    def sure_to_replace(self, items: list) -> bool:
+    def sure_to_replace(self, items: list, came_from: int = 0) -> bool:
         """Only Y replaces. N or Esc goes back. Every other key does nothing."""
         targets = [target for each in items for target in each.get("targets") or ()]
         if len(targets) == 1:
@@ -4312,30 +4402,27 @@ class Browser:
         else:
             question = f"Are you sure you want to replace {len(targets)} files in Drive with yours?"
         width = max(24, shutil.get_terminal_size().columns - 1)
-        yes, no, gap = "Y yes", "N no", "    "
         lines = wrap(question, width)
-        room = max(1, shutil.get_terminal_size().lines - 3)  # the two answers must stay on screen
+        room = max(1, shutil.get_terminal_size().lines - 5)  # the two answers must stay on screen
         if len(lines) > room:
             lines = [*lines[: room - 1], clip(lines[room - 1], width - 1) + "…"]
         # The answers have a row to themselves: how wide a terminal draws a file name is not
-        # certain, and it must never move "Y yes" under a click meant for "N no".
+        # certain, and it must never move "Yes" under a click meant for something else.
         lines.append("")
-        if len(lines) == 3:  # "Replace" was chosen on row 4: a double click must not land here
+        if len(lines) + 1 == came_from:  # "Replace" was clicked on that row: a double click must not land on Yes
             lines.append("")
-        row = len(lines) + 1
-        places = {"y": range(1, len(yes) + 1),
-                  "n": range(len(yes + gap) + 1, len(yes + gap + no) + 1)}
-        lines.append(f"\033[4m{yes}\033[24m{gap}\033[4m{no}\033[24m")
+        answers = len(lines) + 1
+        lines.append(ANSWERS)
 
         def clicked_key(column: int, at: int) -> str:
-            return next((key for key, span in places.items() if at == row and column in span), "")
+            return clicked(answers, f"{column};{at}")
 
         while True:
-            kind, value, clicked = self.answer(lines, clicked_key)
+            kind, value, by_click = self.answer(lines, clicked_key)
             if value == "QUIT":
                 self.keyboard_closed = True
                 return False
-            if kind != "key" or not (clicked or self.keyboard.idle(0.1)):
+            if kind != "key" or not (by_click or self.keyboard.idle(0.1)):
                 continue
             if value in ("y", "Y"):
                 return True
@@ -4431,33 +4518,47 @@ class Browser:
         self.note = Toned(f"Signed in as {email}. Open a drive to get started.", "green")
 
     def confirm(self, paths: list) -> bool:
-        """Show what will be sent. More drops add to the list."""
+        """Show what will be sent, then ask. More drops add to the list."""
         while True:
-            width = max(20, shutil.get_terminal_size().columns - 1)
+            window = shutil.get_terminal_size()
+            width = max(20, window.columns - 1)
             sizes = [tree_size(path) for path in paths]
-            lines = ["\033[1mUpload these?\033[0m    Y upload    N cancel", ""]
-            into = wrap(self.location(), width - 6)
-            lines.append(f"To: \033[1;36m{into[0]}\033[0m")
+            into = wrap(printable(self.location()), width - 6)
+            most = max(1, window.lines - 8)  # the place, one file and the question always fit
+            fits = window.lines >= 9 and len(into) <= most
+            lines = [f"To: \033[1;36m{into[0]}\033[0m"]
             lines += [f"    \033[1;36m{part}\033[0m" for part in into[1:]]
+            told = []
             if self.stack and self.stack[0]["id"] == MY_DRIVE["id"]:
-                lines += wrap("New files here belong to you, not a team. Replaced files keep their owner.", width)
+                told += wrap("New files here belong to you, not a team. Replaced files keep their owner.", width)
             if sent_last_day() + sum(size for _count, size in sizes) > DAILY_LIMIT:
-                lines += painted(Toned("This goes over Google's 750 GB daily limit. Some files will have to wait.", "yellow"), width)
+                told += painted(Toned("This goes over Google's 750 GB daily limit. Some files will have to wait.", "yellow"), width)
             lines.append("")
-            for path, (count, size) in list(zip(paths, sizes))[:12]:
-                if path.is_dir():
-                    lines.append(f"  {path.name}/  ({plural(count, 'file')}, {human(size)})")
-                else:
-                    lines.append(f"  {path.name}  ({human(size)})")
-            if len(paths) > 12:
-                lines.append(paint(f"  and {len(paths) - 12} more", "gray"))
-            screen(lines)
+            room = max(1, min(12, window.lines - len(lines) - 7 - len(told)))
+            for path, (count, size) in list(zip(paths, sizes))[:room]:
+                about = f"({plural(count, 'file')}, {human(size)})" if path.is_dir() else f"({human(size)})"
+                name = clip(printable(path.name) + ("/" if path.is_dir() else ""), max(8, width - 4 - len(about)))
+                lines.append(f"  {name}  {about}")
+            if len(paths) > room:
+                lines.append(paint(f"  and {len(paths) - room} more", "gray"))
+            if told and len(lines) + 1 + len(told) <= window.lines - 5:
+                lines += ["", *told]
+            if not fits:
+                lines = wrap("Make this window taller to see what will be sent.", width)
+            shown, answers = question("Upload these?", lines, width)
+            screen(shown)
             self.keyboard.discard_keys()
+            asked = time.monotonic()
             kind, value = self.keyboard.next()
+            answer = clicked(answers, value) if kind == "click" and time.monotonic() - asked >= CLICK_WAIT else ""
             if kind in ("drop", "piece"):
                 paths += [path for path in dropped_paths(value) if path not in paths]
-            elif value in ("y", "Y") and self.keyboard.idle(0.1):
-                return True
+            elif answer or kind == "click":
+                if answer and (fits or answer == "n"):
+                    return answer == "y"
+            elif value in ("y", "Y"):
+                if fits and self.keyboard.idle(0.1):
+                    return True
             elif value in ("n", "N", "ESC", "q", "Q", "QUIT"):
                 return False
 
@@ -4492,8 +4593,9 @@ class Browser:
             return
         action, item = self.clicks.get(row, ("", None))
         if action == "organize":
-            if item[0] != "accept" or column <= item[1]:  # on the words, not the empty space beside them
-                self.organize_click(item)
+            if item[0] == "answer":
+                item = ({"y": "accept", "n": "decline"}.get(clicked(item[1], value), ""),)
+            self.organize_click(item)
             return
         with self.uploads.lock:
             listed = self.uploads.listed()
@@ -4532,7 +4634,7 @@ class Browser:
                 self.ready = bool(self.stack)
                 self.note = "" if self.stack else Toned("Open a drive first, then drag it in again.", "yellow")
                 return True
-            self.typed = ""
+            self.typed, self.sending = "", None  # what is dropped now is what they mean
             if not self.stack:
                 self.note = Toned("Open a drive first, then drag it in again.", "yellow")
             elif self.confirm(paths):
@@ -4559,13 +4661,17 @@ class Browser:
                 self.sorted_key(value)
             elif value in ("a", "A"):
                 self.sort_with_ai()
-            elif value in ("u", "U") and self.plan is None:
+            elif value in ("u", "U"):
+                listed = self.listing() if self.plan is None else []
+                self.send_to_drive(self.highlighted_folder() if self.plan is not None else
+                                   listed[max(0, min(self.cursor, len(listed) - 1))][1] if listed else None)
+            elif value in ("z", "Z") and self.plan is None:
                 root = self.highlighted_folder()
                 if root:
                     self.sorted_undo(root)
             elif value in ("o", "O"):
                 self.organize_choose()
-            elif value in ("c", "C", "z", "Z"):
+            elif value in ("c", "C"):
                 if self.plan is None:
                     self.compress_highlighted()
                 else:
@@ -4574,7 +4680,7 @@ class Browser:
                 self.organize_highlighted()
             elif value in ("r", "R"):
                 self.organize_apply()
-            elif value in ("u", "U"):
+            elif value in ("z", "Z"):
                 root = self.sorted_last()
                 if root:
                     self.sorted_undo(root)
@@ -4592,7 +4698,10 @@ class Browser:
                 self.back()
             return True
         if value == "\t":  # Folders, Uploads, Organize, and round again
-            self.show_tab("organize" if self.ready else "queue")
+            if self.sending:
+                self.stop_sending()
+            else:
+                self.show_tab("organize" if self.ready else "queue")
             return True
         if self.ready and self.typed:
             return self.collect(value, rows)
@@ -4623,6 +4732,9 @@ class Browser:
             if not self.stack:
                 self.note = Toned("Open a drive first.", "yellow")
                 return True
+            if self.sending:
+                self.send_here()  # the folder is saved only after a yes
+                return True
             self.ready = True
             if self.setup:
                 self.use_this_folder()
@@ -4644,6 +4756,8 @@ class Browser:
                 left = self.stack.pop()
                 ids = [item["id"] for item in self.rows()]
                 self.index = ids.index(left["id"]) if left["id"] in ids else 0
+            elif self.sending:
+                self.stop_sending()
         elif value in ("\x7f", "\b"):
             self.search, self.index = self.search[:-1], 0
         elif self.searching and len(value) == 1 and value.isprintable():
@@ -4669,6 +4783,8 @@ class Browser:
             self.typed = self.typed[:-1]
         elif len(value) == 1 and value.isprintable():
             self.typed += value
+        if not self.typed and self.sending:  # that was no file: back to choosing a place
+            self.ready = False
         if not self.typed or not (finished or self.keyboard.idle(0.4)):
             return True
         paths = dropped_paths(self.typed)
