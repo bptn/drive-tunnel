@@ -159,6 +159,12 @@ class Moving(unittest.TestCase):
         self.assertEqual(moves, [])
         self.assertEqual(len(stays), 2)
 
+    def test_a_folder_with_a_shortcut_out_of_it_stays(self):
+        self.make("Cottage/IMG_1.jpg", "notes.txt")
+        os.symlink("../notes.txt", self.root / "Cottage/link")
+        moves, stays = arrange.plan_moves(self.root, self.preview("Photos: 1, 2"))
+        self.assertEqual([path for path, _why in stays], ["Cottage"])
+
     def test_a_record_cannot_reach_outside(self):
         self.make("a.txt")
         arrange.RECORDS.mkdir()
@@ -185,7 +191,7 @@ class Moving(unittest.TestCase):
 
     def test_ordinary_names_are_not_private(self):
         for name in ("Singing contest.mov", "Hrvatska trip.jpg", "banker's lamp.png", "launchpad.mov", "dinner menu.pdf",
-                     "Business plan.pdf", "remember the milk.txt", "resumed session.mov", "INV-101 fernhill.pdf"):
+                     "Business plan.pdf", "remember the milk.txt", "attendee_testimonial_1.mov", "resumed session.mov", "INV-101 fernhill.pdf"):
             self.assertFalse(tidy.is_private(name), name)
 
 

@@ -91,6 +91,8 @@ def plan_moves(root: Path, result: dict) -> tuple:
             why = "two things would have the same name"
         elif parent and within(parent, kept):
             why = "it would go inside a folder that is kept whole"
+        elif known[0] and organize.links_out(root / source):
+            why = "a shortcut inside would stop working"
         elif not clear_way(root, parent):
             why = "a file is where the new folder would be"
         else:

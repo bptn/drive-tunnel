@@ -26,8 +26,8 @@ from filetypes import AUDIO, PHOTOS, VIDEO
 MODEL = "us.amazon.ergo-1.0"  # the "us." profile keeps the request in the United States
 ADDRESS = f"https://bedrock-runtime.us-west-2.amazonaws.com/model/{MODEL}/converse"
 PRICE = (1.10, 3.30)  # US dollars for a million tokens in, and out
-KEY_NAME = "bedrock-trial"  # in the Mac's keychain
-SAVED = Path.home() / ".drive-tunnel-previews.json"  # answers already paid for
+KEY_NAMES = ("Drive Tunnel Ergo key", "bedrock-trial")  # in the Mac's keychain; the first is the one this program saves
+SAVED = organize.UNDO_DIR.parent / "ergo-answers.json"  # answers already paid for
 AT_ONCE = 300  # lines in one request
 
 TO_SORT = "To Sort"
@@ -53,9 +53,12 @@ PRIVATE = re.compile(r"""(?<![a-z])(?:
     |medical|health|diagnos[ie]s|prescriptions?|vaccin\w*|allerg(?:y|ies)|doctor|therapy|hospital|patients?|report\ card
     |credit\ cards?|void(?:ed)?\ che(?:que|ck)|direct\ deposit|bank(?:ing)?|pad|iban|mortgage|loan|net\ worth
     |passwords?|passcodes?|passwd|secrets?|credentials?|api\ keys?|private\ keys?|recovery\ (?:codes?|keys?)|id\ rsa
-    |attendees?|registrants?|registrations?|guest\ (?:list|tracker)s?|members?|(?:mailing|contact|email|exec\w*)\ lists?
-    |pass\ ?holders?|submissions?|sign\ ?ins?|users|lawsuit|settlement|divorce|custody|last\ will
+    |lawsuit|settlement|divorce|custody|last\ will
     )(?![a-z])""", re.IGNORECASE | re.VERBOSE)
+# Lists of people. A clip called "attendee interview" is footage, so these count for documents and folders only.
+PEOPLE = re.compile(r"""(?<![a-z])(?:attendees?|registrants?|registrations?|guest\ (?:list|tracker)s?|members?
+    |(?:mailing|contact|email|exec\w*)\ lists?|pass\ ?holders?|submissions?|sign\ ?ins?|users)(?![a-z])""",
+                    re.IGNORECASE | re.VERBOSE)
 PRIVATE_TYPES = {".pem", ".p12", ".pfx", ".kdbx", ".ppk", ".keychain", ".env", ".ovpn", ".mobileprovision"}
 
 RULES = """Sort this folder so anyone can find things easily. Quick, simple job: decide from the names and answer at once.
@@ -94,7 +97,8 @@ def is_private(name: str) -> bool:
     """A word list, so it can miss things. The person sees the list before it is sent."""
     text = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name)
     text = re.sub(r"[\s_\-.+,()\[\]#&]+", " ", text)
-    return bool(PRIVATE.search(text) or Path(name).suffix.lower() in PRIVATE_TYPES
+    footage = Path(name).suffix.lower() in PHOTOS | VIDEO | AUDIO
+    return bool(PRIVATE.search(text) or (not footage and PEOPLE.search(text)) or Path(name).suffix.lower() in PRIVATE_TYPES
                 or re.search(r"[^\s@]+@[^\s@]+\.[a-z]{2,}", name, re.IGNORECASE)
                 or re.search(r"(?<!\d)\d{3}[ -]\d{3}[ -]\d{3,4}(?!\d)", name))
 
@@ -258,14 +262,30 @@ class NoRedirects(urllib.request.HTTPRedirectHandler):
         return None  # the key goes to Amazon and nowhere else
 
 
+class KeyTrouble(Trouble):
+    """The key is missing, or Amazon refused it."""
+
+
 def read_key() -> str:
     key = os.environ.get("AWS_BEARER_TOKEN_BEDROCK", "").strip()
-    if not key and sys.platform == "darwin":
-        key = subprocess.run(["security", "find-generic-password", "-s", KEY_NAME, "-w"],
-                             capture_output=True, text=True).stdout.strip()
+    for name in KEY_NAMES if sys.platform == "darwin" else ():
+        key = key or subprocess.run(["security", "find-generic-password", "-s", name, "-w"],
+                                    capture_output=True, text=True).stdout.strip()
     if not key:
-        raise Trouble("There is no Amazon key on this Mac yet, so Ergo cannot be asked.")
+        raise KeyTrouble("There is no Ergo key on this Mac yet.")
     return key
+
+
+def save_key(text: str) -> None:
+    """Keep a copied key in the keychain. It is never shown, and not put where other programs can read it."""
+    key = text.strip()
+    if not re.fullmatch(r"(ABSK|bedrock-api-key-)[A-Za-z0-9+/=_.%&-]{40,8000}", key):
+        raise Trouble("What you copied isn't an Ergo key. It starts with ABSK or bedrock-api-key-.")
+    order = f'add-generic-password -a "{os.environ.get("USER", "me")}" -s "{KEY_NAMES[0]}" -U -w "{key}"\n'
+    subprocess.run(["security", "-i"], input=order, capture_output=True, text=True)
+    kept = subprocess.run(["security", "find-generic-password", "-s", KEY_NAMES[0], "-w"], capture_output=True, text=True)
+    if kept.stdout.strip() != key:
+        raise Trouble("The key could not be saved in this Mac's keychain.")
 
 
 def ask_ergo(text: str) -> tuple:
@@ -278,8 +298,9 @@ def ask_ergo(text: str) -> tuple:
         with urllib.request.build_opener(NoRedirects).open(request, timeout=180) as reply:
             answer = json.load(reply)
     except urllib.error.HTTPError as error:
-        raise Trouble({401: "Amazon did not accept the key.", 403: "Amazon did not accept the key.",
-                       429: "Amazon says there were too many requests. Try again in a minute."}.get(
+        if error.code in (401, 403):
+            raise KeyTrouble("Amazon didn't accept the Ergo key. It may have expired.") from None
+        raise Trouble({429: "Amazon says there were too many requests. Try again in a minute."}.get(
                            error.code, f"Ergo could not answer (error {error.code}). Try again in a minute.")) from None
     except (OSError, ValueError):
         raise Trouble("Ergo could not be reached. Check the internet connection and try again.") from None
@@ -430,7 +451,8 @@ def clashes(items: list) -> list:
     return [paths[0] for key, paths in things.items() if len(paths) > 1 or (key in folders and key not in kept)]
 
 
-def plan(root: Path, ask=ask_ergo, agree=lambda items, text: False) -> dict:
+def prepare(root: Path) -> dict:
+    """What Python can do alone. Nothing is sent. `rest` is what is left, and `text` how it would be sent."""
     try:
         refuse_one_piece(root)
     except OSError:
@@ -440,24 +462,36 @@ def plan(root: Path, ask=ask_ergo, agree=lambda items, text: False) -> dict:
     for item in items:
         item["folder_to"], item["by"] = (item["where"], "private") if item["private"] else (obvious(item), "python")
     rest = [item for item in items if item["folder_to"] is None]
-    result = {**found, "root_mark": arrange.mark(root), "questions": [], "tokens": [0, 0], "asked": len(rest), "unsure": 0, "from_saved": 0, "years": []}
     # The top folder's name goes along: it often says the event or the client.
     title = f"Folder: {'(name not shown)' if is_private(root.name) else one_line(root.name)}\n"
-    if rest and not agree(rest, title + listing(rest)):
-        raise Trouble("Nothing was sent.")
+    return {**found, "root_mark": arrange.mark(root), "name": root.name, "title": title, "rest": rest, "questions": [],
+            "text": title + listing(rest), "tokens": [0, 0], "asked": len(rest), "unsure": 0, "years": []}
+
+
+def question_id(text: str) -> str:
+    return hashlib.sha256(f"{MODEL}\n{RULES}\n{text}".encode()).hexdigest()
+
+
+def answered(result: dict) -> bool:
+    """True if this very list was asked about before, so nothing needs to be sent."""
+    return len(result["rest"]) <= AT_ONCE and question_id(result["text"]) in saved_answers()
+
+
+def finish(result: dict, ask=ask_ergo, tell=lambda done, total: None) -> dict:
+    """Send what is left, a part at a time, and check the answers. Only after a yes."""
+    items, rest, title = result["items"], result["rest"], result["title"]
     made: list = []
     for at in range(0, len(rest), AT_ONCE):
+        tell(at, len(rest))
         part = rest[at:at + AT_ONCE]
         text = title + ("Folders so far, use them again where they fit: " + "; ".join(made) + "\n" if made else "") \
             + listing(part)
-        question = hashlib.sha256(f"{MODEL}\n{RULES}\n{text}".encode()).hexdigest()
+        question = question_id(text)
         answer = saved_answers().get(question)
         if answer is None:
             answer, used_in, used_out = ask(text)
             result["tokens"][0] += used_in
             result["tokens"][1] += used_out
-        else:
-            result["from_saved"] += 1
         places, questions, unsure = read_answer(answer, part)
         if not unsure:
             save_answer(question, answer)
@@ -467,9 +501,16 @@ def plan(root: Path, ask=ask_ergo, agree=lambda items, text: False) -> dict:
             item["folder_to"], item["by"] = folder, "ergo"
             if folder not in made:
                 made.append(folder)
-    everything = "\n".join([root.name] + [text for item in items for text in [item["where"], *item["names"]]])
+    everything = "\n".join([result["name"]] + [text for item in items for text in [item["where"], *item["names"]]])
     result["years"] = sorted({item["folder_to"] for item in items if invented_years(item["folder_to"], everything)})
     return result
+
+
+def plan(root: Path, ask=ask_ergo, agree=lambda items, text: False) -> dict:
+    result = prepare(root)
+    if result["rest"] and not agree(result["rest"], result["text"]):
+        raise Trouble("Nothing was sent.")
+    return finish(result, ask)
 
 
 # ---- Showing it ----
@@ -497,23 +538,33 @@ def contents(item: dict) -> str:
     return ", ".join(names)
 
 
-def render(root: Path, result: dict) -> str:
+def edit_projects(result: dict) -> bool:
+    return any(item["why"] == "edit project" or any(Path(name).suffix.lower() in EDIT_PROJECTS for name in item["names"])
+               for item in result["items"])
+
+
+def sections(result: dict, stays: list = ()) -> dict:
+    """Lines for a screen: how things are now, how they would be, and what to know. `stays` is (path, why)."""
+    staying = {path for path, _why in stays}
     before: dict = {}
     after: dict = {}
-    shown = [item for item in result["items"] if not item["private"]]
-    for item in shown:
-        note = f"kept whole: {item['why']}, " if item["why"] else ""
-        text = (f"({note}{item['count']} file{'' if item['count'] == 1 else 's'}"
-                + (f", {item['links']} shortcuts inside" if item.get("links") else "") + ")") if item["folder"] else contents(item)
-        now = f"{item['where']}/{item['names'][0]}".strip("/") if item["folder"] else item["where"]
-        before.setdefault(now, []).append(text)
-        after.setdefault(target(item["folder_to"], item), []).append(text)
-    count = sum(item["count"] for item in result["items"])
-    settled = sum(item["by"] == "python" for item in result["items"])
-    lines = [f"PREVIEW of {one_line(root.name)}: {count} files. Nothing has been moved or renamed.", "", "BEFORE"]
-    lines += as_tree(list(before.items())) + ["", "AFTER"] + as_tree(list(after.items()))
-    if result["questions"]:
-        lines += ["", "QUESTIONS"] + [f"  {question}" for question in result["questions"]]
+    for item in result["items"]:
+        if item["private"]:
+            continue
+        names = [name for name in item["names"] if f"{item['where']}/{name}".strip("/") not in staying]
+        still = [name for name in item["names"] if name not in names]
+        if item["folder"]:
+            note = f"kept whole: {item['why']}, " if item["why"] else ""
+            text = (f"({note}{item['count']} file{'' if item['count'] == 1 else 's'}"
+                    + (f", {item['links']} shortcuts inside" if item.get("links") else "") + ")")
+            now = f"{item['where']}/{item['names'][0]}".strip("/")
+            before.setdefault(now, []).append(text)
+            after.setdefault(target(item["folder_to"], item) if names else now, []).append(text)
+            continue
+        before.setdefault(item["where"], []).append(contents(item))
+        for some, folder in ((names, item["folder_to"]), (still, item["where"])):
+            if some:
+                after.setdefault(folder, []).append(contents({**item, "names": some}))
     notes = []
     private = [name for item in result["items"] if item["private"] for name in item["names"]]
     if private:
@@ -523,25 +574,35 @@ def render(root: Path, result: dict) -> str:
     if result["unsure"]:
         notes.append(f"{result['unsure']} left without a clear place by Ergo, so in {TO_SORT}.")
     notes += [f"Check the year in {one_line(folder)}: it is not written on anything here." for folder in result["years"]]
-    same = clashes(result["items"])
-    if same:
-        notes.append("Two things with the same name would meet here, and both would be kept: "
-                     + ", ".join(one_line(name) for name in same[:5])
-                     + (f" and {len(same) - 5} more" if len(same) > 5 else ""))
-    if any(Path(name).suffix.lower() in EDIT_PROJECTS for item in result["items"] if not item["folder"]
-           for name in item["names"]):
-        notes.append("There is an edit project beside loose files. Moving its footage can make the project lose it.")
+    for why in dict.fromkeys(why for _path, why in stays):
+        paths = [one_line(path) for path, reason in stays if reason == why]
+        notes.append(f"{len(paths)} stay where they are, because {why}: " + ", ".join(paths[:4])
+                     + (f" and {len(paths) - 4} more" if len(paths) > 4 else ""))
+    if edit_projects(result):
+        notes.append("There are edit projects here. If footage they use moves, they may ask you to find it again.")
     if result["left"]:
         notes.append("Left alone (empty folders and shortcuts): " + ", ".join(one_line(name) for name in result["left"][:8])
                      + (f" and {len(result['left']) - 8} more" if len(result["left"]) > 8 else ""))
     if result["unread"]:
         notes.append(f"{len(result['unread'])} folders could not be opened, so they are not in this preview.")
-    if notes:
-        lines += ["", "NOTES"] + [f"  {note}" for note in notes]
     cost = (result["tokens"][0] * PRICE[0] + result["tokens"][1] * PRICE[1]) / 1_000_000
     paid = f"about {cost * 100:.1f} cents" if result["tokens"][1] else "free, from the last time" if result["asked"] else "free"
-    lines += ["", f"{count} files became {len(result['items'])} lines. Python settled {settled}, Ergo {result['asked']}. "
-                  f"Cost: {paid}."]
+    return {"before": as_tree(list(before.items())), "after": as_tree(list(after.items())),
+            "questions": [one_line(question) for question in result["questions"]], "notes": notes,
+            "files": sum(item["count"] for item in result["items"]), "cost": paid}
+
+
+def render(root: Path, result: dict) -> str:
+    _moves, stays = arrange.plan_moves(root, result)
+    seen = sections(result, stays)
+    lines = [f"PREVIEW of {one_line(root.name)}: {seen['files']} files. Nothing has been moved or renamed.",
+             "", "BEFORE", *seen["before"], "", "AFTER", *seen["after"]]
+    for title in ("questions", "notes"):
+        if seen[title]:
+            lines += ["", title.upper()] + [f"  {line}" for line in seen[title]]
+    by = [item["by"] for item in result["items"]]
+    lines += ["", f"{seen['files']} files became {len(by)} lines. Python settled {by.count('python')}, Ergo {by.count('ergo')}. "
+                  f"Cost: {seen['cost']}."]
     return "\n".join(lines)
 
 

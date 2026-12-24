@@ -94,16 +94,22 @@ Nothing is moved onto something already there, and a folder holding a link to so
 
 ## What this does not do yet
 
-It does not sort other loose files or folders into other folders, and it does not delete an original after its zip is checked.
+Renaming does not sort other loose files or folders into other folders. Sorting with AI does, below. Nothing here deletes an original after its zip is checked.
 
-## Preview a clearer layout for any folder (being built)
+## Sort any folder with AI
 
-`python3 tidy.py FOLDER` looks at any folder, not only event footage, and shows a before and after. It moves nothing and renames nothing. It is not in the app yet.
+This works on any folder, not only event footage, and does not need the naming steps file. On the ORGANIZE tab, highlight a folder and press `A`.
 
-1. Python goes first. Camera cards, websites, code and edit projects stay whole. Look-alike names become one line. Installers, screenshots and names that say nothing are settled without asking.
-2. The short list that is left goes to Amazon Ergo 1.0, after a yes. It holds file and folder names, never what is inside a file. `--list` shows the list and sends nothing.
-3. Python checks the answer. Anything left out or put in two places goes to To Sort. Years nobody wrote and names that would clash are pointed out.
+1. **Python goes first.** Camera cards, websites, code and edit projects stay whole. Look-alike names become one line. Installers, screenshots and names that say nothing are settled without asking.
+2. **Private-looking names stay on the Mac.** Names such as payroll, passports, medical files, keys and lists of people are not sent, and those files do not move. It goes by a word list, so it can miss some.
+3. **Ergo gets the list that is left,** only after a yes. It holds file and folder names, never what is inside a file. Press `L` to read it first. If the same folder was asked about before, nothing is sent and it is free.
+4. **You see the before and after.** `B` switches between them. Nothing has moved yet.
+5. **`M` moves the files,** after another yes. `U` puts them all back, then or later.
 
-The same folder is not paid for twice: answers are kept on this Mac in `~/.drive-tunnel-previews.json`, which holds names and can be deleted. The key is read from the keychain (`bedrock-trial`) or `AWS_BEARER_TOKEN_BEDROCK`.
+Moving never replaces or deletes a file. If a name is taken, or a folder would go into a camera card, that item stays where it is and the screen says so. Folders left empty are removed, along with the Finder's `.DS_Store` note in them, and come back with `U`. If anything goes wrong part way, everything goes back. Files that changed after the preview stop the move.
 
-**Ergo is asked only with `--made-up`, which says every name in the folder is made up.** That stays until the owner says real names may go to Amazon.
+If an edit project uses footage that moves, it may ask you to find it again. The screen says so when there is a project in the folder.
+
+**First time on each Mac:** it asks whether to turn this on, then for the Ergo key. Copy the key, press `Y`, and it goes into the Mac's keychain. If Amazon refuses the key later, press `A` and it asks for a new one.
+
+`python3 tidy.py FOLDER --list` shows what would be sent, from the command line. `--made-up` is for testing with made-up folders.

@@ -38,7 +38,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 RELEASES = "https://github.com/bptn/drive-tunnel/releases/latest"
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -65,8 +65,10 @@ SESSION_PATH = APP_DIR / "sessions.json"
 
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+import arrange  # noqa: E402  moving files into the layout a preview showed, and back
 import compress  # noqa: E402  one checked zip per event folder
 import organize  # noqa: E402  the folder planner, used by the Organize screen
+import tidy  # noqa: E402  a clearer layout for any folder: Python first, then Amazon Ergo
 
 
 STATE_LOCK = threading.RLock()  # token.json and sessions.json
@@ -379,6 +381,16 @@ def sharing() -> bool | None:
 def set_sharing(yes: bool) -> None:
     with STATE_LOCK:
         save_json(CONFIG_PATH, {**load_config(), "share_list": yes})
+
+
+def ergo_allowed() -> bool:
+    """Whether someone turned on sorting with Ergo on this Mac. File and folder names go to Amazon only after that."""
+    return load_config().get("ergo") is True
+
+
+def set_ergo(yes: bool) -> None:
+    with STATE_LOCK:
+        save_json(CONFIG_PATH, {**load_config(), "ergo": yes})
 
 
 def load_config() -> dict:
@@ -2888,6 +2900,10 @@ class Browser:
         self.plan = None
         self.only: tuple = ()  # (name, identity) when one folder in `disk` was chosen, not all of them
         self.plan_index = 0
+        self.sorted: dict = {}  # the preview from Ergo that is on screen: root, result, moves, seen, done
+        self.sorted_top = 0  # the first line of it on screen
+        self.sorted_before = False  # True shows how the folder is now
+        self.sorted_page = 1
         self.tab_spans: list = []
         self.typed = ""  # a dropped path that is arriving in pieces
         self.index = 0
@@ -3087,6 +3103,9 @@ class Browser:
     def draw_organize(self, head: list, width: int, height: int) -> None:
         """Click a plugged-in drive, or drop one. Rename only after a click on Yes."""
         lines = head + [""]
+        if self.sorted:
+            self.draw_sorted(lines, width, height)
+            return
         try:
             rules = load_organize_rules()
         except SystemExit as exc:
@@ -3153,7 +3172,7 @@ class Browser:
         if self.note:
             lines.append(printable(self.note)[:width])
         lines.append("")
-        lines += legend([("R", "rename"), ("C", "compress"), ("U", "put names back"), ("Esc", "choose another"), ("Tab", "folders"),
+        lines += legend([("R", "rename"), ("A", "sort with AI"), ("C", "compress"), ("U", "put names back"), ("Esc", "choose another"), ("Tab", "folders"),
                          ("Q", "quit")], width)
         screen(lines)
 
@@ -3223,7 +3242,7 @@ class Browser:
                 "Drag your naming steps file into this window. It's a text file that tells Drive Tunnel how to name "
                 "your folders. You only need to add it once, and it stays on this Mac.", text_width), "",
                 *wrap(f"Don't have it? Ask {contact()}.", text_width), "",
-                "Without it, you can still open a folder and compress it:"]
+                "Without it, you can still sort a folder with AI (press A), or open a folder and compress it:"]
         else:
             lines.append(clip(printable(" / ".join(path.name for path in self.trail)), width)
                          if self.trail else "\033[1mWhich folder do you want to organize?\033[0m")
@@ -3242,6 +3261,10 @@ class Browser:
             label, chosen, plan_it = rows[self.cursor]
             if plan_it or not self.trail or label.endswith("/"):
                 keys.insert(1, ("S", f"organize {named(chosen.name)}"))
+        if rows and (rows[self.cursor][2] or rows[self.cursor][1].is_dir()):
+            keys.insert(1, ("A", "sort with AI"))
+            if arrange.find(rows[self.cursor][1])[1]:
+                keys.append(("U", "put files back"))
         if self.trail:
             keys.append(("C", "compress"))
         below += legend([*keys, ("Tab", "folders"), ("Q", "quit")], width)
@@ -3292,7 +3315,9 @@ class Browser:
     def back(self) -> None:
         """From a plan to the folder list it came from, then up a folder at a time."""
         self.typed, self.note = "", ""
-        if self.disk:
+        if self.sorted:
+            self.sorted = {}
+        elif self.disk:
             self.disk, self.plan, self.result, self.only = None, None, [], ()
         elif self.trail:
             self.result = []
@@ -3318,6 +3343,229 @@ class Browser:
             self.use_disk(path)
         else:
             self.use_disk(path.parent, only=path)
+
+    def wait_for(self, text: str, work):
+        """Run something slow while saying so. None if Esc stopped the wait."""
+        state: dict = {"text": text}
+
+        def run() -> None:
+            try:
+                state["value"] = work(lambda more: state.update(text=more))
+            except BaseException as exc:  # shown by the screen, not lost in the background
+                state["error"] = exc
+
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        started = time.time()
+        while worker.is_alive():
+            seconds = int(time.time() - started)
+            screen(["\033[1mDRIVE TUNNEL\033[0m", self.tab_bar(), "", paint(printable(state["text"]), "blue"),
+                    f"{seconds} seconds" if seconds > 2 else "", "", paint("Esc stop", "gray")])
+            if self.keyboard.idle(0.2):
+                continue
+            kind, value = self.keyboard.next()
+            if value == "QUIT" or (kind == "key" and value == "ESC"):
+                return None
+        if "error" in state:
+            raise state["error"]
+        return state["value"]
+
+    def ergo_ready(self, again: bool = False) -> bool:
+        """Turned on for this Mac, with a key. Asks for what is missing."""
+        if not ergo_allowed():
+            if not self.yes_no("Sort folders with AI on this Mac?", (
+                    "Drive Tunnel can ask Amazon's Ergo to suggest a clear layout. Ergo gets file and folder names, "
+                    "and nothing that is inside your files. Names that look private stay on this Mac, but some may be "
+                    "missed, so you can check the list each time.", "",
+                    "Amazon says it doesn't keep the names or train on them.", "",
+                    "Only turn this on if your company allows it."), "turn on", "not now"):
+                self.note = "Sorting with AI is off. Nothing was sent."
+                return False
+            set_ergo(True)
+        try:
+            if not again:
+                tidy.read_key()
+                return True
+        except tidy.KeyTrouble:
+            pass
+        if not self.yes_no("Add your Ergo key", (
+                "Copy the key from the person who looks after Drive Tunnel, then come back here and press Y.",
+                "It's saved in this Mac's keychain, and it isn't shown on screen."), "I copied it", "not now"):
+            self.note = "Sorting with AI needs a key. Nothing was sent."
+            return False
+        tidy.save_key(subprocess.run(["pbpaste"], capture_output=True, text=True).stdout)
+        subprocess.run(["pbcopy"], input="", text=True)
+        return True
+
+    def may_send(self, result: dict) -> bool:
+        """Y sends the list, L shows it first."""
+        lines, private = len(result["rest"]), sum(len(item["names"]) for item in result["items"] if item["private"])
+        while True:
+            answer, event = self.choose(f"Send {plural(lines, 'name')} to Amazon's Ergo?", (
+                "Only names go, not your files. Similar names are sent as one.",
+                *([f"{plural(private, 'name')} that look private stay on this Mac."] if private else []),
+                "Press L to read the list first."), "send", "cancel")
+            if answer:
+                return answer == "y"
+            if event[1] in ("l", "L"):
+                self.read_list(result["text"].splitlines())
+            elif event[1] in ("q", "Q", "QUIT"):
+                return False
+
+    def read_list(self, text: list) -> None:
+        top = 0
+        while True:
+            columns_, height = shutil.get_terminal_size()
+            page = max(1, height - 5)
+            top = max(0, min(top, len(text) - page))
+            screen(["\033[1mThis is everything that would be sent\033[0m", "",
+                    *(clip(printable(line), columns_ - 1) for line in text[top:top + page]), "",
+                    *legend([("\u2191\u2193", "scroll"), ("Space", "next page"), ("Esc", "back")], columns_ - 1)])
+            kind, value = self.keyboard.next_action()
+            if value in ("ESC", "LEFT", "QUIT", "q", "Q", "\n", "\r"):
+                return
+            top += {"UP": -1, "DOWN": 1, " ": page}.get(value, 0) if kind == "key" else 0
+
+    def highlighted_folder(self) -> Path | None:
+        if self.disk:  # its rename plan is open, or it was dropped in
+            path = Path(self.disk) / self.only[0] if self.only else Path(self.disk)
+            return path.resolve() if path.is_dir() and not path.is_symlink() else None
+        rows = self.listing()
+        path = rows[max(0, min(self.cursor, len(rows) - 1))][1] if rows else None
+        if path is None or path.is_symlink() or not path.is_dir():
+            self.note = "Highlight a folder first."
+            return None
+        return path.resolve()
+
+    def sort_with_ai(self) -> None:
+        """A on the folder list: a clearer layout for what is inside this folder. Nothing moves yet."""
+        root = self.highlighted_folder()
+        self.result = []
+        if not root:
+            return
+        if root in (Path(root.anchor), Path.home().resolve(), Path("/Volumes")):
+            self.note = "That is too much at once. Choose a folder inside it."
+            return
+        try:
+            result = self.wait_for(f"Looking through {root.name}\u2026", lambda tell: tidy.prepare(root))
+            if result is None:
+                self.note = "Stopped. Nothing was sent."
+                return
+            if result["rest"] and not tidy.answered(result) and not (self.ergo_ready() and self.may_send(result)):
+                self.note = self.note or "Nothing was sent."
+                return
+            total = len(result["rest"])
+            finished = self.wait_for("Ergo is thinking\u2026 This can take a minute.", lambda tell: tidy.finish(
+                result, tell=lambda done, _all: tell(f"Ergo is thinking\u2026 {done} of {total} names sorted.")
+                if done else None))
+            if finished is None:
+                self.note = "Stopped. Nothing was moved."
+                return
+        except tidy.KeyTrouble as trouble:
+            self.note = f"{trouble} Nothing was moved."
+            if self.ergo_ready(again=True):
+                self.note = Toned("The key is saved. Press A again.", "green")
+            return
+        except tidy.Trouble as trouble:
+            self.note = str(trouble)
+            return
+        moves, stays = arrange.plan_moves(root, finished)
+        self.sorted = {"root": root, "result": finished, "moves": moves, "seen": tidy.sections(finished, stays), "done": 0}
+        self.sorted_top, self.sorted_before = 0, False
+
+    def draw_sorted(self, lines: list, width: int, height: int) -> None:
+        now, seen = self.sorted, self.sorted["seen"]
+        name, moves = printable(now["root"].name), len(now["moves"])
+        self.clicks[len(lines) + 1] = ("organize", ("back",))
+        lines.append(paint("\u2190 Choose another folder (Esc)", "gray"))
+        if now["done"]:
+            lines.append(paint(clip(f"Done. Moved {plural(now['done'], 'item')} in {name}. Press U to put them back.", width), "green"))
+        elif moves:
+            lines.append(clip(f"A clearer layout for {name}: {plural(moves, 'item')} would move. Nothing has moved yet.", width))
+        else:
+            lines.append(clip(f"{name} is fine as it is. Nothing needs to move.", width))
+        lines.append(f"\033[1m{'BEFORE' if self.sorted_before else 'AFTER'}\033[0m")
+        body = [clip(line, width) for line in seen["before" if self.sorted_before else "after"]]
+        for title, color in (("questions", "yellow"), ("notes", "gray")):
+            if seen[title]:
+                body += ["", f"\033[1m{title.capitalize()}\033[0m"]
+                body += [paint(row, color) for line in seen[title] for row in wrap(f"  {printable(line)}", width)]
+        body += ["", paint(f"Cost of asking Ergo: {seen['cost']}.", "gray")]
+        below = [""]
+        action = ("U", "put them back") if now["done"] else ("M", "move these") if moves else None
+        if self.note:
+            below += painted(self.note, width)
+        below += legend([*([action] if action else []), ("\u2191\u2193", "scroll"), ("Space", "next page"),
+                         ("B", "after" if self.sorted_before else "before"), ("Esc", "back"), ("Q", "quit")], width)
+        self.sorted_page = page = max(3, height - len(lines) - len(below))
+        self.sorted_top = max(0, min(self.sorted_top, len(body) - page))
+        screen(lines + body[self.sorted_top:self.sorted_top + page] + below)
+
+    def sorted_key(self, value: str) -> None:
+        value = value.lower() if len(value) == 1 else value
+        if value in ("UP", "DOWN", " "):
+            self.sorted_top += {"UP": -1, "DOWN": 1, " ": self.sorted_page}[value]
+        elif value == "b":
+            self.sorted_before, self.sorted_top = not self.sorted_before, 0
+        elif value == "m":
+            self.sorted_move()
+        elif value == "u":
+            self.sorted_undo(self.sorted["root"])
+        elif value in ("LEFT", "ESC"):
+            self.back()
+
+    def sorted_move(self) -> None:
+        now = self.sorted
+        root, moves = now["root"], now["moves"]
+        if now["done"] or not moves:
+            self.note = "There is nothing to move."
+            return
+        warning = ("There are edit projects here. If footage they use moves, they may ask you to find it again.",) \
+            if tidy.edit_projects(now["result"]) else ()
+        if not self.yes_no(f"Move {plural(len(moves), 'item')} in {root.name}?",
+                           ("No files are deleted or replaced. You can put them back.", *warning)):
+            self.note = "Cancelled. Nothing was moved."
+            return
+        if not self.hold_uploads([root]):
+            return
+        shown = [0.0]
+
+        def tell(done: int, total: int) -> None:
+            if time.time() - shown[0] > 0.2:
+                shown[0] = time.time()
+                self.working(f"Moving {done} of {total}\u2026 Please wait.")
+
+        try:
+            self.working("Moving\u2026 Please wait.")
+            now["done"] = arrange.apply(root, moves, now["result"]["root_mark"], tell)
+            self.sorted_top, self.sorted_before, self.sizes = 0, False, {}
+            self.disk, self.plan, self.only = None, None, ()  # a rename plan made before this is out of date
+        except (SystemExit, OSError) as exc:
+            self.note = str(exc)
+        finally:
+            self.release_uploads()
+
+    def sorted_undo(self, root: Path) -> None:
+        record = arrange.find(root)[1]
+        if not record:
+            self.note = "There is nothing to put back in this folder."
+            return
+        moves = [printable(f"{one['to']}  ->  {one['from']}") for one in record["moves"]]
+        rest = [f"and {len(moves) - 8} more"] if len(moves) > 8 else []
+        if not self.yes_no(f"Put {plural(len(moves), 'item')} back where they were in {root.name}?", (*moves[:8], *rest)):
+            self.note = "Cancelled. Nothing was moved."
+            return
+        if not self.hold_uploads([root]):
+            return
+        try:
+            self.working("Putting things back\u2026 Please wait.")
+            blocked = arrange.undo(root)
+            self.sorted, self.sizes = {}, {}
+            self.note = arrange.blocked_message(blocked) if blocked else Toned("Done. Everything is back where it was.", "green")
+        except (SystemExit, OSError) as exc:
+            self.note = str(exc)
+        finally:
+            self.release_uploads()
 
     def organizing_what(self) -> str:
         return self.only[0] if self.only else Path(self.disk).name
@@ -3398,6 +3646,7 @@ class Browser:
         for path in texts:
             self.import_rules_file(path)
         if folders:
+            self.sorted = {}
             self.use_disk(folders[0])
         elif not texts:
             self.note = "Drag in a folder, or your naming steps file."
@@ -3688,6 +3937,7 @@ class Browser:
             return
         self.keyboard.discard_keys()  # keys typed behind the Finder window answer nothing
         if chosen:
+            self.sorted = {}
             self.use_disk(chosen[0])
 
     def organize_click(self, item: tuple) -> None:
@@ -4127,6 +4377,14 @@ class Browser:
                 return self.organize_receive("piece", value)
             if value == "\t":
                 self.show_tab("folders")
+            elif self.sorted:
+                self.sorted_key(value)
+            elif value in ("a", "A"):
+                self.sort_with_ai()
+            elif value in ("u", "U") and self.plan is None:
+                root = self.highlighted_folder()
+                if root:
+                    self.sorted_undo(root)
             elif value in ("o", "O"):
                 self.organize_choose()
             elif value in ("c", "C", "z", "Z"):

@@ -5,6 +5,7 @@
 
 import hashlib
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -1911,6 +1912,82 @@ class OrganizeScreen(Base):
         browser.handle("click", "22;2", [])
         self.assertTrue(browser.organizing)
         self.assertFalse(browser.ready)
+
+    def sorting(self, *events, answer="Papers: 1-9"):
+        """The AI screen, with a pretend Ergo and these keys waiting."""
+        d, sent, frames, config = self.d, [], [], {}
+        root = self.tmp / "Desk" / "Mess"
+        root.mkdir(parents=True)
+        for name in ("alpha plan.pdf", "beta notes.pdf", "payroll 2025.xlsx"):
+            (root / name).write_text(name)
+        browser = self.browser()
+        d.load_config = lambda: dict(config)
+        d.set_ergo = lambda yes: config.update(ergo=yes)
+        d.screen = lambda lines: frames.append("\n".join(lines))
+        waiting = list(events)
+        browser.keyboard = type("Keys", (), {
+            "discard_keys": lambda self: None, "idle": lambda self, seconds: True, "pending": [],
+            "next": lambda self: ("key", waiting.pop(0)), "next_action": lambda self: ("key", waiting.pop(0))})()
+        browser.trail, browser.cursor = [root.parent], 1
+        for module, name, value in ((d.tidy, "ask_ergo", None), (d.tidy, "SAVED", self.tmp / "saved.json"),
+                                    (d.tidy, "read_key", lambda: "x"), (d.arrange, "RECORDS", self.tmp / "records")):
+            old = getattr(module, name)
+            self.addCleanup(setattr, module, name, old)
+            setattr(module, name, value)
+        real = d.tidy.finish
+        self.addCleanup(setattr, d.tidy, "finish", real)
+        d.tidy.finish = lambda result, tell: real(result, ask=lambda text: (sent.append(text), (answer, 1, 1))[1], tell=tell)
+        return browser, root, sent, frames, config
+
+    def test_sorting_with_ai_sends_nothing_until_it_is_turned_on_and_agreed(self):
+        for keys in (("n",), ("y", "n"), ("y", "l", "ESC", "ESC")):
+            browser, root, sent, _frames, config = self.sorting(*keys)
+            browser.handle("key", "a", [])
+            self.assertEqual((sent, browser.sorted), ([], {}))
+            self.assertEqual(config.get("ergo", False), keys[0] == "y")
+            shutil.rmtree(root.parent)
+
+    def test_sorting_with_ai_moves_only_after_a_second_yes_and_goes_back(self):
+        browser, root, sent, frames, _config = self.sorting("y", "y", "n", "y", "y")
+        before = sorted(path.name for path in root.iterdir())
+        browser.handle("key", "a", [])
+        self.assertEqual(len(sent), 1)
+        self.assertNotIn("payroll", sent[0])
+        browser.draw([])
+        self.assertIn("2 items would move. Nothing has moved yet", frames[-1])
+        browser.handle("key", "m", [])
+        self.assertEqual(sorted(path.name for path in root.iterdir()), before)
+        browser.handle("key", "M", [])
+        self.assertEqual(sorted(path.name for path in root.iterdir()), ["Papers", "payroll 2025.xlsx"])
+        browser.draw([])
+        self.assertIn("Done. Moved 2 items", frames[-1])
+        browser.handle("key", "ESC", [])
+        browser.draw([])
+        self.assertIn("put files back", frames[-1])
+        browser.handle("key", "u", [])
+        self.assertEqual(sorted(path.name for path in root.iterdir()), before)
+
+    def test_files_do_not_move_while_they_are_being_uploaded(self):
+        browser, root, _sent, _frames, _config = self.sorting("y", "y", "y")
+        browser.handle("key", "a", [])
+        browser.uploads.current = {"path": str(root)}
+        browser.handle("key", "m", [])
+        self.assertIn("An upload is running", browser.note)
+        self.assertTrue((root / "alpha plan.pdf").exists())
+
+    def test_a_refused_key_can_be_replaced(self):
+        browser, _root, _sent, _frames, _config = self.sorting("y", "y", "y")
+        saved = []
+        self.addCleanup(setattr, self.d.tidy, "save_key", self.d.tidy.save_key)
+        self.d.tidy.save_key = saved.append
+
+        def refuse(result, tell):
+            raise self.d.tidy.KeyTrouble("Amazon didn't accept the Ergo key.")
+        self.d.tidy.finish = refuse
+        self.d.subprocess = type("Fake", (), {"run": staticmethod(lambda *a, **k: type("Out", (), {"stdout": "KEY"})())})
+        browser.handle("key", "a", [])
+        self.assertEqual(saved, ["KEY"])
+        self.assertIn("Press A again", browser.note)
 
     def zipping(self, idle=lambda self, seconds: True, event=("key", "ESC")):
         self.rules()
