@@ -909,10 +909,47 @@ class Themes(Base):
 
     def where(self, plain, words):
         row = next(n for n, line in enumerate(plain(), 1) if words in line)
-        keyboard = self.d.Keyboard(0)
-        with mock.patch.object(self.d.os, "read", return_value=f"\033[<0;{plain()[row - 1].index(words) + 1};{row}M".encode()), \
+        return self.press(plain()[row - 1].index(words) + 1, row)
+
+    def press(self, column, row):
+        """A mouse click on this cell of the window, as the keyboard code reports it."""
+        with mock.patch.object(self.d.os, "read", return_value=f"\033[<0;{column};{row}M".encode()), \
                 mock.patch.object(self.d.select, "select", return_value=([], [], [])):
-            return keyboard.next()
+            return self.d.Keyboard(0).next()
+
+    def test_a_click_after_resizing_answers_nothing(self):
+        d = self.d
+        browser, plain = self.roomy(80, 26)
+        def resized():
+            row = next(n for n, line in enumerate(plain(), 1) if "Y  Yes" in line)
+            d.shutil.get_terminal_size.return_value = os.terminal_size((79, 26))
+            return self.press(4, row - 1)  # the question, one row above the visible Yes
+        browser.keyboard.next_action.side_effect = resized
+        with mock.patch.object(d, "CLICK_WAIT", 0):
+            self.assertFalse(browser.yes_no("Upload these?", ("In: Films",), True))
+        self.assertTrue(all(self.press(column, row) == ("key", "RESIZED") for column in (1, 4, 15) for row in range(1, 27)))
+        browser.draw([])  # drawn again for this size, so clicks count
+        self.assertEqual(self.press(4, 5), ("click", "4;5"))
+
+    def test_the_margins_cannot_be_clicked(self):
+        browser, plain = self.roomy()
+        browser.setup, browser.stack = True, [{"id": "t", "name": "Team"}]
+        browser.draw([])
+        row = next(n for n, line in enumerate(plain(), 1) if "Use this folder" in line)
+        for column in (1, 2):
+            self.assertEqual(self.press(column, row), ("none", ""))
+        self.assertEqual(self.press(3, row)[0], "click")
+        self.assertEqual(self.press(30, 1), ("none", ""))
+
+    def test_tabs_are_clicked_where_they_were_drawn(self):
+        browser, plain = self.roomy(93, 36)
+        browser.draw([])
+        self.assertIn("UPLOADS", plain()[1])
+        browser.uploads.items = [self.queued(self.big, status="failed", id=str(n)) for n in range(1000)]
+        self.click_on(browser, plain, "UPLOADS")  # they would not fit on that row any more
+        self.assertTrue(browser.ready)
+        browser.draw([])
+        self.assertIn("UPLOADS", plain()[2])
 
     def test_a_long_email_or_a_small_window_keeps_the_tabs_on_their_own_row(self):
         for width, height, account, first in ((120, 36, "a" * 60 + "@x.test", 1), (79, 36, "a@x.test", 0), (120, 25, "a@x.test", 0)):

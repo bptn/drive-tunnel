@@ -2170,7 +2170,9 @@ class Keyboard:
             for at, (kind, value) in enumerate(self.pending):
                 if kind == "click":  # screens count from inside their margins
                     column, row = (int(part) for part in value.split(";"))
-                    self.pending[at] = (kind, f"{column - side};{row - edge}")
+                    inside = (kind, f"{column - side};{row - edge}") if column > side and row > edge else ("none", "")
+                    # What was clicked is a frame drawn for another window size: draw it again, and act on nothing.
+                    self.pending[at] = inside if getattr(LOCAL, "size", None) in (None, shutil.get_terminal_size()) else ("key", "RESIZED")
         return self.pending.pop(0)
 
     def next_action(self) -> tuple[str, str]:
@@ -2395,6 +2397,7 @@ def screen(lines: list) -> None:
     side, edge = margins()
     lines = lines[:size.lines - 2 * edge]
     browser = getattr(LOCAL, "browser", None)
+    LOCAL.size = size if browser else None
     if browser and not os.environ.get("NO_COLOR"):
         truecolor = os.environ.get("COLORTERM", "").lower() in ("truecolor", "24bit")
         colors = theme_colors(browser.shown_theme(), truecolor)
@@ -5394,8 +5397,9 @@ class Browser:
         if row == 1 and self.account_span and self.account_span[0] <= column <= self.account_span[1]:
             self.account_menu()
             return
-        self.header_lines()
-        if row == self.tabs_row:
+        if not self.tab_spans:
+            self.header_lines()
+        if row == self.tabs_row:  # as they were drawn, whatever has changed since
             for start, end, key in self.tab_spans:
                 if start <= column <= end:
                     self.show_tab(key)
