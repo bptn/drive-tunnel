@@ -262,6 +262,14 @@ class Moving(unittest.TestCase):
         late.unlink()
         self.assertEqual(self.tree(), before)
 
+    def test_an_event_of_only_photo_cards_is_not_one_card(self):
+        self.make("a/DCIM/100CAM/P1.CR3", "a/notes.txt", "b/DCIM/100CAM/P1.CR3", "b/notes.txt")
+        result, moves, _stays = self.sort(self.root, ("notes", "Papers"), ("", self.EVENT))
+        arrange.apply(self.root, moves, result["root_mark"])
+        self.assertEqual(self.seen(self.root / self.EVENT), [f"{self.EVENT}_Photos_Raw_A_DCIM", f"{self.EVENT}_Photos_Raw_B_DCIM"])
+        self.assertNotIn(self.EVENT, [item["names"][0] for item in tidy.prepare(self.root)["rest"]])
+        self.assertEqual(tidy.prepare(self.root / self.EVENT)["rest"], [])
+
     def test_every_new_dcim_name_is_shown_and_the_next_sort_leaves_it_alone(self):
         self.make(*(f"Card {n}/DCIM/{part}" for n in range(1, 9) for part in ("100CAM/C1.MP4", "MSC/M1.CTG")))
         result, moves, stays = self.sort(self.root, ("", f"{self.EVENT}/Raw Footage"))

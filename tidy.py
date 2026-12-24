@@ -161,7 +161,8 @@ def whole_because(folder: Path, folders: list, files: list) -> str:
     if is_card_folder(folder.name) and not numbered:
         return "camera card"
     if folders and all(name.startswith(".") for name in files) and all(
-            is_card_folder(name) and not name.isdigit() for name in folders):
+            name == f"{folder.name}_DCIM" or is_card_folder(name) and not name.isdigit() and not EVENT.fullmatch(name)
+            for name in folders):  # an event with only renamed DCIM folders in it is not one card
         return "camera card"
     if lower & WEB_OR_CODE:
         return "website or code"
