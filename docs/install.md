@@ -60,7 +60,7 @@ One Mac is the master: the one that already has the Google connection and the Er
 2. `installer/build.sh --sealed` makes the `-private` installer. Share it privately, and never attach it to a release.
 3. Give each computer one code. A Mac that was already set up can type `drive-tunnel unlock` instead of starting over.
 
-**To change the connection or the Ergo key**, change it on the master, raise the version, and build with `--sealed` again. Macs that were unlocked with a code pick up the new ones when they install it, with nothing to type. An older installer never brings old ones back. If the Google connection is a different one, and not just a new secret, people sign in again.
+**To change the connection or the Ergo key**, change it on the master, raise the version, and build with `--sealed` again. Macs that were unlocked with a code pick up the new ones when they install it, with nothing to type. An older installer never brings old ones back. Give people the new `-private` installer yourself: the one on GitHub has no keys in it, and their Drive Tunnel tells them to ask you. If the Google connection is a different one, and not just a new secret, people sign in again.
 
 **To stop a code**, take its line out of the list, replace the Ergo key (and the connection's secret, if needed), and build again. The old key must be turned off at Amazon: a computer that was unlocked keeps what it has, and an old installer still opens with an old code.
 

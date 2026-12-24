@@ -396,6 +396,9 @@ def unlock(code: str) -> str:
     try:
         details = sealed.open_with(text, code)
         client = {key: details[key] for key in ("client_id", "client_secret")}
+        mine = load_config().get("sealed")
+        if isinstance(mine, int) and sealed.made(text) < mine:  # its keys may have been replaced since
+            return f"This Mac already has newer keys than this installer. Ask {contact()} for the newest one."
         if not tidy.keep(CODE_NAME, sealed.plain_code(code)):  # first: without it, updates could not renew anything
             return "The code could not be saved in this Mac's keychain. Try again."
         tidy.save_key(details["ergo_key"])
@@ -3054,7 +3057,8 @@ class Browser:
     def draw(self, rows: list) -> None:
         width, height = shutil.get_terminal_size()
         who = (f"Signed in as {self.account}" if self.uploads_open else "Not signed in")[: max(0, width - 15)]
-        news = f"  Version {self.update} is out: {RELEASES.removeprefix('https://')}" if self.update else ""
+        where = f"ask {contact()} for it" if sealed.bundle() else RELEASES.removeprefix("https://")  # the public one has no keys
+        news = f"  Version {self.update} is out: {where}" if self.update else ""
         room = width - 1 - len("DRIVE TUNNEL") - 2 - len(who)
         if len(news) > room:
             news = f"  Version {self.update} is out"
@@ -4388,7 +4392,8 @@ class Browser:
         screen([WAITING[0], "", paint(WAITING[1], "gray")])
         self.keyboard.discard_keys()
         try:
-            token = sign_in(load_client(), lambda: waiting_key(self.keyboard))
+            client = load_client()  # an unlock code may have brought another one
+            token = sign_in(client, lambda: waiting_key(self.keyboard))
             if not token:
                 self.note = Toned(f"Cancelled. You're still signed in as {self.account}.", "gray")
                 return
@@ -4400,7 +4405,7 @@ class Browser:
             self.uploads.shared.sync(leaving=True)
         with self.uploads.lock:
             keep_sign_in(token, email)
-            self.auth.token = token  # the queue uses the same sign-in
+            self.auth.client, self.auth.token = client, token  # the queue uses the same sign-in
             if email == self.account:
                 self.note = Toned(f"You're still signed in as {email}. Nothing changed.", "green")
                 return

@@ -171,6 +171,9 @@ class Sealed(unittest.TestCase):
         d.unlock(self.codes[0])
         sealed.FILE.write_text(older)
         d.renew()
+        keys = dict(self.keychain)
+        self.assertIn("newer keys", d.unlock(self.codes[1]))
+        self.assertEqual(self.keychain, keys)
         self.assertEqual(d.load_config()["client_id"], "id-2")
 
     def test_nothing_is_renewed_under_an_open_window_or_by_the_selftest(self):
@@ -194,6 +197,19 @@ class Sealed(unittest.TestCase):
         with mock.patch("builtins.input", side_effect=[self.codes[2]]):
             d.command_unlock(None)
         self.assertEqual((d.load_config()["client_id"], d.load_config()["account"]), ("made-up-id", "a@x.test"))
+
+    def test_switching_account_after_an_unlock_uses_one_connection_for_everything(self):
+        self.install()
+        d.save_json(d.CONFIG_PATH, {"client_id": "old", "client_secret": "old", "account": "a@x.test"})
+        browser = d.Browser.__new__(d.Browser)
+        browser.auth, browser.account = mock.Mock(client={"client_id": "old"}, token={"refresh_token": "old"}), "a@x.test"
+        browser.keyboard, browser.uploads = mock.Mock(), mock.MagicMock()
+        d.unlock(self.codes[0])
+        with mock.patch.object(d, "screen"), mock.patch.object(d, "account_of", return_value="a@x.test"), \
+                mock.patch.object(d, "keep_sign_in"), mock.patch.object(d, "sign_in", return_value={"refresh_token": "new"}) as signing:
+            browser.switch_account()
+        self.assertEqual(signing.call_args[0][0]["client_id"], "made-up-id")
+        self.assertEqual((browser.auth.client["client_id"], browser.auth.token), ("made-up-id", {"refresh_token": "new"}))
 
     def test_the_ai_screen_takes_a_code_and_the_open_window_uses_the_new_secret(self):
         self.install()
