@@ -358,10 +358,14 @@ def keep(name: str, value: str) -> bool:
     return kept(name) == value
 
 
+def looks_like_key(text: str) -> bool:
+    return bool(re.fullmatch(r"(ABSK|bedrock-api-key-)[A-Za-z0-9+/=_.%&-]{40,8000}", text.strip()))
+
+
 def save_key(text: str) -> None:
     """Keep a copied key in the keychain. It is never shown."""
     key = text.strip()
-    if not re.fullmatch(r"(ABSK|bedrock-api-key-)[A-Za-z0-9+/=_.%&-]{40,8000}", key):
+    if not looks_like_key(key):
         raise Trouble("What you copied isn't an Ergo key. It starts with ABSK or bedrock-api-key-.")
     if not keep(KEY_NAMES[0], key):
         raise Trouble("The key could not be saved in this Mac's keychain.")

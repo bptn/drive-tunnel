@@ -396,24 +396,34 @@ def unlock(code: str) -> str:
     try:
         details = sealed.open_with(text, code)
         client = {key: details[key] for key in ("client_id", "client_secret")}
+        if not tidy.keep(CODE_NAME, sealed.plain_code(code)):  # first: without it, updates could not renew anything
+            return "The code could not be saved in this Mac's keychain. Try again."
         tidy.save_key(details["ergo_key"])
     except (sealed.WrongCode, KeyError):
         return WRONG_CODE
     except tidy.Trouble as trouble:
         return str(trouble)
     with STATE_LOCK:
-        save_json(CONFIG_PATH, {**load_config(), **client, "sealed": sealed.mark(text)})
-    tidy.keep(CODE_NAME, sealed.plain_code(code))  # without it, an update only asks for the code again
+        save_json(CONFIG_PATH, {**load_config(), **client, "sealed": sealed.made(text)})
     return ""
 
 
 def renew() -> None:
-    """After an update: open the new locked file with the code this Mac was given, without asking."""
-    text = sealed.bundle()
-    if text and load_config().get("sealed") not in (None, sealed.mark(text)):
-        code = tidy.kept(CODE_NAME)
-        if code:
-            unlock(code)  # a code that was stopped changes nothing here
+    """After an update: open a newer locked file with the code this Mac was given, without asking."""
+    text, mine = sealed.bundle(), load_config().get("sealed")
+    if not text or not isinstance(mine, int) or sealed.made(text) <= mine:  # an older installer brings back no old keys
+        return
+    code = tidy.kept(CODE_NAME)
+    if not code:
+        return
+    try:
+        lock = only_window()
+    except SystemExit:  # open in another window, which is using the settings: next time
+        return
+    try:
+        unlock(code)  # a code that was stopped changes nothing here
+    finally:
+        lock.close()
 
 
 def sharing() -> bool | None:
@@ -1726,7 +1736,10 @@ def sign_out() -> str:
 def command_unlock(_args) -> None:
     if not sealed.bundle():
         raise SystemExit("This copy of Drive Tunnel has nothing to unlock. Use the installer from the person who manages it.")
-    problem = unlock(input("Unlock code: "))
+    lock = only_window()  # an open window would write the settings back
+    eprint("Type or paste this computer's unlock code, then press Enter.")
+    problem = unlock(Latest().ask())  # which also takes the code off the screen
+    lock.close()
     if problem:
         raise SystemExit(problem)
     eprint(tone("\u2713 This Mac is unlocked", "green"))
@@ -3498,10 +3511,13 @@ class Browser:
             self.note = f"Sorting with AI needs your {what}. Nothing was sent."
             return False
         copied = subprocess.run(["pbpaste"], capture_output=True, text=True).stdout
-        if sealed.bundle() and sealed.plain_code(copied):
+        if sealed.bundle() and not tidy.looks_like_key(copied):
             problem = unlock(copied)
             if problem:
                 raise tidy.Trouble(problem)
+            client = load_client()
+            if self.auth and self.auth.client["client_id"] == client["client_id"]:  # a new secret works at once
+                self.auth.client = client  # another connection needs a new sign-in, at the next start
         else:
             tidy.save_key(copied)
         subprocess.run(["pbcopy"], input="", text=True)
@@ -5167,7 +5183,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> None:
     args = build_parser().parse_args()
     try:
-        renew()
+        if args.func is not command_selftest:  # it runs while an installer is being built
+            renew()
         args.func(args)
     except (KeyboardInterrupt, EOFError):
         STOP.set()

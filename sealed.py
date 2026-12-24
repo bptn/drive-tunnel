@@ -13,6 +13,7 @@ import hmac
 import json
 import re
 import secrets
+import time
 from pathlib import Path
 
 LETTERS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # no I, L, O or U, which are easy to misread
@@ -66,7 +67,7 @@ def _code_key(code: str, salt: str) -> bytes:
 
 def seal(details: dict, codes: list) -> str:
     key, salt = secrets.token_bytes(32), secrets.token_hex(16)
-    return json.dumps({"version": 1, "salt": salt, "keys": [lock(_code_key(code, salt), key) for code in codes],
+    return json.dumps({"version": 1, "made": time.time_ns(), "salt": salt, "keys": [lock(_code_key(code, salt), key) for code in codes],
                        "details": lock(key, json.dumps(details).encode())}, indent=1)
 
 
@@ -96,6 +97,9 @@ def bundle() -> str:
         return ""
 
 
-def mark(text: str) -> str:
-    """A short name for one locked file, to notice that an update brought a new one."""
-    return hashlib.sha256(text.encode()).hexdigest()[:16]
+def made(text: str) -> int:
+    """When a locked file was made, so an update can tell a newer one from an older one."""
+    try:
+        return int(json.loads(text)["made"])
+    except (ValueError, KeyError, TypeError):
+        return 0

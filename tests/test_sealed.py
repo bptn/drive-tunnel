@@ -121,9 +121,10 @@ class Sealed(unittest.TestCase):
     def test_a_key_that_cannot_be_kept_changes_nothing(self):
         self.install()
         d.save_json(d.CONFIG_PATH, {"client_id": "mine", "client_secret": "mine"})
-        with mock.patch.object(d.tidy, "keep", lambda name, value: False):
-            self.assertIn("could not be saved", d.unlock(self.codes[0]))
-        self.assertEqual(d.load_config()["client_id"], "mine")
+        for refused in (d.CODE_NAME, d.tidy.KEY_NAMES[0]):
+            with mock.patch.object(d.tidy, "keep", lambda name, value: name != refused):
+                self.assertIn("could not be saved", d.unlock(self.codes[0]))
+            self.assertEqual(d.load_config(), {"client_id": "mine", "client_secret": "mine"})
 
     def test_the_master_mac_makes_ten_codes_once_and_locks_its_own_keys(self):
         out = io.StringIO()
@@ -145,10 +146,68 @@ class Sealed(unittest.TestCase):
 
     def test_a_damaged_codes_list_is_not_used(self):
         good = self.codes[0]
-        for text in ("", "nothing here", f"{good}\n{good}"):
+        row = " 1.  {}   Computer: Baycity laptop 2\n"
+        for text in ("", "nothing here", row.format(good) * 2, row.format(good) + row.format(self.codes[1][:-1]),
+                     row.format(good) + row.format(self.codes[1].replace("-", "\u2013")), row.format(good) + row.format("")):
             master.CODES.write_text(text)
-            with self.assertRaises(SystemExit):
+            with self.assertRaises(SystemExit) as stopped:
                 master.read_codes()
+            self.assertNotIn(self.codes[1][:5], str(stopped.exception))
+        master.CODES.write_text(row.format(good))
+        self.assertEqual(master.read_codes(), [good])
+
+    def test_a_broken_key_is_not_put_in_an_installer(self):
+        master.CODES.write_text(f"1. {self.codes[0]}\n")
+        d.save_json(d.CONFIG_PATH, {"client_id": "made-up-id", "client_secret": "made-up-secret"})
+        self.keychain["bedrock-trial"] = "ABSK-too-short"
+        with self.assertRaises(SystemExit):
+            master.seal(sealed.FILE)
+        self.assertFalse(sealed.FILE.exists())
+
+    def test_an_older_installer_brings_back_no_old_keys(self):
+        self.install()
+        older = sealed.bundle()
+        self.install({**DETAILS, "client_id": "id-2"})
+        d.unlock(self.codes[0])
+        sealed.FILE.write_text(older)
+        d.renew()
+        self.assertEqual(d.load_config()["client_id"], "id-2")
+
+    def test_nothing_is_renewed_under_an_open_window_or_by_the_selftest(self):
+        self.install()
+        d.unlock(self.codes[0])
+        self.install({**DETAILS, "client_id": "id-2"})
+        window = d.only_window()
+        d.renew()
+        with mock.patch("builtins.input", side_effect=AssertionError("asked")), self.assertRaises(SystemExit):
+            d.command_unlock(None)
+        window.close()
+        with mock.patch.object(sys, "argv", ["drive_tunnel.py", "selftest"]), mock.patch.object(d, "command_selftest", lambda args: None):
+            d.main()
+        self.assertEqual(d.load_config()["client_id"], "made-up-id")
+        d.renew()
+        self.assertEqual(d.load_config()["client_id"], "id-2")
+
+    def test_the_command_unlocks_a_mac_that_was_set_up(self):
+        self.install()
+        d.save_json(d.CONFIG_PATH, {"account": "a@x.test", "client_id": "old", "client_secret": "old"})
+        with mock.patch("builtins.input", side_effect=[self.codes[2]]):
+            d.command_unlock(None)
+        self.assertEqual((d.load_config()["client_id"], d.load_config()["account"]), ("made-up-id", "a@x.test"))
+
+    def test_the_ai_screen_takes_a_code_and_the_open_window_uses_the_new_secret(self):
+        self.install()
+        browser = d.Browser.__new__(d.Browser)
+        browser.yes_no, browser.auth = lambda *args: True, mock.Mock(client={"client_id": "made-up-id", "client_secret": "old"})
+        d.save_json(d.CONFIG_PATH, {"ergo": True, "client_id": "made-up-id", "client_secret": "old"})
+        for copied, problem in ((self.codes[0][:-1], "four groups"), (self.codes[0], "")):
+            with mock.patch.object(d.subprocess, "run", return_value=mock.Mock(stdout=copied)):
+                if problem:
+                    with self.assertRaisesRegex(d.tidy.Trouble, problem):
+                        browser.ergo_ready(again=True)
+                else:
+                    self.assertTrue(browser.ergo_ready(again=True))
+        self.assertEqual(browser.auth.client["client_secret"], "made-up-secret")
 
 
 if __name__ == "__main__":

@@ -42,9 +42,15 @@ def read_codes() -> list:
         text = CODES.read_text(encoding="utf-8")
     except OSError:
         raise SystemExit(f"There is no codes file at {CODES}. Make it first: python3 installer/master.py codes") from None
-    codes = re.findall(r"\b[0-9A-Z]{5}(?:-[0-9A-Z]{5}){3}\b", text)
-    if not codes or len(set(codes)) != len(codes) or any(sealed.plain_code(code) != code for code in codes):
-        raise SystemExit("The codes file has no codes, the same code twice, or a code that was changed.")
+    codes = []
+    for number, line in enumerate(text.splitlines(), 1):
+        if re.match(r"\s*\d+\.", line) or "Computer:" in line:
+            found = re.match(r"\s*\d+\.\s+(\S+)(\s|$)", line)
+            if not found or sealed.plain_code(found[1]) != found[1]:
+                raise SystemExit(f"The code on line {number} of the codes file was changed. Put it back, or take the whole line out.")
+            codes.append(found[1])
+    if not codes or len(set(codes)) != len(codes):
+        raise SystemExit("The codes file has no codes, or the same code twice.")
     return codes
 
 
@@ -54,6 +60,8 @@ def seal(target: Path) -> None:
         key = tidy.read_key()
     except tidy.KeyTrouble:
         raise SystemExit("There is no Ergo key on this Mac to put in the installer.") from None
+    if not tidy.looks_like_key(key):
+        raise SystemExit("The Ergo key on this Mac is not a whole key. Copy it again before making an installer.")
     details = {"client_id": client["client_id"], "client_secret": client["client_secret"], "ergo_key": key}
     text = sealed.seal(details, codes)
     if any(sealed.open_with(text, code) != details for code in codes) or any(value in text for value in details.values()):
