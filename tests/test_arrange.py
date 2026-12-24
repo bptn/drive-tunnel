@@ -70,7 +70,7 @@ class Moving(unittest.TestCase):
         _count, stays = self.go(f"{top}/Day 1: 1\n{top}: 2")  # files are listed before folders
         self.assertEqual((stays, sorted(self.files())), ([], [f"{top}/{top}_Photos/NS_001.jpg", f"{top}/{top}_Photos/NS_002.jpg",
                                                               f"{top}/{top}_Video_Day1/talk.mov"]))
-        self.assertEqual(self.preview("x")["unsure"], 2)  # the folder is still one piece the next time
+        self.assertEqual(tidy.prepare(self.root)["rest"], [])  # in order now, so the next time nothing is sent
         self.assertEqual(arrange.undo(self.root), [])
         self.assertEqual(self.tree(), before)
 
@@ -227,11 +227,22 @@ class Moving(unittest.TestCase):
         self.assertEqual(moves, [])
         self.assertEqual(len(stays), 2)
 
+    def test_what_an_old_name_leads_to_stays(self):
+        self.make("Cottage/IMG_1.jpg", "Trip/deep/a talk.mov", "Trip/b notes.pdf", "Trip/c menu.txt")
+        os.symlink("Cottage", self.root / "old cottage")  # left by the renaming, so projects still open
+        os.symlink("Trip/deep/a talk.mov", self.root / "talk")
+        moves, stays = arrange.plan_moves(self.root, self.preview("Photos: 1-9"))
+        self.assertEqual({path for path, _why in stays}, {"Cottage", "Trip/deep"})
+        self.assertEqual({one["from"] for one in moves}, {"Trip/b notes.pdf", "Trip/c menu.txt"})
+        os.symlink("Trip", self.root / "old trip")
+        moves, _stays = arrange.plan_moves(self.root, self.preview("Photos: 1-9"))
+        self.assertEqual(moves, [])
+
     def test_a_folder_with_a_shortcut_out_of_it_stays(self):
         self.make("Cottage/IMG_1.jpg", "notes.txt")
         os.symlink("../notes.txt", self.root / "Cottage/link")
         moves, stays = arrange.plan_moves(self.root, self.preview("Photos: 1, 2"))
-        self.assertEqual([path for path, _why in stays], ["Cottage"])
+        self.assertEqual({path for path, _why in stays}, {"Cottage", "notes.txt"})  # both ends of the shortcut
 
     def test_a_record_cannot_reach_outside(self):
         self.make("a.txt")

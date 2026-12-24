@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import arrange  # noqa: E402
 import tidy  # noqa: E402
 
 
@@ -43,7 +44,7 @@ class Preview(unittest.TestCase):
         self.assertEqual(len(self.groups()), 4)
 
     def test_a_cameras_count_is_not_a_year(self):
-        self.make("IMG_2041.HEIC", "IMG_2042.HEIC", "IMG_1999.HEIC", "C2024.MP4", "C0001.MP4", "BBQ 2024.pdf", "BBQ 2025.pdf",
+        self.make("IMG_2041.HEIC", "IMG 2042.HEIC", "IMG_1999.HEIC", "C2024.MP4", "C0001.MP4", "BBQ 2024.pdf", "BBQ 2025.pdf",
                   "P2024.pdf", "P2025.pdf")
         self.assertEqual(sorted(len(names) for _, names in self.groups()), [1, 1, 1, 1, 2, 3])
 
@@ -230,9 +231,9 @@ class Preview(unittest.TestCase):
         top = "Northstar_2025_Baycity"
         self.assertEqual(at, {
             "a talk.mov": f"{top}/{top}_Day1/{top}_Video_Day1_Interviews", "b stage.jpg": f"{top}/{top}_Day1",
-            "c recap.mov": f"{top}/{top}_Video_Edited_Recap", "d run of show.xlsx": f"{top}/{top}_RunOfShow",
+            "c recap.mov": f"{top}/{top}_Video_Edited_Recap", "d run of show.xlsx": f"{top}/{top}_Run_Of_Show",
             "e music.wav": f"{top}/{top}_Audio", "f menu.pdf": "Harbor_Cafe/Harbor_Cafe_Menus",
-            "Cam A": f"{top}/{top}_Video_RawFootage/Cam A"})
+            "Cam A": f"{top}/{top}_Video_RawFootage/{top}_Video_RawFootage_Cam_A"})
 
     def test_event_names_stay_the_same_the_second_time(self):
         top = "Northstar_2025_Baycity"
@@ -241,6 +242,57 @@ class Preview(unittest.TestCase):
             once = tidy.full_name(top, below, kinds)
             self.assertTrue(once.startswith(top + "_"), once)
             self.assertEqual(tidy.full_name(top, [once], kinds), once)
+
+    def test_an_event_folder_that_was_named_before_is_left_as_it_is(self):
+        self.root = self.root.rename(self.root.parent / "Northstar_2024_Harbor")
+        self.make("Northstar_2024_Harbor_README.txt", "main edit.prproj", "loose talk.mov",
+                  "Northstar_2024_Audio_Music/one.mp3", "Northstar_2024_Audio_Music/two song.mp3",
+                  "Northstar_2024_Audio_Music/Northstar_2024_Audio_Music_README.txt",
+                  "Northstar_2024_Raw/Northstar_2024_Raw_Card_1/DCIM/100CANON/C1.MOV",
+                  "Northstar_2024_Raw/Northstar_2024_Raw_Card_1/Northstar_2024_Raw_Card_1_README.txt",
+                  "Northstar_2024_Raw/Northstar_2024_Raw_Card_2/129_PANA/P1.MOV",
+                  "Northstar_2024_Raw/Northstar_2024_Raw_Card_2/Northstar_2024_Raw_Card_2_README.txt",
+                  "Northstar_2024_Raw/Northstar_2024_Raw_README.txt")
+        items = {item["names"][0]: item["why"] for item in tidy.look(self.root)["items"]}
+        self.assertEqual(items, {"loose talk.mov": "", "main edit.prproj": "", "Northstar_2024_Audio_Music": "",
+                                 "Northstar_2024_Raw_Card_1": "camera card", "Northstar_2024_Raw_Card_2": "camera card"})
+        for top in ("", "Northstar_2024_Harbor/"):  # an answer that puts the event inside itself means the same
+            sent = []
+            result = plan(self.root, ask=lambda text: (sent.append(text), (f"{top}Day 1: 1", 1, 1))[1])
+            self.assertEqual(sent[0].splitlines()[1:], ["[top]", "1 loose talk.mov"])  # the rest is in order
+            moves, stays = arrange.plan_moves(self.root, result)
+            self.assertEqual([(one["from"], one["to"]) for one in moves],
+                             [("loose talk.mov", "Northstar_2024_Harbor_Video_Day1/loose talk.mov")])
+            self.assertEqual(stays, [])
+            tidy.SAVED.unlink()
+
+    def test_an_event_in_order_on_a_drive_is_left_alone_and_its_loose_files_are_not(self):
+        self.make("Northstar_2024_Harbor/Northstar_2024_Video_Rivera/a.mov", "Northstar_2024_Harbor/loose.mov",
+                  "Northstar_2024_Harbor/stuff/b.mov", "Northstar_2025_Audio/c.mp3")
+        rest = {(item["where"], item["names"][0]) for item in tidy.prepare(self.root)["rest"]}
+        self.assertEqual(rest, {("Northstar_2024_Harbor", "loose.mov"), ("Northstar_2024_Harbor/stuff", "b.mov"),
+                                ("", "Northstar_2025_Audio")})
+
+    def test_names_people_wrote_keep_their_words(self):
+        name = lambda own, kinds, *above: tidy.full_name("Northstar_2024_Baycity", [*above, own], kinds)  # noqa: E731
+        top = "Northstar_2024_Baycity"
+        self.assertEqual(name("Rivera Northstar DAY 1 Card 1", {"card"}), f"{top}_Video_RawFootage_Rivera_Day1_Card_1")
+        self.assertEqual(name("Rivera Day two Card four", {"video"}, "Day2", "Raw Footage"),
+                         f"{top}_Video_RawFootage_Day2_Rivera_Card_Four")
+        self.assertEqual(name("Baycity Interviews", {"video"}), f"{top}_Video_Baycity_Interviews")
+        self.assertEqual(name("Northstar 2024 Baycity Interviews", {"video"}), f"{top}_Video_Interviews")
+        self.assertEqual(tidy.full_name("Harbor_Gala_2024", ["Harbor walk"], {"photo"}), "Harbor_Gala_2024_Photos_Harbor_Walk")
+        self.assertTrue(name("word " * 60, {"photo"}).startswith(f"{top}_Photos_Word"))
+        self.assertLessEqual(len(name("word " * 60, {"photo"})), 120)
+
+    def test_event_places_that_need_care(self):
+        self.make("agenda.pdf", "Cam A/DCIM/100CANON/C1.MOV", "DCIM/100CANON/C2.MOV", "Northstar_2025_Baycity/n1.jpg",
+                  "Northstar_2025_Baycity/n2.jpg", "Edit/film.prproj", "talk.mov")
+        top, year = "Northstar_2025_Baycity", "Projects_2025"
+        at = self.places(f"{top}: 1, 3, 4, 6\n{top}/Edit: 5\n{year}/{top}/Interviews: 2")
+        self.assertEqual(at, {
+            "agenda.pdf": top, "Cam A": f"{top}/{top}_Video_RawFootage_Cam_A", "DCIM": f"{top}/{top}_Video_RawFootage/DCIM",
+            top: top, "Edit": f"{top}/Edit", "talk.mov": f"{year}/{top}/{top}_Video_Interviews"})
 
     def test_an_ordinary_folder_in_an_event_gets_the_full_name(self):
         self.make("Northstar 2024 Harbor photos/NS_001.jpg", "Northstar 2024 Harbor photos/NS_002.jpg", "recap.mov")

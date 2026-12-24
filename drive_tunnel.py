@@ -1800,9 +1800,14 @@ def make_folders(auth: Auth, wanted: set, parent_id: str) -> tuple:
             raise KeyboardInterrupt
         above = folder_ids[folder.parent]
         found = [item for item in listings[above].get(folder.name, []) if item.get("mimeType") == FOLDER_MIME]
-        if found:
-            return folder, found[0]["id"], index_children(auth, found[0]["id"])
-        return folder, create_folder(auth, above, folder.name, quiet=True), {}
+        try:
+            if found:
+                return folder, found[0]["id"], index_children(auth, found[0]["id"])
+            return folder, create_folder(auth, above, folder.name, quiet=True), {}
+        except SystemExit:
+            if STOP.is_set():  # paused while waiting to try again: not something Drive refused
+                raise KeyboardInterrupt from None
+            raise
 
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=FOLDER_JOBS)
     try:
@@ -3578,7 +3583,7 @@ class Browser:
         self.sorted_page = page = max(3, height - len(lines) - len(below))
         self.sorted_top = max(0, min(self.sorted_top, len(body) - page))
         screen(lines + body[self.sorted_top:self.sorted_top + page] + below)
-        if not now.get("shown"):  # a Y or a click from before the preview was on screen accepts nothing
+        if not now.get("shown") and height - len(lines) >= 3:  # a Y or a click from before the preview was on screen accepts nothing
             self.keyboard.discard_keys()
             now["shown"] = True
 
@@ -3599,6 +3604,7 @@ class Browser:
         now = self.sorted
         root, moves = now["root"], now["moves"]
         if not now.get("shown"):
+            self.note = "Make this window taller to see the layout first."
             return
         if now["done"] or not moves:
             self.note = "There is nothing to move."

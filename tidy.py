@@ -21,7 +21,7 @@ from pathlib import Path
 
 import arrange
 import organize
-from filetypes import AUDIO, PHOTOS, VIDEO
+from filetypes import AUDIO, HELPERS, PHOTOS, VIDEO
 
 MODEL = "us.amazon.ergo-1.0"  # the "us." profile keeps the request in the United States
 ADDRESS = f"https://bedrock-runtime.us-west-2.amazonaws.com/model/{MODEL}/converse"
@@ -72,6 +72,16 @@ class Trouble(Exception):
     """Something to tell the person in plain words."""
 
 
+# Event_Year, and mostly more after it. A folder with such a name was named with care, so it stays as it is.
+EVENT = re.compile(r"[^_/]+(?:_[^_/]+)*_(?:19|20)\d\d(?:_[^/]+)?")
+
+
+def event_year(name: str) -> str:
+    """"Northstar_2025" for "Northstar 2025 Baycity" and for "Northstar_2025_Video_Finals". Nothing for other names."""
+    text = re.sub(r"\s+", "_", name.strip())
+    return re.match(r".+?_(?:19|20)\d\d(?=_|$)", text)[0].casefold() if EVENT.fullmatch(text) else ""
+
+
 # ---- What Python can settle alone ----
 
 
@@ -108,7 +118,7 @@ def kind_of(name: str) -> str:
 
 
 # IMG_2041 is a camera's count and not the year 2041. Only for footage: P2024.pdf can be a year.
-COUNTED = re.compile(r"^(_?(?:img[_-]?e?|dsc[fn]?[_-]?|mvi[_-]?|vid[_-]?|gopr|[cp]))\d{4,5}(?=\s*(?:\(\d+\)|copy)?$)", re.IGNORECASE)
+COUNTED = re.compile(r"^(_?(?:img[ _-]?e?|dsc[fn]?[ _-]?|mvi[ _-]?|vid[ _-]?|gopr|[cp]))\d{4,5}(?=\s*(?:\(\d+\)|copy)?$)", re.IGNORECASE)
 
 
 def look_alikes(names: list) -> list:
@@ -143,7 +153,8 @@ def whole_because(folder: Path, folders: list, files: list) -> str:
     numbered = folder.name.isdigit() and (not footage or re.fullmatch(r"(19|20)\d{6}", folder.name))
     if folder.name in organize.CARD_ROOTS or (organize.CARD_NAME.fullmatch(folder.name) and not numbered):
         return "camera card"
-    if folders and all(name.startswith(".") for name in files) and all(name in organize.CARD_ROOTS for name in folders):
+    if folders and all(name.startswith(".") for name in files) and all(
+            name in organize.CARD_ROOTS or (organize.CARD_NAME.fullmatch(name) and not name.isdigit()) for name in folders):
         return "camera card"
     if lower & WEB_OR_CODE:
         return "website or code"
@@ -200,6 +211,11 @@ def look(root: Path) -> dict:
             elif entry.is_file():
                 files.append(entry.name)
         above = where.rpartition("/")[0]
+        note = f"{folder.name}_README.txt"  # written by the renaming, about this folder: it goes where the folder goes
+        if note in files:
+            files.remove(note)
+            if not where:
+                found["left"].append(note)
         if where and is_private(folder.name):  # everything in it is as private as its name
             add(above, [folder.name], total(folder), "", True)
             return
@@ -207,7 +223,7 @@ def look(root: Path) -> dict:
             why = whole_because(folder, folders, files + hidden)
             groups = look_alikes(files)
             clear = not folders and files and not is_vague(folder.name)
-            if why or (clear and (len(groups) == 1 or len(groups) > MANY)):
+            if why or (clear and (len(groups) == 1 or len(groups) > MANY or event_year(folder.name))):
                 known = len(found["items"])
                 held = arrange.held(folder)
                 add(above, [folder.name], total(folder), why, True)
@@ -221,6 +237,8 @@ def look(root: Path) -> dict:
                 if not why:
                     found["items"][-1]["sample"] = [group[0] for group in groups if not is_private(group[0])][:4]
                 return
+        if where and os.path.lexists(folder / note) and (files or folders):
+            found["left"].append(f"{where}/{note}")
         found["left"] += links
         for group in look_alikes(files):
             add(where, group, len(group))
@@ -230,11 +248,49 @@ def look(root: Path) -> dict:
             visit(folder / name, f"{where}/{name}".lstrip("/"))
 
     visit(root, "")
+    found["shortcuts"] = shortcuts(root)
     return found
 
 
-def obvious(item: dict) -> str | None:
+def shortcuts(root: Path) -> list:
+    """Where every shortcut in the folder leads, if that is inside the folder. What it leads to must not move."""
+    leads, waiting = [], [str(root)]
+    while waiting:
+        here = waiting.pop()
+        try:
+            with os.scandir(here) as entries:
+                for entry in entries:
+                    if entry.is_symlink():
+                        path = os.path.normpath(os.path.join(here, os.readlink(entry.path)))
+                        if path.startswith(f"{root}{os.sep}"):
+                            leads.append(os.path.relpath(path, root))
+                    elif entry.is_dir():
+                        waiting.append(entry.path)
+        except OSError:
+            continue  # look() already says which folders could not be opened
+    return leads
+
+
+def in_order(item: dict, root: str) -> bool:
+    """True if this is already where the naming puts it: every folder down to it says the same event and year.
+
+    Those folders also say who filmed and when, which would be lost if things moved out of them.
+    """
+    above = [part for part in item["where"].split("/") if part]
+    chain = [root, *above] if event_year(root) else above
+    ours = event_year(chain[0]) if chain else ""
+    named = lambda name: bool(EVENT.fullmatch(name)) and event_year(name) == ours  # noqa: E731
+    if not ours or not all(named(part) for part in above):
+        return False
+    return len(chain) > 1 or (item["folder"] and named(item["names"][0]))
+
+
+def obvious(item: dict, root: str = "") -> str | None:
     """Where an item goes when its name leaves no doubt."""
+    if in_order(item, root):
+        return item["where"]
+    if not item["folder"] and any(Path(name).suffix.lower() in EDIT_PROJECTS for name in item["names"]):
+        return item["where"]  # a project file finds its footage from where it is
     if item["folder"]:
         return "Installers" if Path(item["names"][0]).suffix.lower() == ".pkg" else None
     if all(Path(name).suffix.lower() in INSTALLERS for name in item["names"]):
@@ -410,52 +466,67 @@ def target(folder: str, item: dict) -> str:
 
 # ---- Names inside an event: Event_Year_City_ContentType_Component, whatever the answer said ----
 
-EVENT = re.compile(r"[^_/]+(?:_[^_/]+)*_(?:19|20)\d\d(?:_[^/]+)?")
 SAME_AS = {"Video": {"video", "videos", "clips"}, "Photos": {"photo", "photos", "pictures", "images"}, "Audio": {"audio", "sound"}}
+NUMBERS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
 RAW, EDITED = {"raw", "rawfootage"}, {"edited", "edit", "edits", "export", "exports"}
 CUTS = {"recap", "recaps", "sizzle", "outro"}  # finished pieces. The word stays in the name
-BESIDE_FOOTAGE = {".xmp", ".aae", ".thm", ".xml", ".srt", ".lrv"}
 
 
-def pieces(part: str) -> list:
-    """"Run of Show" is RunOfShow and "Day 1" is Day1. What _ already keeps apart stays apart."""
+def pieces(part: str, head: str) -> list:
+    """The words of one folder name, without the event's own name and year. "Day 1" and "Day one" are Day1."""
+    words = [word for word in re.split(r"[\s_]+", part) if word.strip("-")]
+    known = [word.casefold() for word in head.split("_")]
+    year = next(index for index, word in enumerate(known) if re.fullmatch(r"(19|20)\d\d", word))
+    name, place = set(known[:year]), set(known[year + 1:])
+    repeats = name <= {word.casefold() for word in words}  # all of it: a "Harbor walk" at the Harbor Gala stays one
     found: list = []
-    for chunk in part.split("_"):
-        words = [word for word in re.split(r"[\s-]+", chunk) if word]
-        text = "".join(word[0].upper() + word[1:] for word in words)
-        if re.fullmatch(r"\d{1,3}", text) and found and found[-1].isalpha():
-            found[-1] += text
-        elif text:
-            found.append(text)
+    dropped = False
+    for word in words:
+        lower = word.casefold()
+        dropped = lower == known[year] or (repeats and lower in name) or (dropped and lower in place)
+        if dropped:
+            continue
+        number = str(NUMBERS.index(lower) + 1) if lower in NUMBERS else lower
+        if found and found[-1].casefold() == "day" and re.fullmatch(r"\d{1,2}", number):
+            found[-1] = f"Day{int(number)}"
+        else:
+            found.append(word[0].upper() + word[1:])
     return found
 
 
-def split_event(path: str) -> tuple:
-    """(path of the event folder, the folders below it), or nothing if no part of the path is an event."""
-    parts = path.split("/")
-    for index, part in enumerate(parts):
-        if EVENT.fullmatch(part):
-            return "/".join(parts[:index + 1]), parts[index + 1:]
-    return "", []
+def split_event(path: str, root: str = "") -> tuple:
+    """(path of the event folder, its name, the folders below it), or nothing if no event is in it.
+
+    The chosen folder can be the event itself. Then its path is empty.
+    """
+    parts = [part for part in path.split("/") if part]
+    ours = last = event_year(root)
+    at = -1
+    for index, part in enumerate(parts):  # in Projects_2025/Northstar_2025_Baycity, the last one is the event
+        if EVENT.fullmatch(part) and event_year(part) != last:
+            at, last = index, event_year(part)
+    if at >= 0:
+        return "/".join(parts[:at + 1]), parts[at], parts[at + 1:]
+    if ours and parts and parts[0] not in (TO_SORT, "Installers", "Screenshots"):
+        return "", re.sub(r"\s+", "_", root), parts
+    return "", "", []
 
 
 def kinds_in(item: dict) -> set:
     if item["why"] == "camera card":
         return {"card"}
     names = [name for name in item.get("inside", []) if Path(name).suffix] if item["folder"] else item["names"]
-    return {kind_of(name) for name in names if Path(name).suffix.lower() not in BESIDE_FOOTAGE}
+    return {kind_of(name) for name in names if Path(name).suffix.lower() not in HELPERS | {".aae"}}
 
 
-def full_name(event: str, below: list, kinds: set) -> str:
-    """The name of a folder inside an event. `below` is every folder from the event down to it."""
-    head = event.rpartition("/")[2]
-    known = {word.casefold() for word in head.split("_")}
+def full_name(head: str, below: list, kinds: set) -> str:
+    """The name of a folder inside the event called `head`. `below` is every folder from the event down to it."""
     words: list = []
     for part in below:
-        # A name written with spaces repeats the event word by word.
-        text = "_".join(chunk for chunk in (" ".join(word for word in re.split(r"[\s-]+", chunk) if word.casefold() not in known)
-                                            for chunk in part.split("_")) if chunk)
-        words += [word for word in pieces(text) if word.casefold() not in {one.casefold() for one in words}]
+        part = re.sub(r"raw[ _-]?footage", "RawFootage", part, flags=re.IGNORECASE)
+        part = re.sub(r"promotional[ _-]?assets", "PromotionalAssets", part, flags=re.IGNORECASE)
+        said = {word.casefold() for word in words}
+        words += [word for word in pieces(part, head) if word.casefold() not in said or word.isdigit()]
     lower = {word.casefold() for word in words}
     kind = "Video" if kinds and kinds <= {"video", "card"} else "Photos" if kinds == {"photo"} else "Audio" if kinds == {"sound"} else ""
     drop = set(SAME_AS.get(kind, ()))
@@ -464,48 +535,89 @@ def full_name(event: str, below: list, kinds: set) -> str:
     elif kind == "Video" and lower & (EDITED | CUTS):
         kind, drop = "Video_Edited", drop | EDITED
     name = "_".join([head, *([kind] if kind else []), *(word for word in words if word.casefold() not in drop)])
-    return name if len(name) <= 120 else below[-1]
+    return name[:120].rstrip("_- ")
 
 
-def name_events(items: list) -> None:
-    """Give every folder inside an event the event's name, so it can be found by search and makes sense alone."""
+def name_events(items: list, root: str = "") -> None:
+    """Give every folder inside an event the event's name, so it can be found by search and makes sense alone.
+
+    `root` is the name of the chosen folder. A folder that is there already and says its event and year keeps its name.
+    """
+    plain = lambda text: re.sub(r"[\s_-]+", "", text.casefold())  # noqa: E731
     mine = [item for item in items if item["by"] == "ergo"]
-    inside: dict = {}  # every folder at or below an event, and the kinds of file it would hold
+    here = {part for item in items for part in item["where"].split("/")}
+    here |= {item["names"][0] for item in items if item["folder"]}
+    if event_year(root):
+        for item in mine:  # the chosen folder is the event: not a second one inside it
+            first, _, rest = item["folder_to"].partition("/")
+            if plain(first) == plain(root):
+                item["folder_to"] = rest
+    for item in mine:  # "Event/Edit project" for that very project means where it is, not a folder around it
+        above, _, last = item["folder_to"].rpartition("/")
+        if item["folder"] and item["why"] and above and plain(last) == plain(item["names"][0]):
+            item["folder_to"] = above
+    inside: dict = {}  # every folder below an event, and the kinds of file it would hold
     for item in mine:
-        event, below = split_event(item["folder_to"])
-        for depth in range(len(below) + 1) if event else ():
-            inside.setdefault("/".join([event, *below[:depth]]), set()).update(kinds_in(item))
+        event, _head, below = split_event(item["folder_to"], root)
+        for depth in range(1, len(below) + 1):
+            inside.setdefault((event, *below[:depth]), set()).update(kinds_in(item))
 
     def renamed(path: str) -> str:
-        event, below = split_event(path)
-        made = [event]
+        event, head, below = split_event(path, root)
+        made, last = [event] if event else [], head
         for depth in range(1, len(below) + 1):
-            name = full_name(event, below[:depth], inside.get("/".join([event, *below[:depth]]), set()))
-            if name != made[-1].rpartition("/")[2]:  # "Photos/Pictures" is one folder
+            part = below[depth - 1]
+            settled = part in here and EVENT.fullmatch(part) and event_year(part) == event_year(head)
+            name = part if settled else full_name(head, below[:depth], inside.get((event, *below[:depth]), set()))
+            if name != last:  # "Photos/Pictures" is one folder
                 made.append(name)
+            last = name
         return "/".join(made)
 
     folders = []
     for item in mine:
-        event, below = split_event(item["folder_to"])
-        if not event:
+        event, head, below = split_event(item["folder_to"], root)
+        if not head:
+            if item["folder"] and not item["why"] and event_year(root) and not item["folder_to"]:
+                folders.append((item, re.sub(r"\s+", "_", root), []))
             continue
-        if item["folder"] and not item["why"]:  # cards, websites and projects keep their names
-            folders.append((item, event, below))
+        if item["folder"] and (not item["why"] or item["why"] == "camera card"):  # websites and projects keep their names
+            folders.append((item, head, below))
         item["folder_to"] = renamed(item["folder_to"])
-    plain = lambda text: re.sub(r"[\s_-]+", "", text.casefold())  # noqa: E731
-    for item, event, below in folders:
+    taken: dict = {}  # how many things are at or below each place
+
+    def count(item: dict, by: int) -> None:
+        place = (target(item["folder_to"], item) if item["folder"] else item["folder_to"]).casefold()
+        while place:
+            taken[place] = taken.get(place, 0) + by
+            place = place.rpartition("/")[0]
+
+    for item in items:
+        if not item["private"]:
+            count(item, 1)
+    for item, head, below in folders:
         own, base = item["names"][0], item["folder_to"]
-        name = full_name(event, [*below, own], kinds_in(item))
-        choices = [base] if plain(([event.rpartition("/")[2], *below])[-1]) == plain(own) or name == base.rpartition("/")[2] else []
-        if name not in (event.rpartition("/")[2], base.rpartition("/")[2]):
-            choices.append(f"{base}/{name}")
-        others = [target(other["folder_to"], other) if other["folder"] else other["folder_to"] for other in items
-                  if other is not item and not other["private"]]
+        now = f"{item['where']}/{own}".strip("/")
+        count(item, -1)
+        if base == now and not item["why"]:  # it is the event's folder already, and other things may join it
+            item["lands"] = now
+            count(item, 1)
+            continue
+        if item["why"] and (own in organize.CARD_ROOTS or organize.CARD_NAME.fullmatch(own)):  # the camera's own name
+            name = full_name(head, [*below, "RawFootage"], {"card"})
+            item["lands"] = f"{base}/{own}" if name == base.rpartition("/")[2] else f"{base}/{name}/{own}".strip("/")
+            count(item, 1)
+            continue
+        last = base.rpartition("/")[2] or head
+        settled = EVENT.fullmatch(own) and event_year(own) == event_year(head) and plain(own) != plain(head)
+        name = own if settled else full_name(head, [*below, own], kinds_in(item))
+        choices = [base] if base and (plain([head, *below][-1]) == plain(own) or name == last) else []
+        if name not in (head, last):
+            choices.append(f"{base}/{name}".strip("/"))
         # It becomes that folder only if nothing else goes there. A folder moves as one piece.
-        free = [place for place in choices if not any(
-            f"{other}/".casefold().startswith(f"{place}/".casefold()) for other in others)]
-        item["lands"] = free[0] if free else f"{base}/{own}"
+        free = [place for place in choices if not taken.get(place.casefold())]
+        item["lands"] = free[0] if free else f"{base}/{own}".strip("/")
+        count(item, 1)
 
 
 def refuse_one_piece(root: Path) -> None:
@@ -516,6 +628,8 @@ def refuse_one_piece(root: Path) -> None:
         return whole_because(folder, folders, [name for name in names if name not in folders])
 
     why = why_whole(root)
+    if why == "edit project" and event_year(root.name):
+        why = ""  # an event folder often has its project file loose in it, and that file stays where it is
     # Or it can be a part of one. The search stops at a drive, the home folder and the folders in it (Downloads).
     home = Path.home().resolve()
     for above in [] if why or os.path.ismount(root) or root.parent == home else root.parents:
@@ -525,6 +639,8 @@ def refuse_one_piece(root: Path) -> None:
             why = why_whole(above)
         except OSError:
             break
+        if why == "edit project" and event_year(above.name):
+            why = ""
         if why:
             break
     if any(part in organize.CARD_ROOTS for part in root.parts):
@@ -558,7 +674,7 @@ def prepare(root: Path) -> dict:
     found = look(root)
     items = found["items"]
     for item in items:
-        item["folder_to"], item["by"] = (item["where"], "private") if item["private"] else (obvious(item), "python")
+        item["folder_to"], item["by"] = (item["where"], "private") if item["private"] else (obvious(item, root.name), "python")
     rest = [item for item in items if item["folder_to"] is None]
     # The top folder's name goes along: it often says the event or the client.
     title = f"Folder: {'(name not shown)' if is_private(root.name) else one_line(root.name)}\n"
@@ -603,7 +719,7 @@ def finish(result: dict, ask=ask_ergo, tell=lambda done, total: None, send: bool
             item["folder_to"], item["by"] = folder, "ergo"
             if folder not in made:
                 made.append(folder)
-    name_events(items)
+    name_events(items, result["name"])
     everything = "\n".join([result["name"]] + [text for item in items for text in [item["where"], *item["names"]]])
     result["years"] = sorted({item["folder_to"] for item in items if invented_years(item["folder_to"], everything)})
     return result
@@ -683,7 +799,7 @@ def sections(result: dict, stays: list = ()) -> dict:
         notes.append(f"{len(paths)} stay where they are, because {why}: " + ", ".join(paths[:4])
                      + (f" and {len(paths) - 4} more" if len(paths) > 4 else ""))
     if result["left"]:
-        notes.append("Left alone (empty folders and shortcuts): " + ", ".join(one_line(name) for name in result["left"][:8])
+        notes.append("Left alone (empty folders, shortcuts and folder notes): " + ", ".join(one_line(name) for name in result["left"][:8])
                      + (f" and {len(result['left']) - 8} more" if len(result["left"]) > 8 else ""))
     if result["unread"]:
         notes.append(f"{len(result['unread'])} folders could not be opened, so they are not in this preview.")

@@ -237,9 +237,17 @@ class DailyLimit(Base):
             waited.append(self.d.STOP.wait(10))
         self.d.create_folder = create
         self.addCleanup(self.d.STOP.clear)
+
+        def paused(auth, parent, name, quiet=False):
+            self.d.STOP.set()
+            raise SystemExit("Drive said there were too many requests")
         with self.assertRaises(KeyboardInterrupt):
             self.d.make_folders(None, {Path("a"), Path("b")}, "top")
         self.assertNotIn(False, waited)
+        self.d.STOP.clear()
+        self.d.create_folder = paused
+        with self.assertRaises(KeyboardInterrupt):  # a pause, and not a problem with Drive
+            self.d.make_folders(None, {Path("a")}, "top")
 
     def test_a_folder_stops_before_the_limit(self):
         d = self.d
@@ -2057,6 +2065,17 @@ class OrganizeScreen(Base):
         self.assertTrue((root / "alpha plan.pdf").exists())
         browser.handle("click", f"5;{row}", [])
         self.assertTrue((root / "Papers/alpha plan.pdf").exists())
+
+    def test_a_window_too_small_to_show_the_layout_accepts_nothing(self):
+        browser, root, _sent, _frames, _config = self.sorting("y", "y")
+        browser.handle("key", "a", [])
+        real = self.d.shutil.get_terminal_size
+        self.addCleanup(setattr, self.d.shutil, "get_terminal_size", real)
+        self.d.shutil.get_terminal_size = lambda *a: os.terminal_size((40, 8))
+        browser.draw([])
+        browser.handle("key", "y", [])
+        self.assertTrue((root / "alpha plan.pdf").exists())
+        self.assertIn("taller", browser.note)
 
     def test_the_edit_project_warning_is_beside_accept(self):
         browser, root, _sent, frames, _config = self.sorting("y", "y")
