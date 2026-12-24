@@ -1,6 +1,7 @@
 import json
 import os
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -153,27 +154,146 @@ class Moving(unittest.TestCase):
         tidy.keep_apart(items, name, root)
         self.assertEqual([item["folder_to"] for item in items], [f"{name}_Video_Card_A", f"{name}_Video_Card_B"])
 
-    def test_random_layouts_lose_nothing(self):
-        rolls = random.Random(7)
-        folders = ["", "a", "b", "a/Selects", "b/Selects", "Northstar 2025 Baycity", "Northstar 2025 Baycity/Day 1", "c/Card 1", "d/Card 1", "Photos"]
-        for turn in range(12 if self.place else 60):
-            top = self.root / f"round {turn}"
-            self.make(*{f"round {turn}/{rolls.choice(folders)}/{rolls.choice(['C1.MP4', 'C1.XML', 'P1.jpg', 'plan.pdf', 'x.wav'])}"
-                        for _ in range(25)})
+    def sort(self, root, *places):
+        """A preview where these patterns decide, as Ergo would. Returns (result, moves, stays)."""
+        result = tidy.prepare(root)
+        for item in result["items"]:
+            if item["folder_to"] is None:
+                path = f"{item['where']}/{item['names'][0]}".strip("/")
+                item["by"], item["folder_to"] = "ergo", next((to for part, to in places if part in path), "To Sort")
+        result["new_name"] = tidy.new_name(root, result["items"], result["shortcuts"])
+        called = result["new_name"] or result["name"]
+        tidy.name_events(result["items"], called)
+        tidy.keep_apart(result["items"], called, root)
+        moves, stays = arrange.plan_moves(root, result)
+        return result, moves, stays
+
+    EVENT_FILES = ("Day 1/C0001.MP4", "Day 2/C0001.MP4", "Photos/P1.jpg", "Photos/plan.docx", "run of show.pdf")
+    EVENT = "Northstar_2025_Baycity"
+    PLACES = (("Day 1", f"{EVENT}/Video/Day 1"), ("Day 2", f"{EVENT}/Video/Day 2"), ("Photos", f"{EVENT}/Photos"), ("", f"{EVENT}/Documents"))
+
+    def test_the_folders_that_are_there_get_the_new_names(self):
+        self.make(*(f"SSD/Northstar 2025 Baycity/{name}" for name in (*self.EVENT_FILES, "passport scan.pdf")))
+        before, files, top = self.tree(), self.files(), self.root / "SSD"
+        kept = {name: (top / "Northstar 2025 Baycity" / name).stat().st_ino for name in ("", "Photos", "Day 1")}
+        result, moves, stays = self.sort(top, *self.PLACES)
+        self.assertEqual(stays, [])
+        self.assertIn("Northstar 2025 Baycity becomes Northstar_2025_Baycity", " ".join(tidy.sections(result, stays, moves)["notes"]))
+        self.assertNotIn("Northstar 2025 Baycity/", "\n".join(tidy.sections(result, stays, moves)["after"]))
+        arrange.apply(top, moves, result["root_mark"])
+        self.assertEqual(os.listdir(top), [self.EVENT])
+        if not self.place:  # exFAT can give out new numbers
+            for name, now in (("", ""), ("Photos", f"{self.EVENT}_Photos"), ("Day 1", f"{self.EVENT}_Video/{self.EVENT}_Video_Day1")):
+                self.assertEqual((top / self.EVENT / now).stat().st_ino, kept[name], now)
+        self.assertTrue((top / self.EVENT / "passport scan.pdf").is_file())  # private: it was not touched
+        self.assertEqual(arrange.undo(top), [])
+        self.assertEqual((self.tree(), self.files()), (before, files))
+
+    def test_the_chosen_folder_gets_its_name_too_if_it_is_the_event(self):
+        for name, new in (("Northstar 2025 Baycity", self.EVENT), ("Northstar footage", self.EVENT), ("MISC", ""), (self.EVENT, "")):
+            self.make(*(f"SSD/{name}/{file}" for file in self.EVENT_FILES))
+            before, files, top = self.tree(), self.files(), self.root / "SSD" / name
+            result, moves, stays = self.sort(top, *self.PLACES)
+            self.assertEqual((result["new_name"], stays), (new, []))
+            count = arrange.apply(top, moves, result["root_mark"], name=new)
+            self.assertEqual(count, len(moves) + bool(new))
+            now = arrange.new_place(top, new)
+            self.assertEqual(os.listdir(self.root / "SSD"), [new or name])
+            inside = now if new or name == self.EVENT else now / self.EVENT
+            self.assertEqual(sorted(os.listdir(inside)), [f"{self.EVENT}_{kind}" for kind in ("Documents", "Photos", "Video")])
+            self.assertEqual(sorted(self.files().values()), sorted(files.values()))
+            self.assertEqual(arrange.undo(now), [])
+            self.assertEqual((self.tree(), self.files()), (before, files))
+            shutil.rmtree(self.root / "SSD")
+
+    def test_a_chosen_folder_keeps_its_name_when_that_is_safer(self):
+        self.make(*(f"SSD/Northstar 2025 Baycity/{file}" for file in self.EVENT_FILES), f"SSD/{self.EVENT}/other.txt")
+        top = self.root / "SSD/Northstar 2025 Baycity"
+        self.assertEqual(self.sort(top, *self.PLACES)[0]["new_name"], "")  # that name is taken
+        shutil.rmtree(self.root / "SSD" / self.EVENT)
+        self.assertEqual(self.sort(top, *self.PLACES)[0]["new_name"], self.EVENT)
+        with mock.patch.object(Path, "home", return_value=self.root / "SSD"):
+            self.assertEqual(self.sort(top, *self.PLACES)[0]["new_name"], "")
+        try:
+            (self.root / "SSD/old name").symlink_to(top)
+        except OSError:
+            return  # no shortcuts on this disk
+        self.assertEqual(self.sort(top, *self.PLACES)[0]["new_name"], "")
+
+    def test_a_name_taken_meanwhile_leaves_the_folder_its_own(self):
+        self.make(*(f"SSD/Northstar 2025 Baycity/{file}" for file in self.EVENT_FILES))
+        before, top = self.tree(), self.root / "SSD/Northstar 2025 Baycity"
+        result, moves, _stays = self.sort(top, *self.PLACES)
+        (self.root / "SSD" / self.EVENT).mkdir()
+        self.assertEqual(arrange.apply(top, moves, result["root_mark"], name=self.EVENT), len(moves))
+        self.assertEqual(arrange.new_place(top, self.EVENT), top)
+        self.assertEqual(arrange.undo(top), [])
+        (self.root / "SSD" / self.EVENT).rmdir()
+        self.assertEqual(self.tree(), before)
+
+    def test_a_folder_a_shortcut_leads_into_is_not_renamed(self):
+        self.make(*(f"Northstar 2025 Baycity/{file}" for file in self.EVENT_FILES))
+        try:
+            (self.root / "old").symlink_to(self.root / "Northstar 2025 Baycity/Day 1")
+        except OSError:
+            self.skipTest("no shortcuts on this disk")
+        _result, moves, stays = self.sort(self.root, *self.PLACES)
+        self.assertNotIn("Northstar 2025 Baycity", [one["from"] for one in moves if one.get("rename")])
+        self.assertIn("Northstar 2025 Baycity/Day 1", [path for path, _why in stays])
+
+    def test_random_layouts_come_back_even_after_a_crash(self):
+        class Crash(BaseException):
+            pass
+        rolls, real = random.Random(7), arrange.rename_new
+        folders = ["", "a", "b", "a/Selects", "b/Selects", "Northstar 2025 Baycity", "Northstar 2025 Baycity/Day 1", "c/Card 1", "d/Card 1",
+                   "Photos", "a/x/y", "docs", "docs/All", f"Northstar 2025 Baycity/{self.EVENT}_Photos", "b/passport scans"]
+        places = [f"{self.EVENT}/Photos", f"{self.EVENT}/Video", f"{self.EVENT}/Video/Day 1", self.EVENT, "Photos", "All", "a", "Papers/All", "Papers"]
+
+        def crashing(after):
+            left = [after]
+
+            def rename(source, target):
+                if not left[0]:
+                    raise Crash
+                left[0] -= 1
+                real(source, target)
+            return mock.patch.object(arrange, "rename_new", rename)
+        renamed = crashed = 0
+        for turn in range(15 if self.place else 120):
+            hold = self.root / f"round {turn}"
+            top = hold / rolls.choice(["Work", "Northstar 2025 Baycity", "Northstar stuff"])
+            self.make(*{f"{top.relative_to(self.root)}/{rolls.choice(folders)}/{rolls.choice(['C1.MP4', 'C1.XML', 'P1.jpg', 'plan.pdf', 'x.wav'])}"
+                        for _ in range(rolls.randint(2, 22))})
             before, files = self.tree(), self.files()
-            result = tidy.prepare(top)
+            few = rolls.sample(places, rolls.randint(1, 4))
+            with mock.patch.object(tidy, "obvious", lambda item, root="": None):
+                result = tidy.prepare(top)
             for item in result["items"]:
-                item["by"], item["folder_to"] = "ergo", rolls.choice(["Northstar_2025_Baycity/Photos", "Northstar_2025_Baycity/Video",
-                                                                      "Photos", "All", "a"])
-            tidy.name_events(result["items"], top.name)
-            tidy.keep_apart(result["items"], top.name)
+                if not item["private"]:
+                    item["by"], item["folder_to"] = "ergo", rolls.choice(few)
+            name = result["new_name"] = tidy.new_name(top, result["items"], result["shortcuts"])
+            tidy.name_events(result["items"], name or top.name)
+            tidy.keep_apart(result["items"], name or top.name, top)
             moves, stays = arrange.plan_moves(top, result)
             self.assertEqual([stay for stay in stays if "same name" in stay[1]], [], turn)
-            if moves:
-                arrange.apply(top, moves, result["root_mark"])
-                self.assertEqual(sorted(self.files().values()), sorted(files.values()))
-                self.assertEqual(arrange.undo(top), [])
-            self.assertEqual((self.tree(), self.files()), (before, files))
+            renamed += sum(bool(one.get("rename")) for one in moves)
+            if moves or name:
+                try:
+                    with crashing(rolls.randint(0, len(moves)) if turn % 2 else 9999), mock.patch.object(arrange, "put_back", lambda *a: []):
+                        arrange.apply(top, moves, result["root_mark"], name=name)
+                except Crash:
+                    crashed += 1
+                self.assertEqual(sorted(self.files().values()), sorted(files.values()), turn)
+                for after in (rolls.randint(0, len(moves)), 9999):  # the way back can be cut off too
+                    try:
+                        with crashing(after):
+                            self.assertEqual(arrange.undo(next(path for path in hold.iterdir() if path.is_dir())), [], turn)
+                        break
+                    except Crash:
+                        crashed += 1
+            self.assertEqual((self.tree(), self.files()), (before, files), turn)
+        self.assertGreater(renamed, 10)
+        self.assertGreater(crashed, 5)
 
     def test_the_disk_itself_refuses_to_replace(self):
         self.make("a.txt", "b.txt")
@@ -277,7 +397,7 @@ class Moving(unittest.TestCase):
         with self.assertRaises(SystemExit):  # nothing new on top of a half-finished round
             again = self.preview("Other: 1-2")
             arrange.apply(self.root, [{"from": "stuff/beta notes.pdf", "to": "q/beta notes.pdf",
-                                       "mark": arrange.mark(self.root / "stuff/beta notes.pdf")}], again["root_mark"])
+                                       "mark": arrange.mark(next(self.root.rglob("beta notes.pdf")))}], again["root_mark"])
         self.assertEqual(arrange.undo(self.root), [])
         self.assertEqual(self.tree(), before)
 
