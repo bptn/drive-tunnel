@@ -833,7 +833,7 @@ class Themes(Base):
     def test_the_selected_row_has_an_edge_and_keeps_its_columns(self):
         d = self.d
         row = d.themed_row(d.Selected(" \033[7m clip.mov \033[0m"), d.theme_colors("daylight", True), 20)
-        self.assertEqual(d.SGR.sub("", row), f"{'\u258c clip.mov ':<20}")
+        self.assertEqual(d.SGR.sub("", row), "\u258c clip.mov ".ljust(20))
         self.assertIn(d.theme_colors("daylight", True)["selected", "blue"] + " clip.mov", row)
 
     def test_keys_and_answers_are_drawn_as_buttons(self):
