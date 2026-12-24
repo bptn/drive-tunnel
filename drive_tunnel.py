@@ -61,6 +61,7 @@ BLOCK = 4 * 1024 * 1024  # size of one disk read
 READ_AHEAD = 4  # blocks buffered per upload, so the disk and the network overlap
 DEFAULT_JOBS = 4  # files uploaded at once by sync
 MAX_JOBS = 16
+FOLDER_JOBS = 8  # folders looked up or created in Drive at once
 MAX_ATTEMPTS = 8
 FOLDER_MIME = "application/vnd.google-apps.folder"
 DAILY_LIMIT = 750 * 10**9  # Google's upload cap per user per 24 hours
@@ -723,7 +724,7 @@ def index_children(auth: Auth, parent_id: str) -> dict:
     return index
 
 
-def create_folder(auth: Auth, parent_id: str, name: str) -> str:
+def create_folder(auth: Auth, parent_id: str, name: str, quiet: bool = False) -> str:
     status, _headers, payload = auth.call(
         f"{API}/files?supportsAllDrives=true",
         method="POST",
@@ -731,7 +732,8 @@ def create_folder(auth: Auth, parent_id: str, name: str) -> str:
     )
     if status not in (200, 201):
         raise SystemExit(explain_google_error(status, payload))
-    say(f"Created folder {name}", "green")
+    if not quiet:
+        say(f"Created folder {name}", "green")
     return json.loads(payload.decode())["id"]
 
 
@@ -1780,29 +1782,51 @@ def put(args) -> None:
             conflict = {"c": "copy", "r": "replace"}.get(answer.strip().lower(), "skip")
 
 
+def make_folders(auth: Auth, wanted: set, parent_id: str) -> tuple:
+    """(Drive id, what is in it) for each folder, made where it is missing.
+
+    Several at once, one level at a time: a folder is there before what goes in it, and none is made twice.
+    """
+    folder_ids = {Path("."): parent_id}
+    listings = {parent_id: index_children(auth, parent_id)}
+    levels: dict = {}
+    for folder in {above for path in wanted for above in (path, *path.parents)} - {Path(".")}:
+        levels.setdefault(len(folder.parts), []).append(folder)
+    total, ready = sum(map(len, levels.values())), 0
+
+    def one(folder: Path) -> tuple:
+        if STOP.is_set():
+            raise KeyboardInterrupt
+        above = folder_ids[folder.parent]
+        found = [item for item in listings[above].get(folder.name, []) if item.get("mimeType") == FOLDER_MIME]
+        if found:
+            return folder, found[0]["id"], index_children(auth, found[0]["id"])
+        return folder, create_folder(auth, above, folder.name, quiet=True), {}
+
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=FOLDER_JOBS)
+    try:
+        for _depth, folders in sorted(levels.items()):
+            for done in concurrent.futures.as_completed([pool.submit(one, folder) for folder in sorted(folders)]):
+                folder, folder_id, inside = done.result()
+                folder_ids[folder], listings[folder_id] = folder_id, inside
+                ready += 1
+                told = f"Getting folders ready in Drive: {ready} of {total}"
+                if SINK:
+                    SINK.message = told
+                elif sys.stderr.isatty():
+                    show_progress(told)
+    finally:
+        pool.shutdown(cancel_futures=True)  # after a problem, the ones not started are left out
+    if total and not SINK:
+        say(f"{plural(total, 'folder')} ready in Drive", "green")
+    return folder_ids, listings
+
+
 def sync_tree(
     auth: Auth, root: Path, files: list, parent_id: str, jobs: int, verify: bool,
     recheck: frozenset = frozenset(), conflict: str = "", approved: frozenset | None = None,
 ) -> dict:
-    # Folders first, one at a time, so two workers never create the same one.
-    folder_ids = {Path("."): parent_id}
-    listings = {parent_id: index_children(auth, parent_id)}
-    for path in files:
-        cursor = Path(".")
-        for part in path.parent.relative_to(root).parts:
-            above = folder_ids[cursor]
-            cursor = cursor / part
-            if cursor in folder_ids:
-                continue
-            if STOP.is_set():
-                raise KeyboardInterrupt
-            found = [item for item in listings[above].get(part, []) if item.get("mimeType") == FOLDER_MIME]
-            if found:
-                folder_ids[cursor] = found[0]["id"]
-                listings[found[0]["id"]] = index_children(auth, found[0]["id"])
-            else:
-                folder_ids[cursor] = create_folder(auth, above, part)
-                listings[folder_ids[cursor]] = {}
+    folder_ids, listings = make_folders(auth, {path.parent.relative_to(root) for path in files}, parent_id)
 
     progress = Progress(sum(path.stat().st_size for path in files))
     counts = {"uploaded": 0, "skipped": 0}

@@ -177,6 +177,56 @@ class DailyLimit(Base):
         root = self.folder("a", "b", "c")
         d.sync_tree(None, root, list(d.iter_local_files(root)), "p", jobs, True)
 
+    def pretend_drive(self, wait=0.01, broken=""):
+        """Folders in a made-up Drive: {id: {name: id}}, and how many were being made at the same moment."""
+        d, lock = self.d, threading.Lock()
+        tree, made, now = {"top": {"old": "id-old"}, "id-old": {}}, [], {"open": 0, "most": 0}
+
+        def index(auth, parent):
+            return {name: [{"id": key, "name": name, "mimeType": d.FOLDER_MIME}] for name, key in tree[parent].items()}
+
+        def create(auth, parent, name, quiet=False):
+            with lock:
+                now["open"] += 1
+                now["most"] = max(now["most"], now["open"])
+            time.sleep(wait)
+            with lock:
+                now["open"] -= 1
+                if name == broken:
+                    raise SystemExit("Google said no")
+                self.assertNotIn(name, tree[parent])  # never the same folder twice
+                key = f"id{len(made)}"
+                tree[parent][name], tree[key] = key, {}
+                made.append(name)
+            return key
+        d.index_children, d.create_folder = index, create
+        return tree, made, now
+
+    def test_drive_folders_are_made_several_at_once_and_only_once(self):
+        tree, made, now = self.pretend_drive()
+        wanted = {Path(f"new{a}/sub{b}") for a in range(5) for b in range(5)} | {Path("old/more"), Path("old"), Path(".")}
+        ids, listings = self.d.make_folders(None, wanted, "top")
+        self.assertEqual(len(made), 5 + 25 + 1)  # "old" was there
+        self.assertGreater(now["most"], 1)
+        self.assertLessEqual(now["most"], self.d.FOLDER_JOBS)
+        for path in wanted - {Path(".")}:
+            place = "top"
+            for part in path.parts:
+                place = tree[place][part]
+            self.assertEqual(ids[path], place)
+            self.assertIn(place, listings)
+
+    def test_a_folder_drive_refuses_stops_the_rest(self):
+        _tree, made, _now = self.pretend_drive(broken="a00")
+        with self.assertRaises(SystemExit):
+            self.d.make_folders(None, {Path(f"a{n:02}/in") for n in range(60)}, "top")
+        self.assertLess(len(made), 40)
+        self.assertNotIn("in", made)
+        self.d.STOP.set()
+        self.addCleanup(self.d.STOP.clear)
+        with self.assertRaises(KeyboardInterrupt):
+            self.d.make_folders(None, {Path("b")}, "top")
+
     def test_a_folder_stops_before_the_limit(self):
         d = self.d
         d.DAILY_LIMIT, d.SINK = 1000, d.Uploads(None)
