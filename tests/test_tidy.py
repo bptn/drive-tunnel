@@ -212,6 +212,51 @@ class Preview(unittest.TestCase):
         places, unsure = tidy.read_answer("One: 1, 2\nTwo: 2\nThree: 4, 99\n? Is this one of: 4", items)
         self.assertEqual((places, unsure), (["One", "To Sort", "To Sort", "Three"], 2))
 
+    def places(self, answer):
+        result = plan(self.root, ask=lambda text: (answer, 1, 1))
+        found = {}
+        for item in result["items"]:
+            for name in item["names"]:
+                source = f"{item['where']}/{name}".strip("/")
+                found[source] = tidy.target(item["folder_to"], item) if item["folder"] else item["folder_to"]
+        return found
+
+    def test_folders_in_an_event_carry_its_name_and_kind(self):
+        self.make("a talk.mov", "b stage.jpg", "c recap.mov", "d run of show.xlsx", "e music.wav", "f menu.pdf",
+                  "Cam A/PRIVATE/M4ROOT/CLIP/C0001.MP4")
+        at = self.places("Northstar_2025_Baycity/Day 1/Interviews: 1\nNorthstar_2025_Baycity/Day 1: 2\n"
+                         "Northstar_2025_Baycity/Recap: 3\nNorthstar_2025_Baycity/Run of Show: 4\nNorthstar_2025_Baycity/Sound: 5\n"
+                         "Harbor_Cafe/Harbor_Cafe_Menus: 6\nNorthstar_2025_Baycity/Raw: 7")
+        top = "Northstar_2025_Baycity"
+        self.assertEqual(at, {
+            "a talk.mov": f"{top}/{top}_Day1/{top}_Video_Day1_Interviews", "b stage.jpg": f"{top}/{top}_Day1",
+            "c recap.mov": f"{top}/{top}_Video_Edited_Recap", "d run of show.xlsx": f"{top}/{top}_RunOfShow",
+            "e music.wav": f"{top}/{top}_Audio", "f menu.pdf": "Harbor_Cafe/Harbor_Cafe_Menus",
+            "Cam A": f"{top}/{top}_Video_RawFootage/Cam A"})
+
+    def test_event_names_stay_the_same_the_second_time(self):
+        top = "Northstar_2025_Baycity"
+        for kinds, below in (({"video"}, ["Day 1", "Panel Discussions"]), ({"video"}, ["Recap"]), ({"card"}, ["Day_2"]),
+                             ({"photo"}, ["Photos", "Day 1"]), ({"file"}, ["Run of Show"]), ({"video", "photo"}, ["Day 3"])):
+            once = tidy.full_name(top, below, kinds)
+            self.assertTrue(once.startswith(top + "_"), once)
+            self.assertEqual(tidy.full_name(top, [once], kinds), once)
+
+    def test_an_ordinary_folder_in_an_event_gets_the_full_name(self):
+        self.make("Northstar 2024 Harbor photos/NS_001.jpg", "Northstar 2024 Harbor photos/NS_002.jpg", "recap.mov")
+        top = "Northstar_2024_Harbor"
+        for answer in (f"{top}: 1, 2", f"{top}/Photos: 2\n{top}: 1"):
+            self.assertEqual(self.places(answer)["Northstar 2024 Harbor photos"], f"{top}/{top}_Photos")
+            tidy.SAVED.unlink(missing_ok=True)
+
+    def test_an_event_folder_with_its_old_name_does_not_block_what_joins_it(self):
+        self.make("Northstar 2024 Harbor/NS_001.jpg", "Northstar 2024 Harbor/NS_002.jpg", "notes.pdf")
+        top = "Northstar_2024_Harbor"
+        at = self.places(f"{top}: 1, 2")
+        self.assertEqual((at["notes.pdf"], at["Northstar 2024 Harbor"]), (top, f"{top}/{top}_Photos"))
+        (self.root / "notes.pdf").unlink()
+        self.assertEqual(self.places(f"{top}: 1"), {"Northstar 2024 Harbor": top})
+
     def test_a_folder_name_cannot_climb_out(self):
         self.assertEqual(tidy.clean_folder("../../etc/./x\x1b[31m"), "etc/x[31m")
         self.assertEqual(tidy.clean_folder("a/b/c/d/e"), "a/b/c")

@@ -64,6 +64,16 @@ class Moving(unittest.TestCase):
         with self.assertRaises(SystemExit):
             arrange.undo(self.root)
 
+    def test_event_folders_get_their_full_name_and_go_back(self):
+        self.make("Northstar 2024 Harbor photos/NS_001.jpg", "Northstar 2024 Harbor photos/NS_002.jpg", "talk.mov")
+        before, top = self.tree(), "Northstar_2024_Harbor"
+        _count, stays = self.go(f"{top}: 1\n{top}/Day 1: 2")
+        self.assertEqual((stays, sorted(self.files())), ([], [f"{top}/{top}_Photos/NS_001.jpg", f"{top}/{top}_Photos/NS_002.jpg",
+                                                              f"{top}/{top}_Video_Day1/talk.mov"]))
+        self.assertEqual(self.preview("x")["unsure"], 2)  # the folder is still one piece the next time
+        self.assertEqual(arrange.undo(self.root), [])
+        self.assertEqual(self.tree(), before)
+
     def test_nothing_is_ever_overwritten(self):
         self.make("one/plan.pdf", "one/x.mov", "two/plan.pdf", "two/y.mov", "All/x.mov")
         files = self.files()
