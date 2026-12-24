@@ -474,9 +474,9 @@ class Replacing(Base):
         os.environ["COLUMNS"] = "100"
         self.addCleanup(os.environ.pop, "COLUMNS", None)
         click = lambda column, row: ("click", f"{column};{row}")
-        # row 1 is the question, then "Y  Yes" is row 3 and "N  No" is row 4
-        self.assertEqual(self.answer(("key", "2"), click(3, 1), click(3, 5), ("key", "n"), ("key", "3")), "failed")
-        self.assertEqual(self.answer(("key", "2"), click(45, 3), click(3, 4), ("key", "3")), "failed")
+        # row 1 is the question, then "Y  Yes       N  No" is row 3
+        self.assertEqual(self.answer(("key", "2"), click(3, 1), click(3, 4), ("key", "n"), ("key", "3")), "failed")
+        self.assertEqual(self.answer(("key", "2"), click(45, 3), click(10, 3), click(15, 3), ("key", "3")), "failed")
         self.assertEqual(self.answer(("key", "2"), click(3, 3)), "waiting")
 
     def test_only_y_confirms(self):
@@ -1479,7 +1479,7 @@ class SeveralComputers(Base):
             browser.stop_sharing()
         for lines in shown:
             self.assertLessEqual(len(lines), 9)
-            self.assertEqual(lines[-2:], ["Y  Yes", "N  No"])
+            self.assertEqual(lines[-1], d.ANSWERS)
 
     def test_the_answers_can_be_clicked_where_they_are_shown(self):
         d, mini = self.d, self.computer("Mini")
@@ -1785,8 +1785,8 @@ class ShortWindows(Base):
                 browser.confirm(list(paths))
             self.assertLess(len(frames[-1]), height)
             self.assertIn("Event Films", frames[-1][0])
-            self.assertIn("Upload these?", frames[-1][-3])
-            self.assertEqual(frames[-1][-2:], ["Y  Yes", "N  No"])
+            self.assertIn("Upload these?", frames[-1][-2])
+            self.assertEqual(frames[-1][-1], "Y  Yes       N  No")
             self.assertTrue(all(d.columns(d.re.sub(r"\033\[[0-9;]*m", "", row)) < 60 for row in frames[-1]))
 
     def test_short_windows_keep_the_file_the_place_and_the_answers(self):
@@ -1803,7 +1803,7 @@ class ShortWindows(Base):
                 browser.yes_no("Rename " + "long\nname " * 60 + "?", ("why",))
             for shown in (frames[-1], next(f for f in reversed(frames) if "Upload these?" in "".join(f))):
                 self.assertLess(len(shown), height)
-                self.assertEqual(shown[-2:], ["Y  Yes", "N  No"])
+                self.assertEqual(shown[-1], d.ANSWERS)
                 self.assertFalse(any("\n" in row for row in shown))
             if height >= 9:
                 self.assertTrue(any("big.bin" in row for row in shown), height)
@@ -1829,10 +1829,10 @@ class ShortWindows(Base):
         keys = type("Keys", (), {"discard_keys": lambda self: None, "next": lambda self: waiting.pop(0)})()
         browser = d.Browser(None, "a", keys, d.Uploads(None))
         browser.stack = [{"id": "f", "name": "Event Films"}]
-        for wait, clicks, expected in ((0, ("2;6",), True), (0, ("2;7",), False), (0, ("30;6", "2;5", "2;7"), False), (9, ("2;6",), False)):
+        for wait, clicks, expected in ((0, ("2;6",), True), (0, ("14;6",), False), (0, ("30;6", "10;6", "2;5", "2;7", "18;6"), False), (9, ("2;6",), False)):
             d.CLICK_WAIT, waiting[:] = wait, [*(("click", click) for click in clicks), ("key", "n")]
             self.assertEqual(browser.confirm([self.big]), expected, clicks)
-            self.assertEqual(frames[-1][5:7], ["Y  Yes", "N  No"])
+            self.assertEqual(frames[-1][5:], [d.ANSWERS])
 
     def test_the_scope_of_an_answer_is_above_the_choices(self):
         d = self.d
@@ -2151,7 +2151,7 @@ class OrganizeScreen(Base):
                 browser.draw([])
             rows = frames[-1].split("\n")
             self.assertLess(len(rows), height + 1, height)
-            both = any("Y  Yes" in row for row in rows) and any(row.startswith("N  No") for row in rows)
+            both = self.d.ANSWERS in rows
             self.assertEqual(both, bool(browser.sorted["shown"]), height)
             self.assertEqual(both, "taller" not in frames[-1], height)
         self.assertTrue(both)
@@ -2208,10 +2208,10 @@ class OrganizeScreen(Base):
         browser.handle("key", "a", [])
         browser.draw([])
         rows = frames[-1].split("\n")
-        no = next(n for n, row in enumerate(rows, 1) if row.startswith("N  No"))
+        no = next(n for n, row in enumerate(rows, 1) if row == self.d.ANSWERS)
         browser.handle("click", f"40;{no}", [])
         self.assertTrue(browser.sorted)
-        browser.handle("click", f"2;{no}", [])
+        browser.handle("click", f"15;{no}", [])
         self.assertEqual((browser.sorted, (root / "Papers").exists()), ({}, False))
 
     def test_a_click_on_yes_sorts(self):
@@ -2271,8 +2271,8 @@ class OrganizeScreen(Base):
         count = len(thrown)
         browser.draw([])
         self.assertEqual(len(thrown), count)  # and only then
-        row, item = next((row, what[1]) for row, what in browser.clicks.items() if what[1][0] == "accept")
-        browser.handle("click", f"{item[1] + 1};{row}", [])  # the empty space beside the words
+        row = next(row for row, what in browser.clicks.items() if what[1][0] == "answer")
+        browser.handle("click", f"7;{row}", [])  # the empty space beside the words
         self.assertTrue((root / "alpha plan.pdf").exists())
         browser.handle("click", f"5;{row}", [])
         self.assertTrue((root / "Papers/alpha plan.pdf").exists())
@@ -2303,8 +2303,7 @@ class OrganizeScreen(Base):
         warning = next(n for n, row in enumerate(rows) if "edit projects" in row)
         asked = next(n for n, row in enumerate(rows) if "Sort it this way?" in row)
         self.assertLess(warning, asked)
-        self.assertIn("Y  Yes", rows[asked + 1])
-        self.assertIn("N  No", rows[asked + 2])
+        self.assertEqual(rows[asked + 1], "Y  Yes       N  No")
 
     def test_files_do_not_move_while_they_are_being_uploaded(self):
         browser, root, _sent, _frames, _config = self.sorting("y", "y", "y")
@@ -2834,7 +2833,7 @@ class OrganizeScreen(Base):
                 return True
 
             def next_action(self):
-                return "click", f"4;{len(frames[-1]) - 1}"  # "Y  Yes" is the last row but one
+                return "click", f"4;{len(frames[-1])}"  # the answers are the last row
 
         browser = self.d.Browser(None, "not signed in", Keys(), self.d.Uploads(None))
         browser.organizing = True

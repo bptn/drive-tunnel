@@ -2973,30 +2973,32 @@ def only_window():
 ACTS_ON_ONE = (" ", "MOVE_UP", "MOVE_DOWN", "u", "d", "r", "x", "\x7f", "\b", "DELETE")  # keys for the selected upload
 
 
+ANSWERS = "Y  Yes       N  No"  # columns 1 to 6 and 14 to 18
 CLICK_WAIT = 0.4  # seconds before a click on a new question counts
 
 
 def question(title: str, told: list, width: int) -> tuple:
-    """(lines, the rows that answer): what is going on first, then the question, then Y and N at the bottom."""
+    """(lines, the rows that answer): what is going on first, then the question, then Y and N on the last row."""
     head = [f"\033[1m{row}\033[0m" for row in wrap(title, width)]
     height = shutil.get_terminal_size().lines
-    if len(head) > max(1, height - 3):
-        head = head[:max(1, height - 4)] + ([paint("\u2026", "gray")] if height > 4 else [])
-    room = height - len(head) - 4  # the answers are always on screen
+    if len(head) > max(1, height - 2):
+        head = head[:max(1, height - 3)] + ([paint("\u2026", "gray")] if height > 3 else [])
+    room = height - len(head) - 3  # the answers are always on screen
     if len(told) > room:
         told = told[:max(0, room - 1)] + ([paint("\u2026", "gray")] if room > 0 else [])
-    lines = [*told, *([""] if told else []), *head, "Y  Yes", "N  No"]
-    return lines, {len(lines) - 1: (6, "y"), len(lines): (5, "n")}
+    lines = [*told, *([""] if told else []), *head, ANSWERS]
+    return lines, len(lines)
 
 
-def clicked(spots: dict, value: str) -> str:
-    """The answer under a click. Blank space beside the words is not one."""
+def clicked(answers: int, value: str) -> str:
+    """The answer under a click, when the answers are on that row. The space around the words is not one."""
     try:
         column, row = (int(part) for part in value.split(";"))
     except ValueError:
         return ""
-    wide, key = spots.get(row, (0, ""))
-    return key if 1 <= column <= wide else ""
+    if row != answers:
+        return ""
+    return "y" if 1 <= column <= 6 else "n" if 14 <= column <= 18 else ""
 
 
 class Browser:
@@ -3683,12 +3685,12 @@ class Browser:
                     "There are edit projects here. If footage they use moves, they may ask you to find it again.", width)]
             below += [f"\033[1m{row}\033[0m" for row in wrap(f"Sort it this way? {plural(moves, 'item')} will move. You can put them back.", width)]
             answers = len(below)
-            below += [paint("Y  Yes", "green"), "N  No", ""]
+            below += [ANSWERS, ""]
         actions = [("U", "upload"), ("Z", "put them back")] if now["done"] else [] if moves else [("U", "upload")]
         below += legend([*actions, ("\u2191\u2193", "scroll"), ("Space", "next page"),
                          ("B", "after" if self.sorted_before else "before"), ("Esc", "back"), ("Q", "quit")], width)
         if answers and height - len(lines) - len(below) < 3:
-            below = below[:answers + 2]  # the answers matter more than the list of keys
+            below = below[:answers + 1]  # the answers matter more than the list of keys
         fits = height - len(lines) - len(below) >= 3
         if answers and not fits:
             below, answers, now["shown"] = wrap("Make this window taller to see the layout first.", width), 0, False
@@ -3697,8 +3699,8 @@ class Browser:
         self.sorted_top = max(0, min(self.sorted_top, len(body) - page))
         seen_rows = body[self.sorted_top:self.sorted_top + page]
         if answers:
-            top = len(lines) + len(seen_rows) + answers
-            self.clicks[top + 1], self.clicks[top + 2] = ("organize", ("accept", 6)), ("organize", ("decline", 5))
+            row = len(lines) + len(seen_rows) + answers + 1
+            self.clicks[row] = ("organize", ("answer", row))
         screen(lines + seen_rows + below)
         if not now.get("shown") and not self.sorted_before and fits:
             # A Y or a click from before the preview was on screen accepts nothing.
@@ -3951,7 +3953,7 @@ class Browser:
     def choose(self, title: str, more: tuple = ()) -> tuple:
         """("y" or "n", the event), or "" when the event answers nothing."""
         width = max(20, min(80, shutil.get_terminal_size().columns) - 1)
-        lines, spots = question(printable(title), [row for text in more for row in (wrap(printable(text), width) or [""])], width)
+        lines, answers = question(printable(title), [row for text in more for row in (wrap(printable(text), width) or [""])], width)
         screen(lines)
         self.keyboard.discard_keys()
         asked = time.monotonic()
@@ -3959,7 +3961,7 @@ class Browser:
         while kind == "click" and time.monotonic() - asked < CLICK_WAIT:  # the second half of a double click
             event = kind, value = self.keyboard.next_action()
         if kind == "click":
-            return clicked(spots, value), event
+            return clicked(answers, value), event
         if kind != "key" or value not in ("y", "Y", "n", "N", "ESC"):
             return "", event
         if value in ("y", "Y"):
@@ -4395,16 +4397,16 @@ class Browser:
         room = max(1, shutil.get_terminal_size().lines - 5)  # the two answers must stay on screen
         if len(lines) > room:
             lines = [*lines[: room - 1], clip(lines[room - 1], width - 1) + "…"]
-        # The answers have rows to themselves: how wide a terminal draws a file name is not
-        # certain, and it must never move "Y  Yes" under a click meant for something else.
+        # The answers have a row to themselves: how wide a terminal draws a file name is not
+        # certain, and it must never move "Yes" under a click meant for something else.
         lines.append("")
         if len(lines) + 1 == came_from:  # "Replace" was clicked on that row: a double click must not land on Yes
             lines.append("")
-        places = {len(lines) + 1: (6, "y"), len(lines) + 2: (5, "n")}
-        lines += ["\033[4mY  Yes\033[24m", "\033[4mN  No\033[24m"]
+        answers = len(lines) + 1
+        lines.append(ANSWERS)
 
         def clicked_key(column: int, at: int) -> str:
-            return clicked(places, f"{column};{at}")
+            return clicked(answers, f"{column};{at}")
 
         while True:
             kind, value, by_click = self.answer(lines, clicked_key)
@@ -4536,12 +4538,12 @@ class Browser:
             fits = window.lines >= 9
             if not fits:
                 lines = wrap("Make this window taller to see what will be sent.", width)
-            shown, spots = question("Upload these?", lines, width)
+            shown, answers = question("Upload these?", lines, width)
             screen(shown)
             self.keyboard.discard_keys()
             asked = time.monotonic()
             kind, value = self.keyboard.next()
-            answer = clicked(spots, value) if kind == "click" and time.monotonic() - asked >= CLICK_WAIT else ""
+            answer = clicked(answers, value) if kind == "click" and time.monotonic() - asked >= CLICK_WAIT else ""
             if kind in ("drop", "piece"):
                 paths += [path for path in dropped_paths(value) if path not in paths]
             elif answer or kind == "click":
@@ -4584,8 +4586,9 @@ class Browser:
             return
         action, item = self.clicks.get(row, ("", None))
         if action == "organize":
-            if item[0] not in ("accept", "decline") or column <= item[1]:  # on the words, not the empty space beside them
-                self.organize_click(item)
+            if item[0] == "answer":
+                item = ({"y": "accept", "n": "decline"}.get(clicked(item[1], value), ""),)
+            self.organize_click(item)
             return
         with self.uploads.lock:
             listed = self.uploads.listed()
