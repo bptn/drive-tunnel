@@ -3,6 +3,7 @@ import SwiftUI
 
 struct MainView: View {
     @EnvironmentObject private var engine: Engine
+    @State private var keyMonitor: Any?
 
     var body: some View {
         let theme = engine.theme
@@ -77,7 +78,13 @@ struct MainView: View {
         .preferredColorScheme(theme.dark ? .dark : .light)
         .frame(minWidth: 980, minHeight: 600)
         .animation(.easeInOut(duration: 0.2), value: theme.id)
-        .onAppear { installSlashShortcut() }
+        .onAppear { installKeyShortcuts() }
+        .onDisappear {
+            if let keyMonitor {
+                NSEvent.removeMonitor(keyMonitor)
+                self.keyMonitor = nil
+            }
+        }
     }
 
     // MARK: - Top Toolbar (46 pt tall, flat chromeFill)
@@ -390,16 +397,91 @@ struct MainView: View {
         }
     }
 
-    private func installSlashShortcut() {
-        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            // "/" opens Search & Commands when no text field is focused and no modal is open.
-            guard event.charactersIgnoringModifiers == "/",
-                  event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+    private func installKeyShortcuts() {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            // Never intercept while a modal, question, or text field is active.
+            guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
                   engine.question == nil, engine.fatal.isEmpty, !engine.showThemes, !engine.showCommands,
-                  !(NSApp.keyWindow?.firstResponder is NSTextView)
+                  !(NSApp.keyWindow?.firstResponder is NSTextView),
+                  !(NSApp.keyWindow?.firstResponder is NSTextField)
             else { return event }
-            engine.showCommands = true
-            return nil
+
+            let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+
+            // "/" opens Search & Commands on every tab.
+            if key == "/" {
+                engine.showCommands = true
+                return nil
+            }
+
+            // Tab-specific bare-key shortcuts (never Y/N — questions only take click or Command-Y).
+            switch engine.tab {
+            case .organize:
+                guard engine.preview == nil, engine.plan == nil else { return event }
+                switch key {
+                case "s":
+                    if engine.target?.folder != false, engine.busy.text.isEmpty, !engine.trail.isEmpty {
+                        engine.act("sort")
+                        return nil
+                    }
+                case "u":
+                    if let path = engine.target?.path ?? engine.trail.last, engine.busy.text.isEmpty {
+                        engine.send(path)
+                        return nil
+                    }
+                case "c":
+                    if engine.busy.text.isEmpty, !engine.trail.isEmpty {
+                        engine.act("compress")
+                        return nil
+                    }
+                case "o":
+                    if let path = engine.picked ?? engine.trail.last {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                        return nil
+                    }
+                default:
+                    break
+                }
+            case .drive:
+                guard engine.signedIn else { return event }
+                if key == "u" {
+                    if let path = engine.sending {
+                        engine.upload([path], to: engine.stack)
+                        return nil
+                    } else if !engine.stack.isEmpty {
+                        engine.chooseFiles(to: engine.stack)
+                        return nil
+                    }
+                } else if key == "n", !engine.stack.isEmpty {
+                    engine.driveNaming = true
+                    return nil
+                } else if event.keyCode == 36,
+                          let id = engine.drivePicked,
+                          let row = engine.driveRows.first(where: { $0.id == id && $0.folder }) {
+                    engine.openDrive(engine.stack + [Place(id: row.id, name: row.name)])
+                    return nil
+                }
+            case .uploads:
+                guard engine.signedIn else { return event }
+                let selected = engine.state.uploads.first { $0.id == engine.pickedUpload }
+                if event.keyCode == 49, let item = selected, item.computer.isEmpty,
+                   ["uploading", "waiting", "paused"].contains(item.status) {
+                    engine.say("toggle", ["id": item.id])
+                    return nil
+                } else if key == "o" {
+                    engine.chooseFiles(to: engine.state.destination)
+                    return nil
+                } else if key == "x", let item = selected, item.computer.isEmpty {
+                    engine.say("remove", ["id": item.id])
+                    return nil
+                } else if event.keyCode == 36, let item = selected, item.computer.isEmpty,
+                          item.ask || item.status == "failed" {
+                    engine.say("fix", ["id": item.id])
+                    return nil
+                }
+            }
+            return event
         }
     }
 }
