@@ -141,8 +141,10 @@ def _collector(
     error: str,
     track: str,
     gradientStops: Tuple[str, str, str],
+    rowHoverStops: Tuple[str, str],
+    glowColor: str,
 ) -> ThemeTokens:
-    # Flattened opaque hex values from the spec tables; glowColor skipped in TUI.
+    # glowColor is for a window with real transparency. A terminal leaves it out.
     return ThemeTokens(
         id=id,
         name=name,
@@ -172,8 +174,8 @@ def _collector(
         accentLine=accentLine,
         bgStops=bgStops,
         chromeStops=chromeStops,
-        rowHoverStops=(surfaceHover, surfaceHover),
-        glowColor=None,
+        rowHoverStops=rowHoverStops,
+        glowColor=glowColor,
         neonOutline=True,
     )
 
@@ -185,7 +187,7 @@ CORE_THEMES = {
         mode="dark",
         bg="#0D1017",
         surface="#151A25",
-        surfaceHover="#102536",
+        surfaceHover="#1D2536",
         chipBg="#242D40",
         border="#2B3548",
         hairline="#232C3D",
@@ -291,6 +293,8 @@ CORE_THEMES = {
 
 COLLECTOR_THEMES = {
     "mecha-dark": _collector(
+        rowHoverStops=("rgba(37, 99, 235, 0.24)", "rgba(239, 35, 60, 0.10)"),
+        glowColor="rgba(37, 99, 235, 0.22)",
         id="mecha-dark",
         name="Mecha Wing Dark",
         mode="dark",
@@ -319,6 +323,8 @@ COLLECTOR_THEMES = {
         gradientStops=("#2563EB", "#CBD5E1", "#EF233C"),
     ),
     "mecha-light": _collector(
+        rowHoverStops=("rgba(37, 99, 235, 0.12)", "rgba(220, 38, 38, 0.06)"),
+        glowColor="rgba(37, 99, 235, 0.10)",
         id="mecha-light",
         name="Mecha Wing Light",
         mode="light",
@@ -347,6 +353,8 @@ COLLECTOR_THEMES = {
         gradientStops=("#1D4ED8", "#64748B", "#DC2626"),
     ),
     "pharaoh-dark": _collector(
+        rowHoverStops=("rgba(147, 51, 234, 0.28)", "rgba(245, 196, 67, 0.12)"),
+        glowColor="rgba(168, 85, 247, 0.26)",
         id="pharaoh-dark",
         name="Arcane Pharaoh Dark",
         mode="dark",
@@ -375,6 +383,8 @@ COLLECTOR_THEMES = {
         gradientStops=("#7C3AED", "#EC4899", "#F5C443"),
     ),
     "pharaoh-light": _collector(
+        rowHoverStops=("rgba(124, 58, 237, 0.12)", "rgba(217, 119, 6, 0.07)"),
+        glowColor="rgba(124, 58, 237, 0.10)",
         id="pharaoh-light",
         name="Arcane Pharaoh Light",
         mode="light",
@@ -403,6 +413,8 @@ COLLECTOR_THEMES = {
         gradientStops=("#6D28D9", "#DB2777", "#D97706"),
     ),
     "jade-dark": _collector(
+        rowHoverStops=("rgba(16, 185, 129, 0.25)", "rgba(250, 204, 21, 0.12)"),
+        glowColor="rgba(16, 185, 129, 0.24)",
         id="jade-dark",
         name="Eternal Jade Dark",
         mode="dark",
@@ -431,6 +443,8 @@ COLLECTOR_THEMES = {
         gradientStops=("#059669", "#34D399", "#FACC15"),
     ),
     "jade-light": _collector(
+        rowHoverStops=("rgba(5, 150, 105, 0.12)", "rgba(217, 119, 6, 0.07)"),
+        glowColor="rgba(5, 150, 105, 0.10)",
         id="jade-light",
         name="Eternal Jade Light",
         mode="light",
@@ -459,6 +473,8 @@ COLLECTOR_THEMES = {
         gradientStops=("#047857", "#10B981", "#D97706"),
     ),
     "solar-dark": _collector(
+        rowHoverStops=("rgba(255, 107, 0, 0.26)", "rgba(255, 224, 71, 0.12)"),
+        glowColor="rgba(255, 107, 0, 0.24)",
         id="solar-dark",
         name="Solar Gi Dark",
         mode="dark",
@@ -487,6 +503,8 @@ COLLECTOR_THEMES = {
         gradientStops=("#FF5500", "#FF9E00", "#FFE047"),
     ),
     "solar-light": _collector(
+        rowHoverStops=("rgba(234, 88, 12, 0.12)", "rgba(2, 132, 199, 0.06)"),
+        glowColor="rgba(234, 88, 12, 0.10)",
         id="solar-light",
         name="Solar Gi Light",
         mode="light",
@@ -515,6 +533,8 @@ COLLECTOR_THEMES = {
         gradientStops=("#EA580C", "#F59E0B", "#0284C7"),
     ),
     "pearl-dark": _collector(
+        rowHoverStops=("rgba(168, 85, 247, 0.26)", "rgba(241, 239, 250, 0.10)"),
+        glowColor="rgba(192, 132, 252, 0.22)",
         id="pearl-dark",
         name="Imperial Pearl Dark",
         mode="dark",
@@ -543,6 +563,8 @@ COLLECTOR_THEMES = {
         gradientStops=("#E9D5FF", "#A855F7", "#F43F8E"),
     ),
     "pearl-light": _collector(
+        rowHoverStops=("rgba(126, 34, 206, 0.11)", "rgba(219, 39, 119, 0.06)"),
+        glowColor="rgba(147, 51, 234, 0.10)",
         id="pearl-light",
         name="Imperial Pearl Light",
         mode="light",
@@ -571,6 +593,8 @@ COLLECTOR_THEMES = {
         gradientStops=("#94A3B8", "#7E22CE", "#DB2777"),
     ),
     "chaos-dark": _collector(
+        rowHoverStops=("rgba(255, 79, 163, 0.28)", "rgba(250, 204, 21, 0.12)"),
+        glowColor="rgba(255, 79, 163, 0.26)",
         id="chaos-dark",
         name="Chaos Pink Dark",
         mode="dark",
@@ -599,6 +623,8 @@ COLLECTOR_THEMES = {
         gradientStops=("#FF2E93", "#FF7AC3", "#FACC15"),
     ),
     "chaos-light": _collector(
+        rowHoverStops=("rgba(219, 39, 119, 0.12)", "rgba(217, 119, 6, 0.06)"),
+        glowColor="rgba(219, 39, 119, 0.10)",
         id="chaos-light",
         name="Chaos Pink Light",
         mode="light",
@@ -764,31 +790,6 @@ def token_hex(theme: ThemeTokens, role: str) -> str:
     return getattr(theme, role)
 
 
-def luminance(rgb: Tuple[int, int, int]) -> float:
-    linear = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in (part / 255 for part in rgb)]
-    return sum(value * weight for value, weight in zip(linear, (0.2126, 0.7152, 0.0722)))
-
-
-def contrast(first: Tuple[int, int, int], second: Tuple[int, int, int]) -> float:
-    light, dark = sorted((luminance(first), luminance(second)), reverse=True)
-    return (light + 0.05) / (dark + 0.05)
-
-
-@functools.lru_cache(maxsize=512)
-def readable(fg_hex: str, bg_hex: str, text_hex: str, truecolor: bool) -> Tuple[int, int, int]:
-    """The token's color, or the nearest shade toward the text color that reads at 4.5:1 as the terminal shows it."""
-    fg, bg, text = hex_to_rgb(fg_hex), hex_to_rgb(bg_hex), hex_to_rgb(text_hex)
-
-    def shown(rgb: Tuple[int, int, int]) -> Tuple[int, int, int]:
-        return rgb if truecolor else XTERM_256[rgb_to_xterm256(rgb) - 16]
-
-    for step in range(21):
-        shade = tuple(round(a + (b - a) * step / 20) for a, b in zip(fg, text))
-        if contrast(shown(shade), shown(bg)) >= 4.5:
-            return shade
-    return text
-
-
 def style(
     text: str,
     fg_role: str,
@@ -801,9 +802,7 @@ def style(
 ) -> str:
     if not text or not fg_role or no_color():
         return text
-    ground = token_hex(theme, bg_role)
-    ink = readable(token_hex(theme, fg_role), ground, theme.textPrimary, truecolor)
-    return f"{sgr_rgb(ink, hex_to_rgb(ground), truecolor, bold=bold, underline=underline)}{text}\033[0m"
+    return f"{sgr(token_hex(theme, fg_role), token_hex(theme, bg_role), truecolor, bold=bold, underline=underline)}{text}\033[0m"
 
 
 def badge(
@@ -832,9 +831,7 @@ def theme_button(theme: ThemeTokens, truecolor: bool, *, active: bool = False) -
         return "[Theme]"
     if active:
         return style("[Theme]", "primary", "primaryBg", theme, truecolor, bold=True)
-    outline = sgr(theme.border, theme.chipBg, truecolor)
-    label = sgr(theme.textPrimary, theme.chipBg, truecolor)
-    return f"{outline}[{label}Theme{outline}]\033[0m"
+    return style("[Theme]", "textPrimary", "chipBg", theme, truecolor)
 
 
 def answers_line(theme: ThemeTokens, truecolor: bool) -> str:
@@ -877,40 +874,29 @@ def progress_bar(fraction: float, width: int, theme: ThemeTokens, truecolor: boo
     return "".join(pieces)
 
 
-def row_style(
-    line: str,
-    theme: ThemeTokens,
-    truecolor: bool,
-    width: int,
-    *,
-    kind: str = "canvas",
-    side: int = 0,
-    is_answers: bool = False,
-) -> str:
-    """Paint one full terminal row to its right edge using exact ThemeTokens."""
-    if kind == "rule":
-        rule_fg = theme.accentLine[0] if theme.pack == "collector" else theme.hairline
-        return "\033[0m" + sgr(rule_fg, theme.surface, truecolor) + "\u2500" * width
+def accent_rule(theme: ThemeTokens, truecolor: bool, width: int, footer: bool = False) -> str:
+    """The line under the header, or over the keys, in the theme's three accent colors."""
+    mark, kind, flat = ("\u2594", "footer", hex_to_rgb(theme.surface)) if footer else ("\u2582", "chrome", hex_to_rgb(theme.surface))
+    cells = []
+    for at in range(width):
+        across = at / max(width - 1, 1)
+        ground = blended(theme, kind, across, 0.0) if truecolor else flat
+        cells.append(sgr_rgb(interpolate_stops(theme.accentLine, across), ground, truecolor) + mark)
+    return "\033[0m" + "".join(cells) + "\033[0m"
 
-    if kind == "selected":
-        row_bg = theme.surfaceHover
-    elif kind == "attention":
-        row_bg = theme.attentionBg
-    elif kind == "chrome":
-        row_bg = theme.surface
-    else:
-        row_bg = theme.bg
 
-    row_fg = theme.textPrimary
-    base_sgr = sgr(row_fg, row_bg, truecolor)
+def row_ground(theme: ThemeTokens, kind: str) -> str:
+    return {"selected": theme.surfaceHover, "attention": theme.attentionBg,
+            "chrome": theme.surface, "footer": theme.surface}.get(kind, theme.bg)
 
-    if is_answers:
-        line = answers_line(theme, truecolor)
 
+def row_style(line: str, theme: ThemeTokens, truecolor: bool, kind: str = "canvas", side: int = 0) -> tuple:
+    """(the row's own color, its left edge, the row with that color put back after every reset)."""
+    ground = row_ground(theme, kind)
+    base_sgr = sgr(theme.textPrimary, ground, truecolor)
     left_edge = " " * side
     if kind == "selected" and theme.neonOutline:
-        bar_fg = theme.primary if theme.pack == "core" else theme.accentLine[0]
-        bar_sgr = sgr(bar_fg, row_bg, truecolor)
+        bar_sgr = sgr(theme.primary if theme.pack == "core" else theme.accentLine[0], ground, truecolor)
         if side >= 1:
             left_edge = bar_sgr + "\u258c" + base_sgr + (" " * (side - 1))
         elif line.startswith(" "):
@@ -918,12 +904,65 @@ def row_style(
 
     def rewrite(match: re.Match) -> str:
         params = match.group(1)
-        if params in ("", "0"):
-            return "\033[0m" + base_sgr
-        return "\033[" + params + "m"
+        return "\033[0m" + base_sgr if params in ("", "0") else "\033[" + params + "m"
 
-    rendered = SGR.sub(rewrite, line)
-    return base_sgr, left_edge, rendered
+    return base_sgr, left_edge, SGR.sub(rewrite, line)
+
+
+@functools.lru_cache(maxsize=64)
+def flat_tint(rgba: str, bg_hex: str) -> Tuple[int, int, int]:
+    """A see-through color laid over the background, since a terminal cannot blend."""
+    red, green, blue, share = (float(part) for part in re.findall(r"[0-9.]+", rgba))
+    return tuple(round(under + (over - under) * share) for over, under in zip((red, green, blue), hex_to_rgb(bg_hex)))
+
+
+def two_stops(first: Tuple[int, int, int], last: Tuple[int, int, int], share: float) -> Tuple[int, int, int]:
+    return tuple(round(a + (b - a) * share) for a, b in zip(first, last))
+
+
+def blended(theme: ThemeTokens, kind: str, across: float, down: float) -> Optional[Tuple[int, int, int]]:
+    """The collector gradient behind one cell, from 0 to 1 across and down the window. None where the row is flat."""
+    if kind == "canvas":
+        at = (across + down) / 2  # corner to corner, with the middle color at 55%
+        first, middle, last = (hex_to_rgb(stop) for stop in theme.bgStops)
+        return two_stops(first, middle, at / 0.55) if at <= 0.55 else two_stops(middle, last, (at - 0.55) / 0.45)
+    if kind in ("chrome", "footer"):
+        first, last = (hex_to_rgb(stop) for stop in theme.chromeStops)
+        return two_stops(first, last, across) if kind == "chrome" else two_stops(last, first, across)
+    if kind == "selected":
+        return two_stops(*(flat_tint(stop, theme.bg) for stop in theme.rowHoverStops), across)
+    return None
+
+
+def with_gradient(row: str, theme: ThemeTokens, truecolor: bool, width: int, kind: str, down: float, cell_width) -> str:
+    """The painted row with its flat background turned into the theme's gradient. Badges and key caps keep their own."""
+    if theme.pack != "collector" or not truecolor or kind == "attention":
+        return row  # 256 colors would show it as stripes
+    flat = "48;" + color_code(row_ground(theme, kind), True)
+    out, column, on_ground, drawn, joined = [], 0, False, None, False
+    for part in re.split(r"(\033\[[0-9;]*[A-Za-z])", row):
+        if part.startswith("\033["):
+            out.append(part)
+            if part.endswith("m"):
+                codes = part[2:-1]
+                if flat in codes:
+                    on_ground, drawn = True, None
+                elif "48;" in codes or codes in ("", "0"):
+                    on_ground = False
+            continue
+        for char in part:
+            wide = 1 if " " <= char <= "~" else cell_width(char)
+            # Never inside a character that is made of several, such as an emoji with a skin tone.
+            whole = wide and not joined and char not in "\u200d\ufe0f" and not "\U0001f3fb" <= char <= "\U0001f3ff"
+            if on_ground and whole:
+                color = blended(theme, kind, min(1.0, column / max(width - 1, 1)), down)
+                if color != drawn:
+                    out.append("\033[48;" + color_code_rgb(color, True) + "m")
+                    drawn = color
+            joined = char == "\u200d"
+            out.append(char)
+            column += wide
+    return "".join(out)
 
 
 def strip_sgr(text: str) -> str:

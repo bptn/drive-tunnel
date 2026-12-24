@@ -26,7 +26,7 @@ Ease of use:
 - A full-screen view: browse with the arrow keys, press `U`, drag a file or folder in, press `Y`.
 - The current location stays visible in the folder picker.
 - **Drive Tunnel.command** opens the view with a double-click on a Mac.
-- Version 2.1.0 renders full-screen themes with semantic 24-bit truecolor tokens (`themes.py`), live macOS Auto appearance switching, and a 3-stop gradient upload progress bar. Click **[Theme]** or use `/themes` to choose one.
+- Version 2.2.0 renders full-screen themes with semantic 24-bit truecolor tokens (`themes.py`), live macOS Auto appearance switching, and a 3-stop gradient upload progress bar. Click **[Theme]** or use `/themes` to choose one.
 
 ## How it can be used by the rest of the organization
 

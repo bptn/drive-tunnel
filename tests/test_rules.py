@@ -724,11 +724,12 @@ class Themes(Base):
             self.assertEqual([theme for theme, _lines in frames], ["midnight", "midnight", "daylight"])
             plain = [d.SGR.sub("", row) for row in frames[-1][1]]
             self.assertTrue(plain[3].startswith("Choose a theme"))
-            self.assertEqual([row.split()[0] for row in plain[5:10]], list("12345"))
+            self.assertEqual([row.lstrip("\u203a ").split()[0] for row in plain[5:10]], list("12345"))
+            self.assertTrue(plain[7].startswith("\u203a 3"))
             self.assertIn("Active", plain[5])
             self.assertIn("Crisp light mode", plain[7])
             self.assertTrue(all(len(row) < 80 for row in plain))
-            self.assertTrue(any("It stays saved on this Mac." in row for row in plain))
+            self.assertTrue("stay saved on this Mac." in " ".join(plain))
             self.assertIn("3 of 17", plain[3])
             self.assertFalse(d.CONFIG_PATH.exists())
             self.assertEqual(browser.shown_theme(), "midnight")
@@ -867,9 +868,8 @@ class Themes(Base):
             self.assertIn(d.themes.sgr(cyber_light.textPrimary, cyber_light.chipBg, True, bold=True) + " S ", keys)
             self.assertIn(d.themes.sgr(cyber_light.textPrimary, cyber_light.chipBg, True, bold=True) + " Esc ", keys)
             self.assertEqual(d.SGR.sub("", keys).rstrip(), "\033[K S sort   Esc back")
-            def drawn(role, ground):  # the theme's color, darkened only as far as it takes to read it
-                ink = d.themes.readable(getattr(cyber_light, role), getattr(cyber_light, ground), cyber_light.textPrimary, True)
-                return d.themes.sgr_rgb(ink, d.themes.hex_to_rgb(getattr(cyber_light, ground)), True, bold=True)
+            def drawn(role, ground):
+                return d.themes.sgr(getattr(cyber_light, role), getattr(cyber_light, ground), True, bold=True)
 
             answers = d.themed_row(d.ANSWERS, cyber_light, True, 60)
             self.assertEqual(d.SGR.sub("", answers).rstrip(), "\033[K" + d.ANSWERS)  # a click counts by column
@@ -906,9 +906,29 @@ class Themes(Base):
         self.assertEqual((len(rows), {len(row) for row in rows}), (36, {120}))
         self.assertEqual(rows[0].strip(), "")
         self.assertRegex(rows[1], r"^  DRIVE TUNNEL    ORGANIZE    GOOGLE DRIVE    UPLOADS \(0\) +\[Theme\]  a@x.test   $")
-        self.assertEqual(rows[2], "\u2500" * 120)
-        self.assertEqual((rows[-3], rows[-1].strip()), ("\u2500" * 120, ""))
+        self.assertEqual(rows[2], "\u2582" * 120)
+        self.assertEqual((rows[-3], rows[-1].strip()), ("\u2594" * 120, ""))
         self.assertRegex(rows[-2], r"^   Enter open   / search   Q quit")
+
+    def test_drives_are_colored_lined_up_and_still_clicked_below_the_line(self):
+        d = self.d
+        browser, plain = self.roomy()
+        drives = [{**d.MY_DRIVE, "mimeType": d.FOLDER_MIME},
+                  *({"id": n, "name": n, "mimeType": d.FOLDER_MIME} for n in ("Films", "A longer drive name"))]
+        browser.draw(drives)
+        rows = plain()
+        self.assertEqual(len({row.index("Personal") if "Personal" in row else row.index("Team ")
+                              for row in rows if "Personal" in row or "Team " in row and "usually" not in row}), 1)
+        self.assertEqual(sum(row.strip() == "\u2500" * 115 for row in rows), 1)
+        for at, name in enumerate(("My Drive", "Films", "A longer drive name")):
+            self.click_on(browser, plain, f"\u25b8 {name}")
+            self.assertEqual(browser.index, at)
+            browser.last_click = ()
+        for width, height in ((80, 24), (40, 12), (26, 8)):  # nothing wraps or falls off in a small window
+            d.shutil.get_terminal_size.return_value = os.terminal_size((width, height))
+            browser.draw(drives)
+            self.assertEqual({d.columns(row) for row in plain()}, {width})
+            self.assertEqual(len(plain()), height)
 
     def test_clicks_land_on_the_words_inside_the_margins(self):
         browser, plain = self.roomy()
@@ -3845,7 +3865,7 @@ class OrganizeScreen(Base):
         browser.draw([])
         browser.measuring.join()
         browser.draw([])
-        rows = {self.d.SGR.sub("", line).strip(): line for line in frames[-1].splitlines()}
+        rows = {self.d.SGR.sub("", line).rstrip(): line for line in frames[-1].splitlines()}
         self.assertTrue(any("Northstar" in row and "3.0 KB" in row for row in rows))
         self.assertTrue(any("loose clip.mov" in row and "2.0 KB" in row for row in rows))
         self.assertTrue(any("$100 footage/" in row and "0 B" in row for row in rows))
