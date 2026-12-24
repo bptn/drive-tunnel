@@ -3931,19 +3931,16 @@ class Browser:
         root = self.highlighted_folder()
         if not root:
             return
-        found = [(root, *organize.find_undo(root))]
-        if self.trail and root != self.trail[-1].resolve():  # one folder in a list: its own name was changed from above
-            above, (path, record) = root.parent, organize.find_undo(root.parent)
-            if record and any(place and (place == root or root in place.parents)
-                              for action in record["actions"] for place in organize.spots(above, action)):
-                found.append((above, path, record))
-        renames = [(path.stat().st_mtime, disk) for disk, path, _record in found if path]
+        disk, path, first = organize.last_round(root)
         moved = arrange.find(root)[1]
-        if not renames or moved and moved["when"] >= max(renames)[0]:
+        if not disk or moved and moved["when"] >= path.stat().st_mtime:
             self.sorted_undo(root)
             return
+        if first:
+            self.note = f"Put back the newer name first: highlight {printable(first['actions'][-1]['new'])} and press Z."
+            return
         trail = list(self.trail)
-        self.disk, self.only = max(renames)[1], ()
+        self.disk, self.only = disk, ()
         self.organize_undo()
         self.disk, self.plan, self.only, self.sizes = None, None, (), {}  # back to the list, not to a new plan
         self.trail = trail

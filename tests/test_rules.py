@@ -2569,6 +2569,54 @@ class OrganizeScreen(Base):
         self.assertIn("nothing to put back", browser.note)
         self.assertEqual(sorted(path.name for path in disk.iterdir()), after)
 
+    def renamed_twice(self):
+        """Two events renamed one after the other, and a browser on their list."""
+        self.rules()
+        disk = self.event()
+        (disk / "Northstar 2025 Baycity footage").mkdir()
+        browser = self.browser()
+        browser.keyboard, browser.trail = mock.Mock(), [disk]
+        browser.yes_no = lambda *_a, **_k: True
+        for old in ("Northstar 2024 Baycity footage", "Northstar 2025 Baycity footage"):
+            browser.use_disk(disk, only=disk / old)
+            browser.organize_apply(confirmed=True)
+            browser.back()
+
+        def z(name, inside=disk):
+            browser.trail = [inside]
+            browser.listed = ()
+            browser.draw([])
+            browser.cursor = next(n for n, row in enumerate(browser.listing()) if row[0].startswith(name))
+            browser.note = ""
+            browser.handle("key", "z", [])
+
+        return disk, browser, z
+
+    def test_z_says_which_newer_name_comes_first(self):
+        disk, browser, z = self.renamed_twice()
+        after = sorted(path.name for path in disk.iterdir())
+        z("Northstar_2024")
+        self.assertIn("newer name first: highlight Northstar_2025", browser.note)
+        self.assertEqual(sorted(path.name for path in disk.iterdir()), after)
+        z("Northstar_2025")
+        z("Northstar_2024")
+        self.assertEqual(sorted(path.name for path in disk.iterdir() if not path.is_symlink()),
+                         ["Northstar 2024 Baycity footage", "Northstar 2025 Baycity footage"])
+
+    def test_z_works_deep_inside_a_renamed_folder_and_not_on_a_stand_in(self):
+        disk, browser, z = self.renamed_twice()
+        new = next(path for path in disk.iterdir() if path.name.startswith("Northstar_2025"))
+        (new / "one" / "two").mkdir(parents=True)
+        with mock.patch.object(browser, "organize_undo") as undo:
+            z("two", new / "one")
+            self.assertTrue(undo.called)
+        new.rename(disk / "elsewhere")
+        new.mkdir()  # the same name, another folder
+        with mock.patch.object(browser, "organize_undo") as undo:
+            z("Northstar_2025")
+            self.assertFalse(undo.called)
+        self.assertIn("nothing to put back", browser.note)
+
     def test_a_line_break_in_a_drive_name_moves_no_row(self):
         browser, _root, _added, frames = self.sending()
         browser.organizing, browser.stack = False, [{"id": "t", "name": "Te\nam"}]
