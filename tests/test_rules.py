@@ -1469,6 +1469,22 @@ class SeveralComputers(Base):
             browser.ask_to_share()
             self.assertEqual((d.sharing(), browser.keyboard.pending), (None, [event]))
 
+    def test_sharing_is_turned_on_only_when_all_of_it_can_be_read(self):
+        d, mini, shown = self.d, self.computer("Mini"), []
+        d.screen = shown.append
+        browser = d.Browser(self.drive, "a@x.test", mock.Mock(), mini)
+        for answer in (("key", "y"), ("click", "2;%d")):
+            for height, expected in ((10, False), (24, True)):
+                d.set_sharing(False)
+                with mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((40, height))):
+                    browser.keyboard.next_action.side_effect = lambda: (
+                        (answer[0], answer[1].replace("%d", str(len(shown[-1])))) if len(shown) % 2 else ("key", "n"))
+                    shown.clear()
+                    browser.ask_to_share()
+                self.assertEqual(d.sharing(), expected, (answer, height))
+                self.assertEqual(any("this Mac's name" in " ".join(rows) for rows in shown), expected)
+                self.assertEqual(any("larger" in " ".join(rows) for rows in shown), not expected)
+
     def test_the_answers_are_visible_in_a_short_window(self):
         d, mini, shown = self.d, self.computer("Mini"), []
         d.screen = shown.append
@@ -1798,14 +1814,16 @@ class ShortWindows(Base):
         for height in range(6, 30):
             keys.next.side_effect = [("key", "y"), ("key", "n")]
             with mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((40, height))):
-                self.assertEqual(browser.confirm([self.big]), height >= 9, height)
+                whole = len(d.wrap(d.printable(browser.location()), 33)) <= height - 8
+                self.assertEqual(browser.confirm([self.big]), whole, height)
                 keys.next_action.return_value = ("key", "n")
                 browser.yes_no("Rename " + "long\nname " * 60 + "?", ("why",))
             for shown in (frames[-1], next(f for f in reversed(frames) if "Upload these?" in "".join(f))):
                 self.assertLess(len(shown), height)
                 self.assertEqual(shown[-1], d.ANSWERS)
                 self.assertFalse(any("\n" in row for row in shown))
-            if height >= 9:
+            self.assertEqual(any("larger" in row or "taller" in row for row in shown), not whole)
+            if whole:
                 self.assertTrue(any("big.bin" in row for row in shown), height)
                 self.assertTrue(plain(shown[0]).startswith("To: "))
 
@@ -1820,6 +1838,8 @@ class ShortWindows(Base):
             with mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((26, height))):
                 d.Browser(None, "a", keys, uploads).ask(uploads.items[0])
             self.assertLess(len(frames[-1]), height)
+            said = " ".join(frames[-1])
+            self.assertTrue("also applies to 1 more with the same problem" in said or "For all 2 like this:" in said, height)
             self.assertEqual([row[:3] for row in frames[-1][-3:]], ["1  ", "2  ", "3  "])
 
     def test_the_upload_question_can_be_clicked_but_not_by_a_double_click(self):
@@ -2102,6 +2122,15 @@ class OrganizeScreen(Base):
             self.assertTrue(browser.ready)
             self.assertIsNone(browser.sending)
             shutil.rmtree(root.parent)
+
+    def test_a_file_dropped_on_the_question_is_uploaded_too(self):
+        browser, root, added, frames = self.sending()
+        events = [("drop", str(self.big)), ("key", "y")]
+        browser.keyboard.next = lambda: events.pop(0)
+        browser.handle("key", "u", [])
+        browser.handle("key", "u", [])
+        self.assertIn("big.bin", frames[-1])
+        self.assertEqual(added[0][0], [root.resolve(), self.big])
 
     def test_choosing_a_place_can_be_cancelled(self):
         for keys in (("\t",), ("LEFT", "LEFT", "LEFT"), ("ESC", "ESC", "ESC"), ("u",)):

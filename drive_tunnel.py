@@ -3533,7 +3533,7 @@ class Browser:
                     "and nothing that is inside your files. Names that look private stay on this Mac, but some may be "
                     "missed, so you can check the list each time.", "",
                     "Amazon says it doesn't keep the names or train on them.", "",
-                    "Only turn this on if your company allows it.")):
+                    "Only turn this on if your company allows it."), whole=True):
                 self.note = "Sorting with AI is off. Nothing was sent."
                 return False
             set_ergo(True)
@@ -3570,7 +3570,7 @@ class Browser:
             answer, event = self.choose(f"Send {plural(lines, 'name')} to Amazon's Ergo?", (
                 "Only names go, not your files. Similar names are sent as one.",
                 *([f"{plural(private, 'name')} that look private stay on this Mac."] if private else []),
-                "Press L to read the list first."))
+                "Press L to read the list first."), whole=True)
             if answer:
                 return answer == "y"
             if event[1] in ("l", "L"):
@@ -3745,9 +3745,9 @@ class Browser:
         path = self.sending
         if not path.exists():
             self.stop_sending(f"{path.name} isn't there any more. Nothing was uploaded.")
-        elif self.confirm([path]):
+        elif self.confirm(paths := [path]):  # files dropped on the question join the list
             self.sending = None
-            self.enqueue([path])
+            self.enqueue(paths)
             self.ready = True
         else:
             self.stop_sending()
@@ -3917,7 +3917,7 @@ class Browser:
             "own Google Drive.", "",
             "The file has your file and folder names, sizes, upload results, daily total and this Mac's name. "
             "Drive Tunnel won't share it with anyone.", "",
-            "You'll need to turn this on for each Mac. To change it later, press S on the UPLOADS tab."))
+            "You'll need to turn this on for each Mac. To change it later, press S on the UPLOADS tab."), True)
         answer = ""
         while not answer:
             answer, event = self.choose(*question)
@@ -3947,13 +3947,19 @@ class Browser:
             except (SystemExit, OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError):
                 self.note = Toned('Off for this Mac, but the file couldn\'t be deleted. Look for "Drive Tunnel uploads" in your Google Drive.', "red")
 
-    def yes_no(self, title: str, more: tuple = ()) -> bool:
-        return self.choose(title, more)[0] == "y"
+    def yes_no(self, title: str, more: tuple = (), whole: bool = False) -> bool:
+        return self.choose(title, more, whole)[0] == "y"
 
-    def choose(self, title: str, more: tuple = ()) -> tuple:
-        """("y" or "n", the event), or "" when the event answers nothing."""
+    def choose(self, title: str, more: tuple = (), whole: bool = False) -> tuple:
+        """("y" or "n", the event), or "" when the event answers nothing.
+
+        With whole, a yes counts only when all of the text is on screen: it says what will be sent."""
         width = max(20, min(80, shutil.get_terminal_size().columns) - 1)
-        lines, answers = question(printable(title), [row for text in more for row in (wrap(printable(text), width) or [""])], width)
+        told = [row for text in more for row in (wrap(printable(text), width) or [""])]
+        lines, answers = question(printable(title), told, width)
+        fits = not whole or all(row in lines for row in told)
+        if not fits:
+            lines, answers = question(printable(title), wrap("Make this window larger to read about this first.", width), width)
         screen(lines)
         self.keyboard.discard_keys()
         asked = time.monotonic()
@@ -3961,11 +3967,12 @@ class Browser:
         while kind == "click" and time.monotonic() - asked < CLICK_WAIT:  # the second half of a double click
             event = kind, value = self.keyboard.next_action()
         if kind == "click":
-            return clicked(answers, value), event
+            answer = clicked(answers, value)
+            return answer if fits or answer == "n" else "", event
         if kind != "key" or value not in ("y", "Y", "n", "N", "ESC"):
             return "", event
         if value in ("y", "Y"):
-            return ("y" if self.keyboard.idle(0.1) else ""), event
+            return ("y" if fits and self.keyboard.idle(0.1) else ""), event
         return "n", event
 
     def organize_apply(self) -> None:
@@ -4351,6 +4358,8 @@ class Browser:
         extra = wrap("Click an option or press its number.", width)
         if len(scope) + len(head) + len(extra) + 2 > room:
             extra = []
+        if len(scope) + len(head) > room:
+            scope = [clip(f"For all {len(others) + 1} like this:", width)]
         lines = [*scope, *([""] if extra else []), *head, *extra][-room:]
         lines = told[:room - len(lines)] + lines
         rows, replace_row = {}, 0
@@ -4516,8 +4525,7 @@ class Browser:
             sizes = [tree_size(path) for path in paths]
             into = wrap(printable(self.location()), width - 6)
             most = max(1, window.lines - 8)  # the place, one file and the question always fit
-            if len(into) > most:
-                into = [*into[:most - 1], clip("\u2026" + into[-1], width - 4)]
+            fits = window.lines >= 9 and len(into) <= most
             lines = [f"To: \033[1;36m{into[0]}\033[0m"]
             lines += [f"    \033[1;36m{part}\033[0m" for part in into[1:]]
             told = []
@@ -4535,7 +4543,6 @@ class Browser:
                 lines.append(paint(f"  and {len(paths) - room} more", "gray"))
             if told and len(lines) + 1 + len(told) <= window.lines - 5:
                 lines += ["", *told]
-            fits = window.lines >= 9
             if not fits:
                 lines = wrap("Make this window taller to see what will be sent.", width)
             shown, answers = question("Upload these?", lines, width)
