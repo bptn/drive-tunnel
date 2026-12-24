@@ -28,6 +28,8 @@ If something on the Mac already used that name, the installer leaves it alone, a
 
 When a newer version is out, the top of the window says so. Quit Drive Tunnel, download the new installer and run it. If Drive Tunnel is still open, the installer asks you to quit it and never closes it for you. After an update, open it from Applications. Your sign-in, settings and uploads list are kept.
 
+Click **[Theme]** beside your email to change the full-screen colors. Choose Auto to match macOS when Drive Tunnel opens. Your choice stays saved on this Mac when you change accounts.
+
 ## Remove
 
 Click your email at the top of the window (or type `/account`) and sign out. Then drag Drive Tunnel from Applications to the Trash. To remove the Terminal command too, run this. It removes the command only if it is Drive Tunnel's own:

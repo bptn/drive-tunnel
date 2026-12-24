@@ -68,6 +68,8 @@ python3 drive_tunnel.py whoami
 
 Later, to change account, click your email at the top of the window or type `/account`, or run `auth` without `--client`.
 
+Use **[Theme]** beside the email, or `/themes` on any tab, to change the full-screen theme on this Mac.
+
 `whoami` must print the work account. If it prints a personal Gmail address, run `logout` and sign in again with the work account.
 
 Use an account whose only Drive job is this shared drive, if you have one. The token can do what that user can do in Drive. A dedicated uploader account limits the damage if the computer is lost.

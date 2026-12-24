@@ -38,6 +38,10 @@ class Base(unittest.TestCase):
         key = mock.patch.object(d.tidy, "read_key", side_effect=d.tidy.KeyTrouble("No key in a test."))  # never this Mac's keychain
         key.start()
         self.addCleanup(key.stop)
+        self.detect_theme = d.auto_theme
+        appearance = mock.patch.object(d, "auto_theme", return_value="midnight")
+        appearance.start()
+        self.addCleanup(appearance.stop)
         d.post_form = lambda *args: None  # nothing is ever sent to Google
         for kind in ("HTTPConnection", "HTTPSConnection"):  # the tests never leave this computer
             offline = mock.patch.object(d.http.client, kind, side_effect=OSError("offline"))
@@ -641,6 +645,228 @@ class Colors(Base):
         self.assertTrue(spaced.startswith("My  Clip.mov  \033[34m42%"), repr(spaced))
 
 
+class Themes(Base):
+    def browser(self):
+        keys = mock.Mock(pending=[])
+        keys.idle.return_value = True
+        keys.next_action.return_value = ("key", "ESC")
+        return self.d.Browser(None, "a@x.test", keys, self.d.Uploads(None))
+
+    def test_auto_reads_appearance_on_a_mac_and_falls_back(self):
+        d = self.d
+        with mock.patch.object(d.subprocess, "run") as defaults:
+            with mock.patch.object(d.sys, "platform", "linux"):
+                self.assertEqual(self.detect_theme(), "midnight")
+            defaults.assert_not_called()
+            with mock.patch.object(d.sys, "platform", "darwin"):
+                for status, output, error, theme in [
+                    (0, "Dark\n", "", "midnight"),
+                    (0, "Light\n", "", "daylight"),
+                    (1, "", "The domain/default pair of (AppleInterfaceStyle) does not exist", "daylight"),
+                    (1, "", "Permission denied", "midnight"),
+                    (0, "Broken\n", "", "midnight"),
+                ]:
+                    defaults.return_value = d.subprocess.CompletedProcess([], status, output, error)
+                    self.assertEqual(self.detect_theme(), theme)
+                defaults.assert_called_with(["defaults", "read", "-g", "AppleInterfaceStyle"],
+                                            capture_output=True, text=True, timeout=0.5)
+                for error in (FileNotFoundError(), d.subprocess.TimeoutExpired([], 0.5)):
+                    defaults.side_effect = error
+                    self.assertEqual(self.detect_theme(), "midnight")
+
+    def test_theme_is_local_and_survives_account_changes_and_reopening(self):
+        d = self.d
+        d.auto_theme.return_value = "daylight"
+        d.save_json(d.CONFIG_PATH, {"keep": "value", "account": "a@x.test", "destination": {"folder_id": ""}})
+        browser = self.browser()
+        self.assertEqual((browser.theme, browser.shown_theme()), ("auto", "daylight"))
+        browser.run_command("/themes cyber-dark")
+        self.assertEqual(d.load_config(), {"keep": "value", "account": "a@x.test",
+                                           "destination": {"folder_id": ""}, "theme": "cyber-dark"})
+        shared = browser.uploads.shared
+        with mock.patch.object(shared, "ask", return_value={"id": "list"}) as send, \
+                mock.patch.object(d, "computer_name", return_value="Mac"), mock.patch.object(d, "computer_id", return_value="mac"):
+            shared.write(leaving=False)
+        self.assertEqual(set(send.call_args.args[2]), {"name", "updated", "cleared", "items", "sent"})
+        d.keep_sign_in({"refresh_token": "mock"}, "b@x.test")
+        d.sign_out()
+        self.assertEqual(d.load_config(), {"keep": "value", "theme": "cyber-dark"})
+        fresh = self.browser()
+        self.assertEqual(fresh.shown_theme(), "cyber-dark")
+        fresh.run_command("/themes auto")
+        self.assertEqual(self.browser().shown_theme(), "daylight")
+        self.assertEqual(d.load_config()["theme"], "auto")
+
+    def test_damaged_or_unknown_theme_values_use_auto(self):
+        d = self.d
+        d.auto_theme.return_value = "daylight"
+        for value in ("night", "", {}, ["daylight"], 1, True, None):
+            d.save_json(d.CONFIG_PATH, {"theme": value})
+            browser = self.browser()
+            self.assertEqual((browser.theme, browser.shown_theme()), ("auto", "daylight"))
+
+    def test_preview_esc_enter_and_number(self):
+        d, browser, frames = self.d, self.browser(), []
+        d.screen = lambda lines: frames.append((browser.shown_theme(), lines))
+        with mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((80, 24))):
+            browser.keyboard.next_action.side_effect = [("key", "DOWN"), ("key", "DOWN"), ("key", "ESC")]
+            browser.theme_menu()
+            self.assertEqual([theme for theme, _lines in frames], ["midnight", "midnight", "daylight"])
+            plain = [d.SGR.sub("", row) for row in frames[-1][1]]
+            self.assertEqual(plain[2], "Choose a theme")
+            self.assertEqual([row.split()[0] for row in plain[3:8]], list("12345"))
+            self.assertIn("Active", plain[3])
+            self.assertIn("Crisp light mode", plain[5])
+            self.assertEqual(" ".join(plain[8:]), "Click an option or press 1-5. Changes apply immediately and stay saved on this Mac.")
+            self.assertFalse(d.CONFIG_PATH.exists())
+            self.assertEqual(browser.shown_theme(), "midnight")
+            browser.keyboard.next_action.side_effect = [("key", "5")]
+            browser.theme_menu()
+            browser.keyboard.next_action.side_effect = [("key", "UP"), ("key", "\r")]
+            browser.theme_menu()
+        self.assertEqual((browser.shown_theme(), d.load_config()["theme"]), ("cyber-dark", "cyber-dark"))
+
+    def test_header_and_picker_clicks_fit_at_80_and_in_smaller_windows(self):
+        d, browser, frames = self.d, self.browser(), []
+        d.screen = frames.append
+        browser.update = "2.0.1"
+        for width, height in ((80, 24), (45, 8), (26, 5)):
+            with self.subTest(width=width), mock.patch.object(
+                    d.shutil, "get_terminal_size", return_value=os.terminal_size((width, height))):
+                browser.run_command("/themes auto")
+                header, tabs = [d.SGR.sub("", row) for row in browser.header_lines()]
+                button = header.index("[Theme]") + 1
+                self.assertEqual(browser.theme_span, (button, button + 6))
+                self.assertLess(d.columns(header), width)
+                self.assertLess(d.columns(tabs), width)
+                self.assertGreater(browser.account_span[0], button + 6)
+                browser.keyboard.next_action.side_effect = [
+                    ("key", "DOWN"), ("key", "DOWN"), ("click", f"2;{4 + min(2, height - 4)}"),
+                ]
+                self.assertTrue(browser.handle("click", f"{button};1", []))
+                self.assertEqual(browser.theme, "daylight")
+                with mock.patch.object(browser, "account_menu") as account:
+                    browser.handle("click", f"{browser.account_span[0]};1", [])
+                    account.assert_called_once()
+
+    def test_header_click_leaves_the_question_waiting(self):
+        d, browser, frames = self.d, self.browser(), []
+        d.screen = frames.append
+        d.CLICK_WAIT = 60  # even an immediate header click opens the picker
+        browser.header_lines()
+        browser.keyboard.next_action.side_effect = [
+            ("click", f"{browser.theme_span[0]};1"), ("key", "5"), ("key", "n"),
+        ]
+        self.assertFalse(browser.yes_no("Upload these?"))
+        self.assertEqual(browser.theme, "cyber-light")
+        self.assertEqual(frames[0], frames[-1])
+        self.assertIn("Choose a theme", frames[1][2])
+        self.assertEqual(frames[-1][-1], d.ANSWERS)
+
+    def test_bar_commands_work_on_each_tab_and_help_lists_them(self):
+        d, browser = self.d, self.browser()
+        for tab in ("organize", "folders", "queue"):
+            browser.show_tab(tab)
+            for key in "/themes   daylight":
+                self.assertTrue(browser.handle("key", key, []))
+                self.assertFalse(browser.search)
+            browser.handle("key", "\n", [])
+            self.assertEqual((browser.theme, browser.bar), ("daylight", ""))
+        with mock.patch.object(browser, "theme_menu") as picker:
+            for command in ("/themes", "/th"):
+                for key in command + "\n":
+                    browser.handle("key", key, [])
+            self.assertEqual(picker.call_count, 2)
+        for key in "/themes unknown\n":
+            browser.handle("key", key, [])
+        self.assertTrue(all(name in browser.note for name in d.THEME_NAMES))
+        self.assertEqual(browser.theme, "daylight")
+        with mock.patch.object(d, "screen") as screen:
+            browser.run_command("/help")
+        self.assertIn("/themes", " ".join(screen.call_args.args[0]))
+        self.assertIn("|".join(d.THEME_NAMES), " ".join(screen.call_args.args[0]))
+
+    def test_save_failure_leaves_previous_theme_and_says_what_happened(self):
+        d, browser, frames = self.d, self.browser(), []
+        d.screen = frames.append
+        with mock.patch.object(d, "save_json", side_effect=OSError("full disk")):
+            browser.keyboard.next_action.side_effect = [("key", "DOWN"), ("key", "3"), ("key", "ESC")]
+            browser.theme_menu()
+        self.assertIn("Couldn't save the theme on this Mac.", "\n".join(frames[-1]))
+        self.assertEqual((browser.theme, browser.shown_theme()), ("auto", "midnight"))
+        self.assertFalse(d.CONFIG_PATH.exists())
+
+    def test_screen_restores_the_background_after_resets_and_repaints(self):
+        d, browser = self.d, self.browser()
+        d.LOCAL.browser = browser
+        rows = [d.Chrome("title\033[0m account"), "word\033[0m next", "", d.Selected("\033[7mselected\033[0m")]
+        with mock.patch.dict(os.environ, {"COLORTERM": "24bit"}), mock.patch.object(d, "eprint") as output:
+            os.environ.pop("NO_COLOR", None)
+            with mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((80, 24))):
+                d.screen(rows)
+                d.screen(rows)
+                output.assert_called_once()
+                frame = output.call_args.args[0]
+                colors = d.theme_colors("midnight", True)
+                for base, text in (("chrome", " account"), ("canvas", " next"), ("selected", "")):
+                    self.assertIn("\033[0m" + colors[base, "text"] + text, frame)
+                self.assertIn("\n\033[0m" + colors["canvas", "text"] * 2 + "\033[K\n", frame)
+                self.assertTrue(frame.endswith("\033[5;1H\033[0m" + colors["canvas", "text"] + "\033[J"))
+                self.assertIn("\033[38;2;238;242;247;48;2;13;16;23m", frame)
+                browser.apply_theme("daylight")
+                d.screen(rows)
+                self.assertEqual(output.call_count, 2)
+                os.environ["COLORTERM"] = "other"
+                d.screen(rows)
+                self.assertIn("\033[38;5;234;48;5;231m", output.call_args.args[0])
+                os.environ["NO_COLOR"] = "1"
+                d.screen([d.paint("Team", "blue"), rows[-1]])
+                frame = output.call_args.args[0]
+                self.assertNotIn("[38;", frame)
+                self.assertNotIn("\033[34m", frame)
+                self.assertIn("\033[7mselected", frame)
+
+    def test_rendered_text_contrasts_on_each_background(self):
+        d = self.d
+        for theme in d.THEME_NAMES[1:]:
+            for truecolor in (True, False):
+                for (base, role), code in d.theme_colors(theme, truecolor).items():
+                    with self.subTest(theme=theme, truecolor=truecolor, base=base, role=role):
+                        parts = list(map(int, code[2:-1].split(";")))
+                        if truecolor:
+                            first, second = parts[2:5], parts[7:10]
+                        else:
+                            first, second = (d.XTERM_COLORS[parts[n] - 16] for n in (2, 5))
+                        self.assertGreaterEqual(d.contrast(d.luminance(first), d.luminance(second)), 4.5)
+
+    def test_view_resets_before_normal_output_on_quit_interrupt_and_error(self):
+        d = self.d
+        for failure in (None, KeyboardInterrupt, RuntimeError):
+            def run(browser):
+                d.screen(["Inside"])
+                if failure:
+                    raise failure
+
+            with mock.patch.dict(os.environ, {"COLORTERM": "truecolor"}), mock.patch.object(d, "eprint") as output, \
+                    mock.patch.object(d, "set_up", return_value=(None, "not signed in", "Skipped")), \
+                    mock.patch.object(d, "keep_awake"), mock.patch.object(d.Browser, "run", run), \
+                    mock.patch("sys.stdin") as stdin, mock.patch("termios.tcgetattr"), \
+                    mock.patch("termios.tcsetattr"), mock.patch("tty.setcbreak"):
+                os.environ.pop("NO_COLOR", None)
+                os.environ.pop("DRIVE_TUNNEL_APP", None)
+                stdin.isatty.return_value, stdin.fileno.return_value = True, 0
+                if failure:
+                    with self.assertRaises(failure):
+                        d.command_start(None)
+                else:
+                    d.command_start(None)
+                self.assertIn("\033[38;2;", output.call_args_list[1].args[0])
+                self.assertTrue(output.call_args.args[0].startswith("\033[0m"))
+                self.assertIn("\033[?1049l", output.call_args.args[0])
+                self.assertIsNone(d.LOCAL.browser)
+                self.assertEqual(d.tone("done", "green", mock.Mock()), "\033[32mdone\033[39m")
+
+
 class LongNames(Base):
     def test_the_name_is_shortened_before_the_message(self):
         os.environ["NO_COLOR"] = "1"
@@ -1241,7 +1467,8 @@ class Updates(Base):
                 browser.draw([])
             self.assertLess(len(frames[-1]), width)
             self.assertTrue(frames[-1].endswith("someone@x.test"))
-            self.assertEqual("is out" in frames[-1], width >= 52, width)
+            self.assertIn("[Theme] someone@x.test", frames[-1])
+            self.assertEqual("is out" in frames[-1], width >= 60, width)
         self.assertIn("Version 1.10.0 is out: github.com/bptn", frames[-1])
         self.assertTrue(any(frame.count("is out") and "github" not in frame for frame in frames))
         with mock.patch.object(self.d.sealed, "bundle", lambda: "locked"), \
@@ -1825,9 +2052,9 @@ class Tabs(Base):
         d = self.d
         d.load_config = lambda: {}
         browser = d.Browser(None, "a", None, d.Uploads(None))
-        self.assertIn("\033[1;7m GOOGLE DRIVE ", browser.tab_bar())
+        self.assertIn("\033[1;7;34m GOOGLE DRIVE ", browser.tab_bar())
         browser.ready = True
-        self.assertIn("\033[1;7m UPLOADS (0) ", browser.tab_bar())
+        self.assertIn("\033[1;7;34m UPLOADS (0) ", browser.tab_bar())
 
 
 class Mouse(Base):
@@ -3103,7 +3330,7 @@ class OrganizeScreen(Base):
         browser = self.browser()
         browser.keyboard = mock.Mock()
         with mock.patch.object(self.d.shutil, "get_terminal_size", return_value=os.terminal_size((100, 30))):
-            for key, there in (("/", 7), ("p", 1)):
+            for key, there in (("/", len(self.d.COMMANDS)), ("p", 1)):
                 browser.handle("key", key, [])
                 browser.draw([])
                 self.assertEqual(sum("  /" in row for row in frames[-1]), there)
