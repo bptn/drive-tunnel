@@ -299,6 +299,20 @@ class Preview(unittest.TestCase):
         self.assertEqual(self.places(f"{top}: 1, 2"), {"Cam A": f"{top}_Video_RawFootage_Cam_A",
                                                        "Interviews": f"{top}_Audio_Interviews"})
 
+    def test_photo_cards_are_raw_photos_whatever_the_answer_says(self):
+        self.make("Card 1/DCIM/100CANON/_A1.CR3", "Card 1/DCIM/100CANON/._C1.MP4", "Card 2/DCIM/100CANON/_A1.CR3", "Card 2/notes.pdf",
+                  "Card 3/DCIM/100CANON/_A1.CR3", "Card 3/DCIM/101CANON/C1.MP4", "Card 4/PRIVATE/M4ROOT/P1.JPG")
+        self.make(*(f"Card 5/DCIM/100CANON/P{n}.JPG" for n in range(5200)), "Card 5/DCIM/999CANON/C1.MP4")
+        items = {"/".join([item["where"], *item["names"][:1]]).strip("/"): item for item in tidy.look(self.root)["items"]}
+        self.assertEqual({name: item["only_photos"] for name, item in items.items() if item["why"]},
+                         {"Card 1": True, "Card 2/DCIM": True, "Card 3": False, "Card 4": True, "Card 5": False})
+        top = "Northstar_2025_Baycity"
+        for below, name in (([], "Card_1"), (["Photos"], "Card_1"), (["Day 1"], "Day1_Card_1"), (["Raw Photos"], "Card_1")):
+            self.assertEqual(tidy.full_name(top, [*below, "Card 1"], {"photo card"}), f"{top}_Photos_Raw_{name}")
+        self.assertEqual(tidy.full_name(top, ["Video", "Raw Footage", "Card 1"], {"photo card"}), f"{top}_Photos_Raw_Card_1")
+        for below in (["Raw Photos"], ["Photos", "Raw"], [f"{top}_Photos_Raw"]):
+            self.assertEqual(tidy.full_name(top, below, {"photo", "photo card"}), f"{top}_Photos_Raw")
+
     def test_a_private_file_in_something_like_a_card_is_noticed(self):
         self.make("Records/101_HR/payroll.pdf")
         self.assertTrue(tidy.look(self.root)["items"][0]["holds_private"])
@@ -316,7 +330,7 @@ class Preview(unittest.TestCase):
         top, year = "Northstar_2025_Baycity", "Projects_2025"
         at = self.places(f"{top}: 1, 3, 4, 6\n{top}/Edit: 5\n{year}/{top}/Interviews: 2")
         self.assertEqual(at, {
-            "agenda.pdf": top, "Cam A": f"{top}/{top}_Video_RawFootage_Cam_A", "DCIM": f"{top}/{top}_Video_RawFootage/DCIM",
+            "agenda.pdf": top, "Cam A": f"{top}/{top}_Video_RawFootage_Cam_A", "DCIM": f"{top}/{top}_Video_RawFootage_DCIM",
             top: top, "Edit": f"{top}/Edit", "talk.mov": f"{year}/{top}/{top}_Video_Interviews"})
 
     def test_an_ordinary_folder_in_an_event_gets_the_full_name(self):

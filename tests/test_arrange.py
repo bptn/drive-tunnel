@@ -207,6 +207,80 @@ class Moving(unittest.TestCase):
             self.assertEqual((self.tree(), self.files()), (before, files))
             shutil.rmtree(self.root / "SSD")
 
+    def test_a_card_with_only_photos_is_not_called_video(self):
+        top = self.root / "SSD/Northstar 2025 Baycity"
+        for clip, name, empty in ((None, "Photos_Raw", True), ("C1.MP4", "Video_RawFootage", True), (None, "Photos_Raw_Card", False)):
+            card = "SSD/Northstar 2025 Baycity/Northstar 2025 Raw Photos/DCIM"
+            self.make(f"{card}/100CAM/_A1.CR3", f"{card}/100CAM/_A2.CR3", f"{card}/MSC/M1.CTG", *([f"{card}/100CAM/{clip}"] if clip else []),
+                      "SSD/Northstar 2025 Baycity/RAW & JPEG/_B1.RAF", "SSD/Northstar 2025 Baycity/RAW & JPEG/_B1.JPG")
+            if empty:  # beside DCIM, so DCIM is the card. Without it, the folder around DCIM is
+                (top / "Northstar 2025 Raw Photos/MISC").mkdir()
+            before = self.tree()
+            result, moves, stays = self.sort(top, ("", f"{self.EVENT}_Raw_Photos"))
+            self.assertEqual(stays, [])
+            arrange.apply(top, moves, result["root_mark"], name=self.EVENT, inside=result["inside"])
+            now = self.root / "SSD" / self.EVENT
+            place = next(now.rglob("100CAM")).parent
+            self.assertTrue(place.name.startswith(f"{self.EVENT}_{name}") and place.name.endswith("_DCIM"), place.name)
+            self.assertEqual(list(now.rglob("DCIM")), [])
+            if not clip and empty:
+                self.assertEqual(place.parent, now / f"{self.EVENT}_Photos_Raw")
+            self.assertEqual(arrange.undo(now), [])
+            self.assertEqual(self.tree(), before)
+            shutil.rmtree(self.root / "SSD")
+
+    def test_every_dcim_says_which_card_it_was(self):
+        self.make("Card 1/DCIM/100CAM/C1.MP4", "Card 2/DCIM/100CAM/C1.MP4", "Card 3/PRIVATE/M4ROOT/CLIP/C1.MP4",
+                  "Card 4/DCIM/100CAM/C1.MP4", "Card 4/notes.txt", "Card 5/DCIM/100CAM/C1.MP4", "Card 5/notes.txt")
+        before, files = self.tree(), self.files()
+        result, moves, stays = self.sort(self.root, ("notes", f"{self.EVENT}/Documents"), ("", f"{self.EVENT}/Raw Footage"))
+        self.assertEqual(stays, [])
+        arrange.apply(self.root, moves, result["root_mark"])
+        raw = f"{self.EVENT}_Video_RawFootage_Card"
+        self.assertEqual(sorted(path.parent.name for path in self.root.rglob("100CAM")),
+                         [f"{raw}_1_DCIM", f"{raw}_2_DCIM", f"{raw}_4_DCIM", f"{raw}_5_DCIM"])
+        self.assertEqual(next(self.root.rglob("PRIVATE")).parent.name, f"{raw}_3")  # editing programs need that name
+        self.assertEqual(sorted(self.files().values()), sorted(files.values()))
+        self.assertEqual(arrange.undo(self.root), [])
+        self.assertEqual((self.tree(), self.files()), (before, files))
+
+    def test_dcim_in_a_website_keeps_its_name(self):
+        self.make("site/index.html", "site/DCIM/logo.jpg", "site/css/a.css")
+        result = tidy.prepare(self.root)
+        for item in result["items"]:
+            item.update(by="ergo", folder_to=self.EVENT, lands=f"{self.EVENT}/{self.EVENT}_Site")
+        moves, _stays = arrange.plan_moves(self.root, result)
+        self.assertEqual([one["to"] for one in moves], [f"{self.EVENT}/{self.EVENT}_Site"])
+
+    def test_a_card_that_changes_while_another_moves_stops_it(self):
+        self.make(*(f"Card {n}/{part}/100CAM/C1.MP4" for n in (1, 2) for part in ("DCIM", "PRIVATE")))
+        before = self.tree()
+        result, moves, _stays = self.sort(self.root, ("", f"{self.EVENT}/Raw Footage"))
+        late = self.root / "Card 2/PRIVATE/late.xml"
+        with self.assertRaisesRegex(SystemExit, "changed since the preview"):
+            arrange.apply(self.root, moves, result["root_mark"], lambda done, _all: late.write_text("late") if done == 1 else None)
+        late.unlink()
+        self.assertEqual(self.tree(), before)
+
+    def test_an_event_of_only_photo_cards_is_not_one_card(self):
+        self.make("a/DCIM/100CAM/P1.CR3", "a/notes.txt", "b/DCIM/100CAM/P1.CR3", "b/notes.txt")
+        result, moves, _stays = self.sort(self.root, ("notes", "Papers"), ("", self.EVENT))
+        arrange.apply(self.root, moves, result["root_mark"])
+        self.assertEqual(self.seen(self.root / self.EVENT), [f"{self.EVENT}_Photos_Raw_A_DCIM", f"{self.EVENT}_Photos_Raw_B_DCIM"])
+        self.assertNotIn(self.EVENT, [item["names"][0] for item in tidy.prepare(self.root)["rest"]])
+        self.assertEqual(tidy.prepare(self.root / self.EVENT)["rest"], [])
+
+    def test_every_new_dcim_name_is_shown_and_the_next_sort_leaves_it_alone(self):
+        self.make(*(f"Card {n}/DCIM/{part}" for n in range(1, 9) for part in ("100CAM/C1.MP4", "MSC/M1.CTG")))
+        result, moves, stays = self.sort(self.root, ("", f"{self.EVENT}/Raw Footage"))
+        shown = "\n".join(tidy.sections(result, stays, moves)["after"])
+        for n in range(1, 9):
+            self.assertIn(f"DCIM in it becomes {self.EVENT}_Video_RawFootage_Card_{n}_DCIM", shown)
+        arrange.apply(self.root, moves, result["root_mark"])
+        self.assertEqual(tidy.prepare(self.root)["rest"], [])
+        with self.assertRaises(tidy.Trouble):
+            tidy.prepare(next(self.root.rglob("*_Card_1_DCIM")))
+
     def test_a_chosen_folder_keeps_its_name_when_that_is_safer(self):
         self.make(*(f"SSD/Northstar 2025 Baycity/{file}" for file in self.EVENT_FILES), f"SSD/{self.EVENT}/other.txt")
         top = self.root / "SSD/Northstar 2025 Baycity"
@@ -350,7 +424,7 @@ class Moving(unittest.TestCase):
             pass
         rolls, real = random.Random(7), arrange.rename_new
         folders = ["", "a", "b", "a/Selects", "b/Selects", "Northstar 2025 Baycity", "Northstar 2025 Baycity/Day 1", "c/Card 1", "d/Card 1",
-                   "Photos", "a/x/y", "docs", "docs/All", f"Northstar 2025 Baycity/{self.EVENT}_Photos", "b/passport scans"]
+                   "Photos", "e/DCIM/100CAM", "a/DCIM/100CAM", "Northstar 2025 Baycity/Card 2/DCIM/100CAM", "a/x/y", "docs", "docs/All", f"Northstar 2025 Baycity/{self.EVENT}_Photos", "b/passport scans"]
         places = [f"{self.EVENT}/Photos", f"{self.EVENT}/Video", f"{self.EVENT}/Video/Day 1", self.EVENT, "Photos", "All", "a", "Papers/All", "Papers"]
 
         def crashing(after):

@@ -135,10 +135,27 @@ def plan_moves(root: Path, result: dict) -> tuple:
         elif not clear_way(root, parent):
             why = "a file is where the new folder would be"
         else:
-            moves.append({"from": source, "to": target, "mark": known, **({"held": item["held"]} if known[0] else {})})
+            moves.append({"from": source, "to": target, "mark": known, **({"held": item["held"]} if known[0] else {}),
+                          **({"card": True} if item["why"] == "camera card" else {})})
             continue
         stays.append((source, why))
-    return rename_originals(root, moves, result), stays
+    return name_dcim(root, rename_originals(root, moves, result)), stays
+
+
+def name_dcim(root: Path, moves: list) -> list:
+    """A card folder that gets an event's name passes it on to the DCIM right inside it."""
+    whole, extra = [], []
+    for one in moves:
+        at, name = one.get("at", one["from"]), one["to"].rpartition("/")[2]
+        inner = root / at / "DCIM"
+        if one.get("card") and tidy.event_year(name) and inner.is_dir() and not inner.is_symlink() \
+                and not os.path.lexists(root / at / f"{name}_DCIM"):
+            whole.append({**one, "at": at, "rename": True})  # so it goes before what is in it
+            extra.append({"from": f"{one['to']}/DCIM", "to": f"{one['to']}/{name}_DCIM", "at": f"{at}/DCIM",
+                          "mark": mark(inner), "held": held(inner)})
+    cards = {one["to"] for one in whole}
+    first = [one for one in moves if one.get("rename")]
+    return first + whole + extra + [one for one in moves if not one.get("rename") and one["to"] not in cards]
 
 
 def before(renames: list, path: str) -> str | None:
@@ -369,8 +386,8 @@ def apply(root: Path, moves: list, root_mark: list, tell=lambda done, total: Non
                         raise SystemExit(f"{os.path.dirname(folder)} is not a normal folder any more.")
                     (root / folder).mkdir(exist_ok=True)
                     waiting_for.discard(folder)
-            # A folder that gets a new name was checked above. Folders renamed before it may have left it since.
-            move(root, one["from"], one["to"], one["mark"], "" if one.get("rename") else one.get("held", ""))
+            # A folder that gets a new name was checked above. Folders renamed before it may have left it since, but not a card.
+            move(root, one["from"], one["to"], one["mark"], "" if one.get("rename") and not one.get("card") else one.get("held", ""))
             tell(number, len(moves))
         lost = [one["to"] for one in moves if not same(root / one["to"], one["mark"])]
         if lost:
