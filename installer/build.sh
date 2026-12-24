@@ -1,5 +1,6 @@
 #!/bin/bash
 # Makes dist/Drive-Tunnel-<version>.pkg on a Mac with an Apple chip. See docs/install.md.
+# With --sealed, the Google connection and the Ergo key on this Mac go inside, locked. An unlock code opens them.
 set -euo pipefail
 umask 022  # everyone on the Mac can open the app, whoever built it
 cd "$(dirname "$0")/.."
@@ -14,6 +15,8 @@ VERSION=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' drive_tunnel.py)
 CONTACT="" PRIVATE=""
 [ ! -f installer/contact.txt ] || CONTACT=$(head -1 installer/contact.txt)
 [ -z "$CONTACT" ] || PRIVATE="-private"
+SEALED=""
+case "${1:-}" in "") ;; --sealed) SEALED=1 PRIVATE="-private" ;; *) echo "The only choice is --sealed"; exit 1 ;; esac
 [ -n "$CONTACT" ] || echo "NOTE: no installer/contact.txt, so it says \"the person who manages Drive Tunnel\"."
 
 WORK=$(mktemp -d)
@@ -38,10 +41,14 @@ tar -xzf "$WORK/python.tar.gz" -C "$INSIDE"
 )
 
 echo "Building the app..."
-cp drive_tunnel.py compress.py organize.py filetypes.py tidy.py arrange.py LICENSE installer/third-party-licenses.txt "installer/Drive Tunnel.command" installer/drive-tunnel "$INSIDE/"
+cp drive_tunnel.py compress.py organize.py filetypes.py tidy.py arrange.py sealed.py LICENSE installer/third-party-licenses.txt "installer/Drive Tunnel.command" installer/drive-tunnel "$INSIDE/"
 chmod 755 "$INSIDE/Drive Tunnel.command" "$INSIDE/drive-tunnel"
 [ -z "$CONTACT" ] || printf '%s\n' "$CONTACT" > "$INSIDE/contact.txt"
 cp -R installer/pages installer/scripts "$WORK/"
+if [ -n "$SEALED" ]; then
+    python3 installer/master.py seal "$INSIDE/sealed.json"
+    sed -i '' 's/connection file/unlock code/g' "$WORK/pages/welcome.txt"
+fi
 CONTACT="${CONTACT:-the person who manages Drive Tunnel}" "$INSIDE/python/bin/python3.14" -I -B -c '
 import os, sys
 page = open(sys.argv[1], encoding="utf-8").read()
@@ -86,4 +93,4 @@ function run([icon, file]) {
 }
 JS
 echo "Done: dist/Drive-Tunnel-$VERSION$PRIVATE.pkg"
-[ -z "$PRIVATE" ] || echo "It contains your contact details. Share it privately; do not attach it to a public release."
+[ -z "$PRIVATE" ] || echo "Share this one privately. Do not attach it to a public release."

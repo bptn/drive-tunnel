@@ -337,23 +337,37 @@ class KeyTrouble(Trouble):
 
 def read_key() -> str:
     key = os.environ.get("AWS_BEARER_TOKEN_BEDROCK", "").strip()
-    for name in KEY_NAMES if sys.platform == "darwin" else ():
-        key = key or subprocess.run(["security", "find-generic-password", "-s", name, "-w"],
-                                    capture_output=True, text=True).stdout.strip()
+    for name in KEY_NAMES:
+        key = key or kept(name)
     if not key:
         raise KeyTrouble("There is no Ergo key on this Mac yet.")
     return key
 
 
-def save_key(text: str) -> None:
-    """Keep a copied key in the keychain. It is never shown, and not put where other programs can read it."""
-    key = text.strip()
-    if not re.fullmatch(r"(ABSK|bedrock-api-key-)[A-Za-z0-9+/=_.%&-]{40,8000}", key):
-        raise Trouble("What you copied isn't an Ergo key. It starts with ABSK or bedrock-api-key-.")
-    order = f'add-generic-password -a "{os.environ.get("USER", "me")}" -s "{KEY_NAMES[0]}" -U -w "{key}"\n'
+def kept(name: str) -> str:
+    """What this Mac's keychain holds under this name, or nothing."""
+    if sys.platform != "darwin":
+        return ""
+    return subprocess.run(["security", "find-generic-password", "-s", name, "-w"], capture_output=True, text=True).stdout.strip()
+
+
+def keep(name: str, value: str) -> bool:
+    """Put it in the keychain, handed over where other programs cannot read it. True once it is really there."""
+    order = f'add-generic-password -a "{os.environ.get("USER", "me")}" -s "{name}" -U -w "{value}"\n'
     subprocess.run(["security", "-i"], input=order, capture_output=True, text=True)
-    kept = subprocess.run(["security", "find-generic-password", "-s", KEY_NAMES[0], "-w"], capture_output=True, text=True)
-    if kept.stdout.strip() != key:
+    return kept(name) == value
+
+
+def looks_like_key(text: str) -> bool:
+    return bool(re.fullmatch(r"(ABSK|bedrock-api-key-)[A-Za-z0-9+/=_.%&-]{40,8000}", text.strip()))
+
+
+def save_key(text: str) -> None:
+    """Keep a copied key in the keychain. It is never shown."""
+    key = text.strip()
+    if not looks_like_key(key):
+        raise Trouble("What you copied isn't an Ergo key. It starts with ABSK or bedrock-api-key-.")
+    if not keep(KEY_NAMES[0], key):
         raise Trouble("The key could not be saved in this Mac's keychain.")
 
 

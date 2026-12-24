@@ -1108,6 +1108,10 @@ class Updates(Base):
             self.assertEqual("is out" in frames[-1], width >= 65, width)
         self.assertIn("Version 1.10.0 is out: github.com/bptn", frames[-1])
         self.assertTrue(any(frame.count("is out") and "github" not in frame for frame in frames))
+        with mock.patch.object(self.d.sealed, "bundle", lambda: "locked"), \
+                mock.patch("shutil.get_terminal_size", return_value=os.terminal_size((139, 30))):
+            browser.draw([])
+        self.assertIn("is out: ask the person who manages Drive Tunnel for it", frames[-1])
 
 
 class PretendDrive:

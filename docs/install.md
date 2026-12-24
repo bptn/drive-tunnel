@@ -5,7 +5,7 @@ For Macs with an Apple chip (M1 or newer) on macOS 13 or later. Nothing else nee
 You need two files:
 
 - the installer, `Drive-Tunnel-<version>.pkg`
-- the connection file, usually named `client_secret_....json`, from the person who set up Drive Tunnel
+- this computer's unlock code, from the person who manages Drive Tunnel. An installer without codes needs the connection file instead, usually named `client_secret_....json`
 
 ## Install
 
@@ -13,8 +13,8 @@ You need two files:
 2. Open System Settings, Privacy & Security, scroll down and click **Open Anyway**.
 3. Follow the installer. It asks for the Mac's administrator password.
 4. Drive Tunnel opens by itself after a first install. If it doesn't, open it from Applications.
-5. Follow the three steps: add the connection file, sign in with your own work account, and choose your upload folder. If you quit partway, it carries on at the same step next time.
-6. Delete the connection file and the installer.
+5. Follow the three steps: enter your unlock code (or add the connection file), sign in with your own work account, and choose your upload folder. If you quit partway, it carries on at the same step next time.
+6. Delete the installer, and the connection file if you used one.
 
 If macOS asks whether Terminal can use files on a removable volume, click **Allow**. Drive Tunnel runs in a Terminal window and needs this to read external drives.
 
@@ -51,3 +51,17 @@ On a Mac with an Apple chip and Apple's command line tools:
 3. Run `installer/build.sh`. It downloads Python, checks it against a fixed checksum, and tests the app before packaging it.
 4. Install the result on a Mac and open it once.
 5. Publish it as a GitHub release tagged `v<version>`, with the `.pkg` attached. Releases are public, so use one built without `installer/contact.txt`, never a `-private` one. Installed copies then show that it is out.
+
+## Unlock codes
+
+One Mac is the master: the one that already has the Google connection and the Ergo key. Its private installer carries both, locked. Each computer opens them with its own code, so nobody handles the connection file or the key.
+
+1. Once, on the master: `python3 installer/master.py codes`. It makes `Documents/Drive Tunnel Codes.txt` with 10 codes and a line to write down which computer got each one. It never shows them, and it never replaces a list that is there.
+2. `installer/build.sh --sealed` makes the `-private` installer. Share it privately, and never attach it to a release.
+3. Give each computer one code. A Mac that was already set up can type `drive-tunnel unlock` instead of starting over.
+
+**To change the connection or the Ergo key**, change it on the master, raise the version, and build with `--sealed` again. Macs that were unlocked with a code pick up the new ones when they install it, with nothing to type. An older installer never brings old ones back. Give people the new `-private` installer yourself: the one on GitHub has no keys in it, and their Drive Tunnel tells them to ask you. If the Google connection is a different one, and not just a new secret, people sign in again.
+
+**To stop a code**, take its line out of the list, replace the Ergo key (and the connection's secret, if needed), and build again. The old key must be turned off at Amazon: a computer that was unlocked keeps what it has, and an old installer still opens with an old code.
+
+Codes work without the internet, so Drive Tunnel cannot see if one is used on two computers. Writing down who has which one is what keeps track.

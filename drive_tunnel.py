@@ -38,7 +38,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.3.1"
+VERSION = "1.4.0"
 
 
 def typed_command(link: str = "/usr/local/bin/drive-tunnel") -> str:
@@ -80,6 +80,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 import arrange  # noqa: E402  moving files into the layout a preview showed, and back
 import compress  # noqa: E402  one checked zip per event folder
 import organize  # noqa: E402  the folder planner, used by the Organize screen
+import sealed  # noqa: E402  the company's connection and key, locked inside a private installer
 import tidy  # noqa: E402  a clearer layout for any folder: Python first, then Amazon Ergo
 
 
@@ -383,6 +384,49 @@ def connect(path: Path) -> None:
     client = client_from_file(path)
     with STATE_LOCK:
         save_json(CONFIG_PATH, {**load_config(), **client})
+
+
+CODE_NAME = "Drive Tunnel unlock code"  # in the Mac's keychain, so an update can open what it brings
+WRONG_CODE = "That code doesn't open Drive Tunnel. Check it and try again. It has four groups of five."
+
+
+def unlock(code: str) -> str:
+    """Open what came locked inside the installer, and keep it on this Mac. Returns what is wrong, or ""."""
+    text = sealed.bundle()
+    try:
+        details = sealed.open_with(text, code)
+        client = {key: details[key] for key in ("client_id", "client_secret")}
+        mine = load_config().get("sealed")
+        if isinstance(mine, int) and sealed.made(text) < mine:  # its keys may have been replaced since
+            return f"This Mac already has newer keys than this installer. Ask {contact()} for the newest one."
+        if not tidy.keep(CODE_NAME, sealed.plain_code(code)):  # first: without it, updates could not renew anything
+            return "The code could not be saved in this Mac's keychain. Try again."
+        tidy.save_key(details["ergo_key"])
+    except (sealed.WrongCode, KeyError):
+        return WRONG_CODE
+    except tidy.Trouble as trouble:
+        return str(trouble)
+    with STATE_LOCK:
+        save_json(CONFIG_PATH, {**load_config(), **client, "sealed": sealed.made(text)})
+    return ""
+
+
+def renew() -> None:
+    """After an update: open a newer locked file with the code this Mac was given, without asking."""
+    text, mine = sealed.bundle(), load_config().get("sealed")
+    if not text or not isinstance(mine, int) or sealed.made(text) <= mine:  # an older installer brings back no old keys
+        return
+    code = tidy.kept(CODE_NAME)
+    if not code:
+        return
+    try:
+        lock = only_window()
+    except SystemExit:  # open in another window, which is using the settings: next time
+        return
+    try:
+        unlock(code)  # a code that was stopped changes nothing here
+    finally:
+        lock.close()
 
 
 def sharing() -> bool | None:
@@ -1690,6 +1734,18 @@ def sign_out() -> str:
     except OSError:  # cleared when the next person signs in, before they see anything
         return "Some settings couldn't be cleared. Free up some space on this Mac, then open Drive Tunnel again."
     return ""
+
+
+def command_unlock(_args) -> None:
+    if not sealed.bundle():
+        raise SystemExit("This copy of Drive Tunnel has nothing to unlock. Use the installer from the person who manages it.")
+    lock = only_window()  # an open window would write the settings back
+    eprint("Type or paste this computer's unlock code, then press Enter.")
+    problem = unlock(Latest().ask())  # which also takes the code off the screen
+    lock.close()
+    if problem:
+        raise SystemExit(problem)
+    eprint(tone("\u2713 This Mac is unlocked", "green"))
 
 
 def command_auth(args) -> None:
@@ -3001,7 +3057,8 @@ class Browser:
     def draw(self, rows: list) -> None:
         width, height = shutil.get_terminal_size()
         who = (f"Signed in as {self.account}" if self.uploads_open else "Not signed in")[: max(0, width - 15)]
-        news = f"  Version {self.update} is out: {RELEASES.removeprefix('https://')}" if self.update else ""
+        where = f"ask {contact()} for it" if sealed.bundle() else RELEASES.removeprefix("https://")  # the public one has no keys
+        news = f"  Version {self.update} is out: {where}" if self.update else ""
         room = width - 1 - len("DRIVE TUNNEL") - 2 - len(who)
         if len(news) > room:
             news = f"  Version {self.update} is out"
@@ -3451,12 +3508,22 @@ class Browser:
                 return True
         except tidy.KeyTrouble:
             pass
-        if not self.yes_no("Add your Ergo key", (
-                "Copy the key from the person who looks after Drive Tunnel, then come back here and press Y.",
+        what = "unlock code" if sealed.bundle() else "Ergo key"
+        if not self.yes_no(f"Add your {what}", (
+                f"Copy the {what.split()[-1]} from the person who looks after Drive Tunnel, then come back here and press Y.",
                 "It's saved in this Mac's keychain, and it isn't shown on screen."), "I copied it", "not now"):
-            self.note = "Sorting with AI needs a key. Nothing was sent."
+            self.note = f"Sorting with AI needs your {what}. Nothing was sent."
             return False
-        tidy.save_key(subprocess.run(["pbpaste"], capture_output=True, text=True).stdout)
+        copied = subprocess.run(["pbpaste"], capture_output=True, text=True).stdout
+        if sealed.bundle() and not tidy.looks_like_key(copied):
+            problem = unlock(copied)
+            if problem:
+                raise tidy.Trouble(problem)
+            client = load_client()
+            if self.auth and self.auth.client["client_id"] == client["client_id"]:  # a new secret works at once
+                self.auth.client = client  # another connection needs a new sign-in, at the next start
+        else:
+            tidy.save_key(copied)
         subprocess.run(["pbcopy"], input="", text=True)
         return True
 
@@ -3539,7 +3606,7 @@ class Browser:
                 if self.ergo_ready(again=True):
                     self.note = Toned("The key is saved. Press A again.", "green")
             except tidy.Trouble as again:
-                self.note = f"{again} Copy the key again, then press A."
+                self.note = f"{again} Copy it again, then press A."
             return
         except tidy.Trouble as trouble:
             self.note = str(trouble)
@@ -4325,7 +4392,8 @@ class Browser:
         screen([WAITING[0], "", paint(WAITING[1], "gray")])
         self.keyboard.discard_keys()
         try:
-            token = sign_in(load_client(), lambda: waiting_key(self.keyboard))
+            client = load_client()  # an unlock code may have brought another one
+            token = sign_in(client, lambda: waiting_key(self.keyboard))
             if not token:
                 self.note = Toned(f"Cancelled. You're still signed in as {self.account}.", "gray")
                 return
@@ -4337,7 +4405,7 @@ class Browser:
             self.uploads.shared.sync(leaving=True)
         with self.uploads.lock:
             keep_sign_in(token, email)
-            self.auth.token = token  # the queue uses the same sign-in
+            self.auth.client, self.auth.token = client, token  # the queue uses the same sign-in
             if email == self.account:
                 self.note = Toned(f"You're still signed in as {email}. Nothing changed.", "green")
                 return
@@ -4716,6 +4784,8 @@ class Latest:
 def first_time() -> bool:
     """Step 1: ask for the connection file, so a new computer needs no commands. False if skipped."""
     eprint("\033[1mLet's get you set up\033[0m\nThere are three short steps.\n")
+    if sealed.bundle():
+        return enter_code()
     eprint("\033[1mStep 1 of 3: Add your connection file\033[0m")
     say_wrapped("This file links Drive Tunnel to your company's Google Drive. You only need to add it once.")
     eprint("\nDrag the file into this window, then press Enter.\n")
@@ -4733,6 +4803,27 @@ def first_time() -> bool:
             latest.say(problem, "red")
         else:
             eprint(tone("\u2713 Connection file added\n", "green"))
+            return True
+
+
+def enter_code() -> bool:
+    """Step 1 with an installer that has everything locked inside: one code. False if skipped."""
+    eprint("\033[1mStep 1 of 3: Enter your unlock code\033[0m")
+    say_wrapped("It links this Mac to your company's Google Drive and turns on the AI key. You only need to enter it once.")
+    say_wrapped(f"Each computer has its own code. If you don't have one, ask {contact()}.")
+    eprint("\nType or paste the code, then press Enter.")
+    eprint("\nOnly organizing folders today? Type \033[1mskip\033[0m, then press Enter.\n")
+    latest = Latest()
+    while True:
+        text = latest.ask()
+        if text.lower() == "skip":
+            return False
+        if not text:
+            latest.say("Enter your unlock code first, or type skip.", "yellow")
+        elif problem := unlock(text) if sealed.plain_code(text) else dropped_connection(text) and WRONG_CODE:
+            latest.say(problem, "red")
+        else:
+            eprint(tone("\u2713 This Mac is unlocked\n", "green"))
             return True
 
 
@@ -5048,6 +5139,9 @@ def build_parser() -> argparse.ArgumentParser:
     auth.add_argument("--client", help="The client_secret JSON file from Google Cloud (first-time setup only)")
     auth.set_defaults(func=command_auth)
 
+    code = sub.add_parser("unlock", help="Enter this computer's unlock code")
+    code.set_defaults(func=command_unlock)
+
     logout = sub.add_parser("logout", help="Sign out and clear your uploads list and upload folder choice")
     logout.set_defaults(func=command_logout)
 
@@ -5094,6 +5188,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> None:
     args = build_parser().parse_args()
     try:
+        if args.func is not command_selftest:  # it runs while an installer is being built
+            renew()
         args.func(args)
     except (KeyboardInterrupt, EOFError):
         STOP.set()
