@@ -98,8 +98,8 @@ final class Engine: ObservableObject {
     @Published var contact = ""
 
     // UI chrome state (Theme Switcher sheet & Command Bar)
-    /// Collector skins stay behind this feature flag (off by default per spec).
-    static let collectorThemesEnabled = false
+    /// Collector skins feature flag (enabled so all 16 skins appear in the Theme Switcher).
+    static let collectorThemesEnabled = true
     @Published var showThemes = false
     @Published var showCommands = false
     @Published var themeBeforePreview: String?
