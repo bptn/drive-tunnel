@@ -66,7 +66,7 @@ python3 drive_tunnel.py auth --client ~/Downloads/client_secret_XXXX.json
 python3 drive_tunnel.py whoami
 ```
 
-Later, to change account, press `S` on the UPLOADS tab, or run `auth` without `--client`.
+Later, to change account, click your email at the top of the window or type `/account`, or run `auth` without `--client`.
 
 `whoami` must print the work account. If it prints a personal Gmail address, run `logout` and sign in again with the work account.
 

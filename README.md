@@ -9,7 +9,7 @@ This is the tool for a repeated job: a contractor drive comes back, the files ar
 ## What it does
 
 - Signs in with OAuth 2.0 and keeps that sign-in on the computer.
-- Opens a keyboard browser for My Drive and your shared drives: up and down to move, Enter to open, Escape to go back, `/` to search, `U` to use the folder you are in.
+- Opens a keyboard browser for My Drive and your shared drives: up and down to move, Enter to open, Escape to go back, `/` to search, `U` to upload to the folder you are in.
 - Remembers that folder. Changing it is the same command again.
 - Uploads one file, or a whole folder tree, by reading the source disk and streaming it to Google. A folder upload sends four files at once.
 - Skips a file that is already on Drive with the same contents.
@@ -43,14 +43,16 @@ On a Mac that is already signed in ([setup](docs/setup.md), once), double-click 
 2. Press `U` in the folder you want, then drag a file or folder from Finder into the window.
 3. Check the list and the upload folder, then press `Y`.
 
-Click **ORGANIZE** to rename folders on a plugged-in drive. Highlight one folder and press `S` to organize it and everything inside it. Drag in your naming steps file once, click the drive or drop it, then click **Rename these folders** and **Yes**. Nothing is deleted. To upload a file or folder from here, highlight it, press `U`, open the Drive folder you want, press `U` again, then `Y`. If this Mac is not signed in, the window opens on Organize and uploads stay closed. To sort any folder into a clearer layout, highlight it and press `A`. You see the before and after first, and `Z` puts everything back. Details are in [docs/organize.md](docs/organize.md).
+The window opens on **ORGANIZE**, or on **UPLOADS** if something there is paused or needs you. Highlight a folder and press `S` to sort it. You see the new layout first, and nothing moves before you answer `Y`. Your own naming rules file is optional: drag it in once. `Z` puts everything back, `C` makes a checked zip, and `U` uploads: open the Google Drive folder you want, press `U` again, then `Y`. If this Mac is not signed in, uploads stay closed. Details are in [docs/organize.md](docs/organize.md).
+
+Type `/` on any tab to search the list or pick a command: `/account`, `/clear`, `/pause-all`, `/resume-all`, `/rules`, `/undo`, `/help`. `Esc` shows the whole list again. One click highlights, a double click opens.
 
 To select several at once, press `O` on the upload screen and pick them in the Finder window.
 
-Items join your uploads list and upload one at a time while you keep adding more. The UPLOADS tab shows the list, starting at what is uploading now, and its keys: `Space` pause or resume the selected item, `P` pause or resume all, `U`/`D` or `Shift`+arrows change the order, `X` remove, `R` fix or retry (if the name is taken in Drive, it asks first: press `1`, `2` or `3` to choose, and replacing needs a `Y` after that), failed items show in red, ones that need you in yellow and finished ones in green (the folder screen shows the latest results too), `C` clear finished, `S` account or sign out, `Tab` or `Esc` back to the folders. While one item is paused, the next one uploads. You can click the tabs, a yellow line to see your choices, and a choice; to select text with the mouse, hold `Option` or `Shift` (depends on the terminal).
+Items join your uploads list and upload one at a time while you keep adding more. On the UPLOADS tab, `Space` pauses or resumes the selected item, `Enter` fixes or retries it, `X` removes it from the list, `O` adds files, and `Shift`+arrows or `[` `]` change the order. Failed items show in red, ones that need you in yellow and finished ones in green. If a name is taken in Google Drive, it asks first: press `1`, `2` or `3` to choose, and replacing needs a `Y` after that. While one item is paused, the next one uploads. To select text with the mouse, hold `Option` or `Shift` (depends on the terminal).
 
-- Your uploads list and the 24-hour count can be the same on every computer where you sign in with the same account. It asks once; say yes on each computer, or change it later with `S`. An upload started on another computer shows its name, and can only be paused or removed there. `C` clears finished uploads everywhere. The list is kept in small files in your My Drive, one per computer, named "Drive Tunnel uploads".
-- Your uploads list is saved. After closing the window, open it again, press `Tab` then `Space` (one item) or `P` (all) to carry on.
+- Your uploads list and the 24-hour count can be the same on every computer where you sign in with the same account. It asks once; say yes on each computer, or change it later with `/account`. An upload started on another computer shows its name, and can only be paused or removed there. `/clear` clears finished uploads everywhere. The list is kept in small files in your My Drive, one per computer, named "Drive Tunnel uploads".
+- Your uploads list is saved. After closing the window, open it again, press `Space` (one item) or type `/resume-all` to carry on.
 - It counts what it sent in the last 24 hours and holds the next item before 750 GB. It cannot see uploads made any other way.
 - Only one window can be open at a time.
 

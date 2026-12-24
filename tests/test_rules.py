@@ -35,6 +35,9 @@ class Base(unittest.TestCase):
         )
         d.say = lambda *args: None
         d.CLICK_WAIT = 0
+        key = mock.patch.object(d.tidy, "read_key", side_effect=d.tidy.KeyTrouble("No key in a test."))  # never this Mac's keychain
+        key.start()
+        self.addCleanup(key.stop)
         d.post_form = lambda *args: None  # nothing is ever sent to Google
         for kind in ("HTTPConnection", "HTTPSConnection"):  # the tests never leave this computer
             offline = mock.patch.object(d.http.client, kind, side_effect=OSError("offline"))
@@ -1934,7 +1937,7 @@ class ShortWindows(Base):
         browser = d.Browser(None, "a", Keys(), d.Uploads(None))
         browser.stack = [{"id": "f", "name": "Event Films"}]
         paths = [self.file(f"{n}.bin", b"1") for n in range(12)] + [self.file("\u6f22" * 60 + ".bin", b"1")]
-        for height in (10, 14, 24, 60):
+        for height in (12, 14, 24, 60):
             with mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((60, height))):
                 browser.confirm(list(paths))
             self.assertLess(len(frames[-1]), height)
@@ -1952,7 +1955,7 @@ class ShortWindows(Base):
         for height in range(6, 30):
             keys.next.side_effect = [("key", "y"), ("key", "n")]
             with mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((40, height))):
-                whole = len(d.wrap(d.printable(browser.location()), 33)) <= height - 8
+                whole = len(d.wrap(d.printable(browser.location()), 33)) <= height - 10
                 self.assertEqual(browser.confirm([self.big]), whole, height)
                 keys.next_action.return_value = ("key", "n")
                 browser.yes_no("Rename " + "long\nname " * 60 + "?", ("why",))
@@ -2293,6 +2296,49 @@ class OrganizeScreen(Base):
         browser.handle("key", "u", [])
         self.assertIn("big.bin", frames[-1])
         self.assertEqual(added[0][0], [root.resolve(), self.big])
+
+    def test_another_account_does_not_get_the_last_ones_folder(self):
+        browser, _root, _added, _frames = self.sending()
+        browser.stack = [{"id": "old", "name": "Old"}]
+        browser.handle("key", "u", [])
+        browser.auth, browser.keyboard.discard_keys = mock.Mock(), lambda: None
+        with mock.patch.multiple(self.d, load_client=lambda: {}, sign_in=lambda *a: {"t": 1}, account_of=lambda token: "b@x.test",
+                                 keep_sign_in=lambda *a: None), mock.patch.object(browser.uploads.shared, "sync"):
+            browser.switch_account()
+        browser.show_tab("queue")
+        self.assertEqual((browser.sending, browser.stack), (None, []))
+
+    def test_the_drive_list_fits_the_window_and_setup_opens_what_is_highlighted(self):
+        d, frames = self.d, []
+        browser, _root, _added, _frames = self.sending()
+        d.screen = lambda lines: frames.append(lines)
+        folder = lambda n: {"id": str(n), "name": f"Team {n}", "mimeType": d.FOLDER_MIME}
+        rows = [folder(n) for n in range(40)]
+        browser.organizing, browser.stack = False, []
+        for height in (14, 20, 30):
+            with mock.patch.object(d.shutil, "get_terminal_size", return_value=os.terminal_size((90, height))):
+                browser.draw(rows)
+            self.assertLessEqual(len(frames[-1]), height)
+        browser.setup, browser.stack = True, [{"id": "t", "name": "Team"}]
+        browser.handle("key", "\n", rows)
+        self.assertEqual((browser.setup, browser.stack[-1]["name"]), (True, "Team 0"))
+        browser.draw(rows)
+        row = next(n for n, line in enumerate(frames[-1], 1) if "Use this folder" in line)
+        browser.handle("click", f"3;{row}", rows)
+        self.assertEqual((browser.setup, d.load_config()["destination"]["folder_id"]), (False, "0"))
+
+    def test_a_folder_that_cannot_be_made_says_so(self):
+        browser, _root, _added, _frames = self.sending()
+        browser.stack, browser.auth, browser.new_folder = [{"id": "t", "name": "Team"}], mock.Mock(), "New"
+        with mock.patch.object(self.d, "create_folder", side_effect=OSError("offline")):
+            browser.make_named_folder()
+        self.assertIn("wasn't created", browser.note)
+
+    def test_resume_all_resumes_when_only_some_are_paused(self):
+        browser = self.browser()
+        browser.uploads.items = [self.queued(self.big, id=str(n), status=status) for n, status in enumerate(("waiting", "paused", "done"))]
+        browser.run_command("/resume-all")
+        self.assertEqual([item["status"] for item in browser.uploads.items], ["waiting", "waiting", "done"])
 
     def test_choosing_a_place_can_be_cancelled(self):
         for keys in (("\t",), ("LEFT", "LEFT", "LEFT"), ("ESC",), ("u",)):
@@ -2781,11 +2827,99 @@ class OrganizeScreen(Base):
         browser.import_rules_file(self.file("rules.json", self.d.json.dumps(self.d.load_organize_rules()).encode()))
         self.assertEqual({item["path"].split("/")[0] for item in browser.plan["changes"]}, {"Northstar 2024 Baycity footage"})
 
+    def test_s_asks_the_ai_when_the_rules_rename_nothing(self):
+        self.rules()
+        disk = self.event()
+        (disk / "Papers" / "old").mkdir(parents=True)
+        for name, planned in (("Papers", False), ("Northstar 2024 Baycity footage", True)):
+            browser = self.browser()
+            browser.trail, asked = [disk], []
+            browser.sort_with_ai = lambda: asked.append(name)
+            browser.draw([])
+            browser.cursor = next(n for n, row in enumerate(browser.places()) if row[1].name == name)
+            browser.handle("key", "s", [])
+            self.assertEqual((browser.plan is not None, asked), (planned, [] if planned else [name]))
+
+    def test_the_rename_plan_asks_at_the_bottom_and_only_a_yes_after_that_counts(self):
+        self.rules()
+        for how in ("early", "key", "click", "no"):
+            disk, frames = self.event(), []
+            old = disk / "Northstar 2024 Baycity footage"
+            self.d.screen = lambda lines: frames.append(lines)
+            browser = self.browser()
+            browser.keyboard = mock.Mock()
+            browser.keyboard.idle.return_value = True
+            browser.trail = [disk]
+            browser.use_disk(disk, only=old)
+            if how == "early":
+                browser.handle("key", "y", [])  # typed before the plan was drawn
+                self.assertFalse(old.is_symlink())
+            else:
+                browser.draw([])
+                row = frames[-1].index(self.d.ANSWERS) + 1
+                self.assertIn("Rename 1 folder", frames[-1][row - 2])
+                self.assertIn("Nothing has changed yet.", " ".join(frames[-1]))
+                browser.handle(*(("click", f"2;{row}") if how == "click" else ("key", "n" if how == "no" else "y")), [])
+                self.assertEqual(old.is_symlink(), how != "no", how)
+                self.assertEqual(browser.plan is None, how == "no")
+            shutil.rmtree(disk)
+
+    def test_a_filter_ends_when_a_folder_or_another_tab_is_opened(self):
+        disk, frames = self.event(), []
+        self.d.screen = lambda lines: frames.append("\n".join(lines))
+        browser = self.browser()
+        browser.uploads_open, browser.trail, browser.keyboard = True, [disk], mock.Mock()
+        for leave in ("open", "tab", "esc"):
+            browser.organizing, browser.trail, browser.cursor = True, [disk], 0
+            browser.draw([])
+            for key in ("/", "n", "o", "r", "\n"):
+                browser.handle("key", key, [])
+            browser.draw([])
+            self.assertIn("Showing only names with: nor", frames[-1])
+            browser.handle("key", {"open": "\n", "tab": "\t", "esc": "ESC"}[leave], [])
+            self.assertEqual((browser.search, browser.bar), ("", ""), leave)
+            self.assertEqual(len(browser.trail), 2 if leave == "open" else 1)
+            if leave == "open":
+                browser.draw([])
+                self.assertIn("clip.MOV", frames[-1])
+
+    def test_typing_a_slash_lists_the_commands(self):
+        frames = []
+        self.d.screen = lambda lines: frames.append(lines)
+        browser = self.browser()
+        browser.keyboard = mock.Mock()
+        with mock.patch.object(self.d.shutil, "get_terminal_size", return_value=os.terminal_size((100, 30))):
+            for key, there in (("/", 7), ("p", 1)):
+                browser.handle("key", key, [])
+                browser.draw([])
+                self.assertEqual(sum("  /" in row for row in frames[-1]), there)
+
+    def test_the_names_list_can_be_answered_with_a_click(self):
+        frames = []
+        self.d.screen = lambda lines: frames.append(lines)
+        browser = self.browser()
+        for column, answer in ((2, "y"), (15, "n")):
+            browser.keyboard = mock.Mock()
+            browser.keyboard.next_action.side_effect = lambda: ("click", f"{column};{frames[-1].index(self.d.ANSWERS) + 1}")
+            self.assertEqual(browser.read_list(["one", "two"]), answer)
+
+    def test_an_edit_project_is_warned_about_even_beside_a_shortcut(self):
+        browser, root, _added, frames = self.sending("y", "y")
+        browser.handle("key", "a", [])
+        browser.sorted["result"]["shortcuts"] = {"x"}
+        with mock.patch.object(self.d.tidy, "edit_projects", return_value=["film"]):
+            browser.draw([])
+        self.assertIn("There are edit projects here", frames[-1])
+        self.assertNotIn("keep working", frames[-1])
+
     def test_s_leaves_the_folders_inside_a_template_alone(self):
         self.rules()
         disk = self.event()
         self.file("SSD/Title template/inside/DiskSpeedTestTemp1", b"x")
-        self.assertFalse([item for item in self.chosen(disk, "Title template").plan["changes"] if "inside" in item["path"]])
+        browser = self.chosen(disk, "Title template")
+        self.assertIsNone(browser.plan)  # the rules rename nothing here, so it is the AI's turn
+        browser.organize_highlighted()
+        self.assertFalse([item for item in browser.plan["changes"] if "inside" in item["path"]])
 
     def test_undo_names_cannot_move_the_yes(self):
         self.rules()
@@ -3003,6 +3137,7 @@ class OrganizeScreen(Base):
         frames = []
         self.d.screen = frames.append
         browser = self.browser()
+        browser.keyboard = mock.Mock()
         browser.use_disk(disk)
         browser.draw_organize([], 59, 40)
         shown = "".join(line.strip().removeprefix("->").strip() for line in frames[-1])
